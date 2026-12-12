@@ -307,3 +307,68 @@ fn test_place_at_pin_across_hangs_the_part_beside_the_wire() {
         "{away:?}"
     );
 }
+
+#[test]
+fn wire_group_escapes_both_pins_around_a_symbol_corner() {
+    let (_tmp, mut editor) = setup();
+    let schematic = editor.project().schematics()[0].id();
+    // The single-gate variant of the upstream Demo Component. Pin 3 blocks
+    // the left pin column and a note blocks the row through bottom pin 4.
+    let demo = editor
+        .execute(AddComponent {
+            symbol_variant: Some("33ab3786-b0b4-426b-9177-44b103f272ab".parse().unwrap()),
+            place: Some(SymbolPlacement {
+                schematic: None,
+                position: mm(0.0, 0.0),
+                rotation: Angle::DEG0,
+                mirrored: false,
+                gate_offset: None,
+            }),
+            ..AddComponent::new("45022bef-9310-4aa2-92ef-acec1b95aa4e".parse().unwrap())
+        })
+        .unwrap();
+    let pins = vec![
+        signal(editor.project(), &demo, "2"),
+        signal(editor.project(), &demo, "4"),
+    ];
+    let net = editor
+        .execute(AssignNet(ConnectNet {
+            net: Some(CircuitIdentifier::new("DEC").unwrap()),
+            signals: pins.clone(),
+            max_wire_length: None,
+        }))
+        .unwrap()
+        .net
+        .unwrap();
+    editor
+        .apply_mutations(
+            "Note",
+            vec![Mutation::Schematic(SchematicMutation::AddText {
+                schematic,
+                text: Text::new(
+                    Uuid::new_random(),
+                    Layer::SCHEMATIC_COMMENTS,
+                    "X",
+                    mm(-5.08, -23.36),
+                    Angle::DEG0,
+                    PositiveLength::new(mm(1.0, 0.0).x).unwrap(),
+                    Alignment::default(),
+                    false,
+                ),
+            })],
+        )
+        .unwrap();
+    editor
+        .execute(WireGroup {
+            schematic,
+            net,
+            pins,
+        })
+        .unwrap();
+    let sheet = &editor.project().schematics()[0];
+    let segment = sheet.net_segments().values().next().unwrap();
+    assert_eq!(segment.lines().len(), 4);
+    assert_eq!(segment.junctions().len(), 3);
+    editor.undo().unwrap();
+    assert!(editor.project().schematics()[0].net_segments().is_empty());
+}

@@ -83,3 +83,27 @@ Reports are under `$TMPDIR/{old,new}-{labels,continuous}`.
 
 API 67 refused the second part on the same target. API 68 places both.
 The continuous DEC46 group still fails preview because direct paths touch U1.
+
+## Continuous branch repair
+
+The next iteration passed all five cases under both policies with identical
+request hashes to the corresponding API 68 baseline. It used the release
+`target/release/foilfern-mcp` built on `406e770` with the editor and MCP changes
+in this commit (dirty source, API 68, binary SHA-256
+`226c27e11cc67b9fe9c0a3a781a64f405f681cc624074153137c5c9f409b2bd7`).
+Reports are in `$TMPDIR/final-{labels,continuous}`.
+
+A fixed outward step on both pins passed the upstream Demo Component test
+but failed both DEC46 cases. Varying both offsets still failed at the default
+5.08 mm anchor spacing. A separate probe at 7.62 mm allowed the horizontal
+branch to clear U1's text. The final implementation reserves label room for
+a shared automatic group when the distance is unspecified, and tests at most
+64 combinations of outward escapes on perpendicular pins of the same symbol.
+
+On the combined sheet, the saved DEC46 segment touches DEC4, C15.1 and DEC6.
+It branches at (78.74, 119.38) mm and turns at (132.08, 119.38) mm.
+The sheet has two bends, zero crossings, zero diagonal lines and 137.16 mm
+of wire. The local-label alternative has 63.5 mm of wire. The continuous
+connection is useful when specifically requested, at a real cost in length.
+The replay supplies only U1's position and no wire vertices. Live agent
+selection of this representation remains unmeasured.

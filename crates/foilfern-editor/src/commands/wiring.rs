@@ -973,7 +973,7 @@ fn segments_overlap(a: (Point, Point), b: (Point, Point)) -> bool {
 }
 
 /// Returns the corner points of a clean wire from `a` to `b` (straight or
-/// with one or two corners, preferring to leave `a` in its pin direction), or
+/// with up to three corners, preferring to leave `a` in its pin direction), or
 /// `None` if every variant passes through a symbol body or text, over
 /// another pin or junction, or along or across an existing wire.
 fn clean_route(
@@ -1105,6 +1105,42 @@ fn clean_route(
     for corners in aligned.into_iter().chain(half) {
         if corners[0] != corners[1] && clear(&corners) {
             return Ok(Some(corners));
+        }
+    }
+    // Two pins on adjacent sides of one symbol may both need an outward
+    // escape. A single rail cannot clear the body and the neighbouring pins.
+    // Only wrap the symbol for an explicitly requested continuous group.
+    if max_length.is_none()
+        && a.symbol == b.symbol
+        && a.is_horizontal() != b.is_horizontal()
+        && [a, b]
+            .iter()
+            .all(|pin| pin.rotation.to_micro_deg() % 90_000_000 == 0)
+    {
+        let escape = |pin: &PlacedPin, step: i64| {
+            let delta = pin.stub_end() - pin.position;
+            pin.position + Point::new(delta.x / 2 * step, delta.y / 2 * step)
+        };
+        // As for parallel rails, prefer grid-aligned channels. Try shorter
+        // combined escapes first, including narrow gaps between annotations.
+        for aligned in [true, false] {
+            for total in 2..=16 {
+                for first in 1.max(total - 8)..=8.min(total - 1) {
+                    let start = escape(a, first);
+                    let end = escape(b, total - first);
+                    if (start.is_on_grid(grid) && end.is_on_grid(grid)) != aligned {
+                        continue;
+                    }
+                    let corner = if a.is_horizontal() {
+                        Point::new(start.x, end.y)
+                    } else {
+                        Point::new(end.x, start.y)
+                    };
+                    if start != corner && end != corner && clear(&[start, corner, end]) {
+                        return Ok(Some(vec![start, corner, end]));
+                    }
+                }
+            }
         }
     }
     Ok(None)

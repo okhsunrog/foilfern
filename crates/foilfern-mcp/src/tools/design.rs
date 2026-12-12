@@ -1138,6 +1138,7 @@ pub(crate) fn prepare(
                 &created,
                 &block_members,
                 &grouped,
+                wire_edits.iter().map(|(command, ..)| command),
                 &mut reviewed,
                 &mut added,
             )?;
@@ -1977,7 +1978,7 @@ pub fn discard(session: &mut Session, args: DesignPreviewArgs) -> ToolResult<Too
 /// Anchors sharing a target are placed across the wire from that pin in
 /// document order, each further out, and joined by one straight wire.
 #[allow(clippy::too_many_arguments)]
-fn place_anchors(
+fn place_anchors<'a>(
     tx: &mut Transaction<'_>,
     page: SchematicId,
     anchors: &[PinAnchor],
@@ -1986,6 +1987,7 @@ fn place_anchors(
     created: &BTreeSet<&str>,
     block_members: &BTreeSet<ComponentInstanceId>,
     grouped: &BTreeSet<ComponentSignalRef>,
+    automatic_groups: impl Iterator<Item = &'a WireGroup> + Clone,
     reviewed: &mut BTreeSet<ComponentInstanceId>,
     added: &mut Vec<serde_json::Value>,
 ) -> ToolResult<()> {
@@ -2104,7 +2106,16 @@ fn place_anchors(
                 .all(|own| net_of(own.signal) == target_net && !grouped.contains(&own.signal));
         // A wired connection holds its net label between the target and the
         // first part: one grid step from the lower or left pin, then the text.
-        let label_room = target_net.filter(|_| wire).map(|net| {
+        // A shared automatic group also needs a channel between the IC and
+        // its support part for the branch and label. Keep explicit distances.
+        let branch = !several
+            && members[0].distance.is_none()
+            && automatic_groups.clone().any(|group| {
+                group.pins.len() > 2
+                    && group.pins.contains(&target.signal)
+                    && group.pins.contains(&owns[0].signal)
+            });
+        let label_room = target_net.filter(|_| wire || branch).map(|net| {
             let chars = p
                 .circuit()
                 .net_signal(net)

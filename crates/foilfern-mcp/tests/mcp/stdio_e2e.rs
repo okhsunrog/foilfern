@@ -5762,6 +5762,24 @@ async fn stdio_design_anchors_place_parts_beside_pins() {
     let document = json!({"version":1,"schematic":"Main","add_nets":["IN","MID","GND"],
         "add_components":{"r1":fixed,"r2":part("R2",json!({"1":"MID","2":"GND"}))},
         "anchors":[{"component":"r2","pin":"1","target":"r1.2"}]});
+    // A branch to a third pin needs room between the first two pins. A
+    // caller who supplies the initial distance still controls that spacing.
+    let mut branch = document.clone();
+    branch["add_components"]["r3"] = part("R3", json!({"1":"MID"}));
+    branch["add_components"]["r3"]["position"] = json!({"x":76.2,"y":25.4});
+    branch["wire_groups"] = json!([{"net":"MID","pins":["r1.2","r2.1","r3.1"]}]);
+    for (distance, expected) in [(None, 7.62), (Some(5.08), 5.08)] {
+        branch["anchors"][0]["distance"] = json!(distance);
+        let candidate = call_ok(&client, "design_preview", branch.clone()).await;
+        let placement = candidate["diff"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|change| change["field"] == "anchor_position")
+            .unwrap();
+        assert_eq!(placement["distance_mm"], expected, "{placement}");
+        assert_eq!(candidate["layout_metrics"]["after"]["defect_count"], 0);
+    }
     let preview = call_ok(&client, "design_preview", document.clone()).await;
     let anchor = preview["diff"]
         .as_array()

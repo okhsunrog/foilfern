@@ -118,7 +118,11 @@ document order, each further out, and one straight wire with one net label
 joins the pin to all of them, for example 100 nF and 4.7 µF at one VDD pin.
 Create a bank in one document. For one part shared by two pins, such as one
 capacitor at DEC4 and DEC6, anchor it to one pin and list both pins and the
-part's pin in `wire_groups`.
+part's pin in `wire_groups`. Omit `distance` and `paths` on the first attempt.
+For a single anchored part in an automatic branch, placement reserves space
+for the net label. The router can leave two perpendicular pins of one symbol
+outward and turn around the corner. If separate labeled segments are acceptable
+for distant pins, omit the group and keep all pin assignments.
 
 Use separate bounded groups for the MCU support circuitry, power stages, clock
 circuits and interfaces. Inspect each group before adding the next one. The
