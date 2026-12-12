@@ -1,0 +1,42 @@
+{
+  "model": "gpt-6.2-sol",
+  "reasoning_effort": "medium",
+  "client": "codex-cli 0.177.3",
+  "source_access": false,
+  "cpu_affinity": [
+    0,
+    1
+  ],
+  "turns": [
+    {
+      "phase": "task",
+      "wall_s": 1334.7372626680008,
+      "exit_code": 0,
+      "usage": [
+        {
+          "input_tokens": 12916957,
+          "cached_input_tokens": 12674304,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 55696,
+          "reasoning_output_tokens": 19638
+        }
+      ],
+      "session_id": "01a268fc-9fc0-7db1-b927-d1ac6319de95"
+    },
+    {
+      "phase": "feedback",
+      "wall_s": 16.2097107009904,
+      "exit_code": 0,
+      "usage": [
+        {
+          "input_tokens": 13149152,
+          "cached_input_tokens": 12905472,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 56166,
+          "reasoning_output_tokens": 19715
+        }
+      ],
+      "session_id": "01a268fc-9fc0-7db1-b927-d1ac6319de95"
+    }
+  ]
+}

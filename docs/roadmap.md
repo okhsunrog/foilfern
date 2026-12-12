@@ -95,6 +95,10 @@ short design note agreed with the owner.
 7. **Repeat the GPT-6.2 Sol trial** after items 2 and 4–6, asking the model to
    try automatic composition on one group first. Compare metrics, tokens and
    time with the recorded run.
+   **Done:** [API 67 trials](benchmarks/esk8-remote-v67/README.md) with GPT-6.2
+   Sol and GPT-6.3 Astra. Both used anchors for single pin-to-part links;
+   shared decoupling, branches and PMIC output networks fell back to
+   coordinates. Next: anchor orientations and shared-pin groups.
 8. **Narrow regression scenarios** with automatic netlist and metric checks:
    dense IC decoupling, a switching regulator, a crystal, moving a wired block.
 9. **Electrical checks beyond structural ERC.** Bypass capacitors per supply

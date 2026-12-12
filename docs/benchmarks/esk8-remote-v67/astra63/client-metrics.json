@@ -1,0 +1,42 @@
+{
+  "model": "gpt-6.3-astra",
+  "reasoning_effort": "medium",
+  "client": "codex-cli 0.177.3",
+  "source_access": false,
+  "cpu_affinity": [
+    0,
+    1
+  ],
+  "turns": [
+    {
+      "phase": "task",
+      "wall_s": 1064.267434784997,
+      "exit_code": 0,
+      "usage": [
+        {
+          "input_tokens": 11816216,
+          "cached_input_tokens": 11646592,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 28527,
+          "reasoning_output_tokens": 4708
+        }
+      ],
+      "session_id": "01a26911-3ba1-7670-9fa1-ec56e62dd413"
+    },
+    {
+      "phase": "feedback",
+      "wall_s": 27.35268417900079,
+      "exit_code": 0,
+      "usage": [
+        {
+          "input_tokens": 12001545,
+          "cached_input_tokens": 11831040,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 28969,
+          "reasoning_output_tokens": 4718
+        }
+      ],
+      "session_id": "01a26911-3ba1-7670-9fa1-ec56e62dd413"
+    }
+  ]
+}

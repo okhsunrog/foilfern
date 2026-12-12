@@ -1,0 +1,148 @@
+{
+  "/tmp/ff-v67-astra63/project/Esk8_Remote.lpp": {
+    "Main": {
+      "annotation_overlaps": [],
+      "metrics": {
+        "content": {
+          "bounds_mm": [
+            12.584,
+            17.79,
+            229.803,
+            148.688
+          ],
+          "height_mm": 130.898,
+          "width_mm": 217.218
+        },
+        "defect_count": 0,
+        "defects": {
+          "different_net_wire_overlaps": [],
+          "foreign_wire_contacts": [],
+          "symbol_overlaps": [],
+          "wires_through_symbols": []
+        },
+        "nets": {
+          "labels": 43,
+          "nets": 21,
+          "pin_span_mm": 1113.79,
+          "segments": 43,
+          "split_nets": 4,
+          "unwired_pins": 0
+        },
+        "off_grid": {
+          "junctions": 29,
+          "labels": 11,
+          "pins": 38,
+          "symbols": 11
+        },
+        "readability_issues": 0,
+        "symbol_fill": 0.241,
+        "symbols": 19,
+        "wires": {
+          "bends": 16,
+          "crossings": 0,
+          "diagonal": 0,
+          "lines": 91,
+          "longest_mm": 60.96,
+          "total_length_mm": 1018.54
+        }
+      },
+      "schematic": "f73ca06d-7a93-4e3c-8728-2316ee831a95"
+    },
+    "Power": {
+      "annotation_overlaps": [],
+      "metrics": {
+        "content": {
+          "bounds_mm": [
+            12.584,
+            8.9,
+            238.609,
+            176.628
+          ],
+          "height_mm": 167.728,
+          "width_mm": 226.025
+        },
+        "defect_count": 0,
+        "defects": {
+          "different_net_wire_overlaps": [],
+          "foreign_wire_contacts": [],
+          "symbol_overlaps": [],
+          "wires_through_symbols": []
+        },
+        "nets": {
+          "labels": 54,
+          "nets": 33,
+          "pin_span_mm": 2665.73,
+          "segments": 59,
+          "split_nets": 7,
+          "unwired_pins": 0
+        },
+        "off_grid": {
+          "junctions": 113,
+          "labels": 48,
+          "pins": 110,
+          "symbols": 34
+        },
+        "readability_issues": 0,
+        "symbol_fill": 0.115,
+        "symbols": 41,
+        "wires": {
+          "bends": 55,
+          "crossings": 0,
+          "diagonal": 0,
+          "lines": 182,
+          "longest_mm": 55.88,
+          "total_length_mm": 2541.27
+        }
+      },
+      "schematic": "012be9bf-fca1-4e17-ad2e-866bcc5647c2"
+    },
+    "Controls": {
+      "annotation_overlaps": [],
+      "metrics": {
+        "content": {
+          "bounds_mm": [
+            11.205,
+            7.63,
+            200.943,
+            148.688
+          ],
+          "height_mm": 141.058,
+          "width_mm": 189.737
+        },
+        "defect_count": 0,
+        "defects": {
+          "different_net_wire_overlaps": [],
+          "foreign_wire_contacts": [],
+          "symbol_overlaps": [],
+          "wires_through_symbols": []
+        },
+        "nets": {
+          "labels": 21,
+          "nets": 10,
+          "pin_span_mm": 764.54,
+          "segments": 21,
+          "split_nets": 2,
+          "unwired_pins": 0
+        },
+        "off_grid": {
+          "junctions": 28,
+          "labels": 18,
+          "pins": 37,
+          "symbols": 18
+        },
+        "readability_issues": 0,
+        "symbol_fill": 0.029,
+        "symbols": 22,
+        "wires": {
+          "bends": 14,
+          "crossings": 0,
+          "diagonal": 0,
+          "lines": 59,
+          "longest_mm": 45.72,
+          "total_length_mm": 650.24
+        }
+      },
+      "schematic": "93ba9074-f3da-43e2-b7ea-166f09e3e5bf"
+    }
+  }
+}
