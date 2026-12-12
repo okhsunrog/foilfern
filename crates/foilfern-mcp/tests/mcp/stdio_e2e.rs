@@ -878,7 +878,7 @@ async fn stdio_server_info_reports_embedded_build_identity() {
     cmd.current_dir(tmp.path()).env_remove("PATH");
     let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
     let info = call_ok(&client, "server_info", json!({})).await;
-    assert_eq!(info["api_capability_version"], 67);
+    assert_eq!(info["api_capability_version"], 68);
     let build = &info["build"];
     let commit = env!("FOILFERN_SOURCE_COMMIT");
     assert_eq!(
@@ -5855,5 +5855,52 @@ async fn stdio_design_anchors_place_parts_beside_pins() {
         call(&client, "design_preview", unknown).await.is_error,
         Some(true)
     );
+
+    // Two parts at one pin hang across a single wire from it.
+    let bank = json!({"version":1,"schematic":"Main","add_nets":["BUS"],
+        "add_components":{
+            "r4":{"designator":"R4","library_component":device["component"]["uuid"],
+                "device":device["uuid"],"value":"1k","position":{"x":101.6,"y":101.6},
+                "assign_only":true,"connections":{"1":"BUS"}},
+            "r5":part("R5",json!({"1":"BUS","2":"GND"})),
+            "r6":part("R6",json!({"1":"BUS","2":"GND"}))},
+        "anchors":[{"component":"r5","pin":"1","target":"r4.1"},
+                   {"component":"r6","pin":"1","target":"r4.1"}]});
+    let mut inline = bank.clone();
+    inline["anchors"][1]["orientation"] = json!("inline");
+    assert_eq!(
+        call(&client, "design_preview", inline).await.is_error,
+        Some(true)
+    );
+    let preview = call_ok(&client, "design_preview", bank.clone()).await;
+    let anchors: Vec<_> = preview["diff"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|change| change["field"] == "anchor_position")
+        .collect();
+    assert_eq!(anchors.len(), 2);
+    assert!(anchors.iter().all(|a| a["orientation"] == "across"));
+    assert!(anchors[1]["distance_mm"].as_f64() > anchors[0]["distance_mm"].as_f64());
+    let net = preview["connectivity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|net| net["net"] == "BUS")
+        .unwrap()
+        .clone();
+    assert_eq!(net["drawn"], "continuous", "{net}");
+    assert_eq!(net["segments"][0]["pins"], json!(["R4.1", "R5.1", "R6.1"]));
+    assert_eq!(net["segments"][0]["labels"], 1);
+    assert_eq!(preview["annotation_overlaps"], json!([]), "{preview}");
+    assert_eq!(preview["layout_metrics"]["after"]["defect_count"], 0);
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":preview["preview"]}),
+    )
+    .await;
+    let replay = call_ok(&client, "design_preview", bank).await;
+    assert_eq!(replay["diff"], json!([]));
     client.cancel().await.unwrap();
 }

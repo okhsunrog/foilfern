@@ -10,9 +10,9 @@
 use std::collections::BTreeSet;
 
 use foilfern_core::project::{
-    Mutation, NetSegmentId, NetSegmentRef, SchematicId, SchematicMutation, SymbolId,
+    Mutation, NetSegmentId, NetSegmentRef, SchematicId, SchematicMutation, SymbolId, SymbolRef,
 };
-use foilfern_core::types::{Angle, Length, Point, Uuid};
+use foilfern_core::types::{Alignment, Angle, HAlign, Layer, Length, Point, Uuid};
 
 use super::component::MoveSymbol;
 use super::placement::{
@@ -42,6 +42,23 @@ pub struct PlaceAtPin {
     pub distance: Length,
     /// Additional grid steps tried when the initial distance is blocked.
     pub max_steps: usize,
+    /// How the part sits at the connection.
+    pub orientation: AnchorOrientation,
+    /// Parts already placed at the same target pin. They block this part but
+    /// not the straight connection, which runs through their facing pins.
+    pub group: BTreeSet<SymbolId>,
+}
+
+/// How [`PlaceAtPin`] orients the part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnchorOrientation {
+    /// In line with the target pin: the facing pin points back at it.
+    Inline,
+    /// Across the connection: the facing pin sits on the straight wire from
+    /// the target pin and points back at it from `side`, a unit direction
+    /// perpendicular to the target pin (for example `(0, -1)`: the part hangs
+    /// below a horizontal wire).
+    Across { side: (i64, i64) },
 }
 
 /// Where [`PlaceAtPin`] put the symbol.
@@ -132,8 +149,21 @@ impl Command for PlaceAtPin {
             removed_stub = Some(segment);
         }
 
-        // Orient the facing pin towards the target: its outward direction is
-        // the target pin's rotation.
+        // Orient the facing pin: in line it points back at the target pin,
+        // across it points back at the wire from the chosen side.
+        let facing = match self.orientation {
+            AnchorOrientation::Inline => (-outward.0, -outward.1),
+            AnchorOrientation::Across { side } => {
+                if side.0.abs() + side.1.abs() != 1 || side.0 * outward.0 + side.1 * outward.1 != 0
+                {
+                    return Err(Error::InvalidArgument(
+                        "The side of an across anchor must be perpendicular to the target pin."
+                            .into(),
+                    ));
+                }
+                (-side.0, -side.1)
+            }
+        };
         tx.run(MoveSymbol {
             symbol: self.symbol,
             position: None,
@@ -141,7 +171,8 @@ impl Command for PlaceAtPin {
             mirrored: Some(false),
         })?;
         let (_, unrotated) = self.facing_pin(tx)?;
-        let rotation = (target_rotation + Angle::DEG180 - unrotated)
+        // A placed pin's outward direction is its rotation plus 180 degrees.
+        let rotation = (angle_of(facing) + Angle::DEG180 - unrotated)
             .rounded(Angle::DEG90)
             .mapped_to_0_360deg();
         tx.run(MoveSymbol {
@@ -151,8 +182,21 @@ impl Command for PlaceAtPin {
             mirrored: None,
         })?;
         arrange_symbol_fields(tx, self.schematic, self.symbol)?;
+        if matches!(self.orientation, AnchorOrientation::Across { .. }) {
+            fields_away_from(tx, self.schematic, self.symbol, outward)?;
+        }
 
-        let excluded = BTreeSet::from([self.symbol, self.target.0]);
+        let mut excluded = BTreeSet::from([self.symbol, self.target.0]);
+        excluded.extend(self.group.iter().copied());
+        let mut group_bounds = Vec::new();
+        for member in &self.group {
+            group_bounds.push(placed_symbol_rect(
+                tx.project(),
+                self.schematic,
+                *member,
+                true,
+            )?);
+        }
         let mut obstacles = schematic_obstacles_except(
             tx.project(),
             self.schematic,
@@ -188,6 +232,7 @@ impl Command for PlaceAtPin {
             let bounds = placed_symbol_rect(tx.project(), self.schematic, self.symbol, true)?;
             let corridor = corridor(target_position, wanted, outward);
             let blocked = target_body.intersects(&bounds)
+                || group_bounds.iter().any(|member| member.intersects(&bounds))
                 || obstacles
                     .iter()
                     .any(|obstacle| obstacle.intersects(&bounds) || obstacle.intersects(&corridor));
@@ -262,6 +307,16 @@ impl PlaceAtPin {
     }
 }
 
+/// Angle of a unit direction along an axis.
+fn angle_of((dx, dy): (i64, i64)) -> Angle {
+    match (dx, dy) {
+        (1, _) => Angle::DEG0,
+        (_, 1) => Angle::DEG90,
+        (-1, _) => Angle::DEG180,
+        _ => Angle::DEG270,
+    }
+}
+
 /// Unit direction of an orthogonal angle, `None` otherwise.
 fn direction(angle: Angle) -> Option<(i64, i64)> {
     match angle.mapped_to_0_360deg() {
@@ -288,4 +343,62 @@ fn target_name(tx: &Transaction<'_>, symbol: SymbolId) -> String {
             || symbol.to_string(),
             |symbol| super::resolve::component_name(tx.project(), symbol.component()),
         )
+}
+
+/// Moves fields arranged at the side of an across part which faces the
+/// target pin (`outward` points from the target to the part) to the other
+/// side, mirrored about the body, so they do not reach back towards the
+/// target. Fields above or below the body stay.
+fn fields_away_from(
+    tx: &mut Transaction<'_>,
+    schematic: SchematicId,
+    symbol: SymbolId,
+    outward: (i64, i64),
+) -> Result<()> {
+    if outward.0 == 0 {
+        return Ok(());
+    }
+    let body = placed_symbol_rect(tx.project(), schematic, symbol, false)?;
+    let placed = tx
+        .project()
+        .schematic(schematic)
+        .and_then(|sheet| sheet.symbols().get(&symbol))
+        .ok_or_else(|| Error::not_found("Symbol", symbol))?;
+    let mut updates = Vec::new();
+    for text in placed.texts().values() {
+        if text.locked() || ![Layer::SYMBOL_NAMES, Layer::SYMBOL_VALUES].contains(&text.layer()) {
+            continue;
+        }
+        let toward_target = if outward.0 < 0 {
+            text.position().x >= body.max.x
+        } else {
+            text.position().x <= body.min.x
+        };
+        if !toward_target {
+            continue;
+        }
+        let mut text = text.clone();
+        let gap = if outward.0 < 0 {
+            text.position().x - body.max.x
+        } else {
+            body.min.x - text.position().x
+        };
+        let x = if outward.0 < 0 {
+            body.min.x - gap
+        } else {
+            body.max.x + gap
+        };
+        let halign = if outward.0 < 0 {
+            HAlign::Right
+        } else {
+            HAlign::Left
+        };
+        text.set_position(Point::new(x, text.position().y));
+        text.set_align(Alignment::new(halign, text.align().v));
+        updates.push(Mutation::Schematic(SchematicMutation::UpdateSymbolText {
+            symbol: SymbolRef { schematic, symbol },
+            text,
+        }));
+    }
+    tx.apply_all(updates)
 }

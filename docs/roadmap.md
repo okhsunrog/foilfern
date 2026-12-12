@@ -99,6 +99,8 @@ short design note agreed with the owner.
    Sol and GPT-6.3 Astra. Both used anchors for single pin-to-part links;
    shared decoupling, branches and PMIC output networks fell back to
    coordinates. Next: anchor orientations and shared-pin groups.
+   **Orientations and banks done, API 68:** `orientation:"across"` with `side`,
+   and several anchors at one pin form a bank on one wire.
 8. **Narrow regression scenarios** with automatic netlist and metric checks:
    dense IC decoupling, a switching regulator, a crystal, moving a wired block.
 9. **Electrical checks beyond structural ERC.** Bypass capacitors per supply

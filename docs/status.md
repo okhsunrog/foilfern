@@ -74,6 +74,8 @@ the next task merely because their last paragraph once said "next".
 - **Explainable previews (2026-11-20, API 67):** previews return page
   metrics before and after and per-net connectivity; route and anchor failures
   name the blocking parts, fields, nets or notes.
+- **Anchor banks (2026-12-12, API 68):** anchors can hang parts across the
+  wire from a pin, and several anchors at one pin form a bank on one wire.
 
 - **Small binary-only schematic workflows (2026-11-16, API 63):** automatic
   local wire groups can form three-pin branches, with native junctions and

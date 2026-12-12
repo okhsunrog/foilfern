@@ -15,10 +15,10 @@ use foilfern_core::types::{
     Alignment, Angle, ElementName, Layer, Length, Point, PositiveLength, SimpleString, Uuid,
 };
 use foilfern_editor::commands::{
-    AddComponent, AddLibraryElement, AddNet, AutoPlaceSymbols, BlockDirection, DrawWirePaths,
-    EditComponent, MoveSymbol, PlaceAtPin, PlaceSchematicBlock, Rect, SymbolPlacement, SymbolStyle,
-    WireCoordinate, WireGroup, WirePathPoint, WirePathSpec, WireWaypoint, assembly_with_population,
-    connect_design_pin, is_populated, new_schematic,
+    AddComponent, AddLibraryElement, AddNet, AnchorOrientation, AutoPlaceSymbols, BlockDirection,
+    DrawWirePaths, EditComponent, MoveSymbol, PlaceAtPin, PlaceSchematicBlock, Rect,
+    SymbolPlacement, SymbolStyle, WireCoordinate, WireGroup, WirePathPoint, WirePathSpec,
+    WireWaypoint, assembly_with_population, connect_design_pin, is_populated, new_schematic,
 };
 use foilfern_editor::design_preview::{DesignEdit, DesignPreview, DesignPreviewJob};
 use foilfern_editor::{LibraryElementSource, OpenProject, Transaction};
@@ -209,6 +209,40 @@ struct PinAnchor {
     /// same net and neither is listed in wire_groups (default true).
     #[serde(default = "default_true")]
     wire: bool,
+    /// inline (default for one part at a pin): the part continues the pin's
+    /// line. across (required when several anchors share a target): the part
+    /// hangs beside the wire from the pin, its facing pin on the wire.
+    orientation: Option<AnchorStyle>,
+    /// Side of the wire for across parts (default down for horizontal pins,
+    /// right for vertical pins). All anchors sharing a target use one side.
+    side: Option<AnchorSide>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum AnchorStyle {
+    Inline,
+    Across,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum AnchorSide {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl AnchorSide {
+    fn direction(self) -> (i64, i64) {
+        match self {
+            Self::Up => (0, 1),
+            Self::Down => (0, -1),
+            Self::Left => (-1, 0),
+            Self::Right => (1, 0),
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -1939,7 +1973,9 @@ pub fn discard(session: &mut Session, args: DesignPreviewArgs) -> ToolResult<Too
 }
 
 /// Places the created anchor components beside their target pins, then
-/// wires the facing pin straight to the target or draws the deferred stubs.
+/// wires the facing pins straight to the target or draws the deferred stubs.
+/// Anchors sharing a target are placed across the wire from that pin in
+/// document order, each further out, and joined by one straight wire.
 #[allow(clippy::too_many_arguments)]
 fn place_anchors(
     tx: &mut Transaction<'_>,
@@ -1953,7 +1989,9 @@ fn place_anchors(
     reviewed: &mut BTreeSet<ComponentInstanceId>,
     added: &mut Vec<serde_json::Value>,
 ) -> ToolResult<()> {
+    // Validate every anchor, then group them by target in document order.
     let mut seen = BTreeSet::new();
+    let mut groups: Vec<(&str, Vec<&PinAnchor>)> = Vec::new();
     for anchor in anchors {
         let key = anchor.component.as_str();
         let spec = components.get(key).ok_or_else(|| {
@@ -1971,94 +2009,180 @@ fn place_anchors(
                 "Omit the initial position and rotation of anchored component {key:?}; the anchor places it."
             )));
         }
-        let id = bindings[key];
-        if block_members.contains(&id) {
+        if block_members.contains(&bindings[key]) {
             return Err(ToolError::invalid(format!(
                 "{key:?} combines block placement with a pin anchor."
             )));
         }
-        let own = placed_pin(
-            tx.project(),
-            page,
-            bindings,
-            &format!("{key}.{}", anchor.pin),
-        )?;
-        let target = placed_pin(tx.project(), page, bindings, &anchor.target)?;
-        if !created.contains(key) {
+        match groups
+            .iter_mut()
+            .find(|(target, _)| *target == anchor.target)
+        {
+            Some((_, members)) => members.push(anchor),
+            None => groups.push((anchor.target.as_str(), vec![anchor])),
+        }
+    }
+    for (target_ref, members) in groups {
+        let target = placed_pin(tx.project(), page, bindings, target_ref)?;
+        let owns = members
+            .iter()
+            .map(|anchor| {
+                placed_pin(
+                    tx.project(),
+                    page,
+                    bindings,
+                    &format!("{}.{}", anchor.component, anchor.pin),
+                )
+            })
+            .collect::<ToolResult<Vec<_>>>()?;
+        let fresh = members
+            .iter()
+            .filter(|anchor| created.contains(anchor.component.as_str()))
+            .count();
+        if fresh == 0 {
             continue;
         }
+        if fresh != members.len() {
+            return Err(ToolError::invalid(format!(
+                "Create all parts anchored at {target_ref} in one document."
+            )));
+        }
+        let several = members.len() > 1;
+        let style = |anchor: &PinAnchor| {
+            anchor.orientation.unwrap_or(if several {
+                AnchorStyle::Across
+            } else {
+                AnchorStyle::Inline
+            })
+        };
+        if several
+            && members
+                .iter()
+                .any(|anchor| style(anchor) == AnchorStyle::Inline)
+        {
+            return Err(ToolError::invalid(format!(
+                "Several parts anchored at {target_ref} must be placed across; omit orientation or set it to across."
+            )));
+        }
+        let sides: BTreeSet<_> = members.iter().filter_map(|anchor| anchor.side).collect();
+        if sides.len() > 1 {
+            return Err(ToolError::invalid(format!(
+                "Parts anchored at {target_ref} must use one side."
+            )));
+        }
         let p = tx.project();
+        let sheet = p
+            .schematic(page)
+            .ok_or_else(|| ToolError::not_found("Schematic not found."))?;
+        let grid = *sheet.grid_interval();
+        let target_rotation = sheet.symbols()[&target.symbol]
+            .pins(p.view())?
+            .into_iter()
+            .find(|pin| pin.uuid() == target.pin)
+            .map(|pin| pin.rotation())
+            .ok_or_else(|| ToolError::internal("Target pin is missing."))?;
+        let horizontal = matches!(
+            (target_rotation.mapped_to_0_360deg().to_micro_deg() / 90_000_000) % 2,
+            0
+        );
+        let side = sides
+            .first()
+            .map(|side| side.direction())
+            .unwrap_or(if horizontal { (0, -1) } else { (1, 0) });
         let net_of = |signal: ComponentSignalRef| {
             p.circuit()
                 .component_instance(signal.component)
                 .and_then(|component| component.signal(&signal.signal))
                 .and_then(|signal| signal.net())
         };
-        let shared = net_of(own.signal).filter(|net| Some(*net) == net_of(target.signal));
-        let wire = anchor.wire
-            && shared.is_some()
-            && !grouped.contains(&own.signal)
-            && !grouped.contains(&target.signal);
-        let grid = *p
-            .schematic(page)
-            .ok_or_else(|| ToolError::not_found("Schematic not found."))?
-            .grid_interval();
-        let requested = units::length(anchor.distance.unwrap_or(5.08))?;
-        // A wired connection holds its net label between the pins: one grid
-        // step from the lower or left pin, then the label text.
-        let distance = match shared.filter(|_| wire) {
-            Some(net) => {
-                let chars = p
-                    .circuit()
-                    .net_signal(net)
-                    .map_or(8, |net| net.name().as_str().chars().count());
-                let room = Length::new(LABEL_CHAR_NM * chars as i64 + LABEL_END_NM) + grid;
-                let step = grid.to_nm();
-                let room = Length::new((room.to_nm() + step - 1).div_euclid(step) * step);
-                requested.max(room)
+        let target_net = net_of(target.signal);
+        let wire = target_net.is_some()
+            && !grouped.contains(&target.signal)
+            && members.iter().all(|anchor| anchor.wire)
+            && owns
+                .iter()
+                .all(|own| net_of(own.signal) == target_net && !grouped.contains(&own.signal));
+        // A wired connection holds its net label between the target and the
+        // first part: one grid step from the lower or left pin, then the text.
+        let label_room = target_net.filter(|_| wire).map(|net| {
+            let chars = p
+                .circuit()
+                .net_signal(net)
+                .map_or(8, |net| net.name().as_str().chars().count());
+            let room = Length::new(LABEL_CHAR_NM * chars as i64 + LABEL_END_NM) + grid;
+            let step = grid.to_nm();
+            Length::new((room.to_nm() + step - 1).div_euclid(step) * step)
+        });
+        let mut placed_group = BTreeSet::new();
+        let mut previous: Option<Length> = None;
+        let mut points = Vec::new();
+        for (anchor, own) in members.iter().zip(&owns) {
+            let requested = units::length(anchor.distance.unwrap_or(5.08))?;
+            let distance = match previous {
+                None => label_room.map_or(requested, |room| requested.max(room)),
+                Some(last) => requested.max(last + grid),
+            };
+            let orientation = match style(anchor) {
+                AnchorStyle::Inline => AnchorOrientation::Inline,
+                AnchorStyle::Across => AnchorOrientation::Across { side },
+            };
+            let placed = tx
+                .run(PlaceAtPin {
+                    schematic: page,
+                    symbol: own.symbol,
+                    pin: own.pin,
+                    target: (target.symbol, target.pin),
+                    distance,
+                    max_steps: 12,
+                    orientation,
+                    group: placed_group.clone(),
+                })
+                .map_err(|error| {
+                    ToolError::invalid(format!(
+                        "Anchor {}.{} at {target_ref}: {error}",
+                        anchor.component, anchor.pin
+                    ))
+                })?;
+            placed_group.insert(own.symbol);
+            previous = Some(placed.distance);
+            reviewed.insert(own.signal.component);
+            points.push((placed.target, placed.pin));
+            let mut change = json!({"field":"anchor_position","component":anchor.component,
+                "pin":anchor.pin,"target":target_ref,"position":views::point(placed.position),
+                "rotation":units::deg(placed.rotation),"distance_mm":placed.distance.to_mm(),
+                "orientation":match orientation {
+                    AnchorOrientation::Inline => "inline",
+                    AnchorOrientation::Across { .. } => "across",
+                },
+                "wired":wire});
+            if let Some(segment) = placed.removed_stub {
+                change["removed_target_stub"] = json!(segment);
             }
-            None => requested,
-        };
-        let placed = tx
-            .run(PlaceAtPin {
-                schematic: page,
-                symbol: own.symbol,
-                pin: own.pin,
-                target: (target.symbol, target.pin),
-                distance,
-                max_steps: 12,
-            })
-            .map_err(|error| {
-                ToolError::invalid(format!(
-                    "Anchor {key}.{} at {}: {error}",
-                    anchor.pin, anchor.target
-                ))
-            })?;
-        reviewed.insert(id);
-        let mut change = json!({"field":"anchor_position","component":key,"pin":anchor.pin,
-            "target":anchor.target,"position":views::point(placed.position),
-            "rotation":units::deg(placed.rotation),"distance_mm":placed.distance.to_mm(),
-            "wired":wire});
-        if let Some(segment) = placed.removed_stub {
-            change["removed_target_stub"] = json!(segment);
+            added.push(change);
         }
-        added.push(change);
-        if let (true, Some(net)) = (wire, shared) {
-            let low = placed.target.min(placed.pin);
-            let label = if placed.target.y == placed.pin.y {
+        if let (true, Some(net)) = (wire, target_net) {
+            let (start, first) = points[0];
+            let low = start.min(first);
+            let label = if start.y == first.y {
                 Point::new(low.x + grid, low.y)
             } else {
                 Point::new(low.x, low.y + grid)
             };
+            let pins: Vec<_> = std::iter::once(target.signal)
+                .chain(owns.iter().map(|own| own.signal))
+                .collect();
+            let paths = (0..owns.len())
+                .map(|i| vec![WirePathPoint::Pin(i), WirePathPoint::Pin(i + 1)])
+                .collect();
             tx.run(DrawWirePaths {
                 schematic: page,
                 groups: vec![WirePathSpec {
                     group: WireGroup {
                         schematic: page,
                         net,
-                        pins: vec![target.signal, own.signal],
+                        pins,
                     },
-                    paths: vec![vec![WirePathPoint::Pin(0), WirePathPoint::Pin(1)]],
+                    paths,
                     label: Some(WireWaypoint {
                         x: WireCoordinate::Absolute(label.x),
                         y: WireCoordinate::Absolute(label.y),
@@ -2066,32 +2190,35 @@ fn place_anchors(
                 }],
             })?;
         }
-        if spec.assign_only {
-            continue;
-        }
         // Draw the stubs deferred at creation for the remaining pins.
-        let instance = tx
-            .project()
-            .circuit()
-            .component_instance(id)
-            .ok_or_else(|| ToolError::internal("Anchored component is missing."))?;
-        let pending: Vec<_> = instance
-            .signals()
-            .iter()
-            .filter_map(|(uuid, signal)| Some((*uuid, signal.net()?)))
-            .map(|(signal, net)| {
-                (
-                    ComponentSignalRef {
-                        component: id,
-                        signal,
-                    },
-                    net,
-                )
-            })
-            .filter(|(signal, _)| !grouped.contains(signal) && !(wire && *signal == own.signal))
-            .collect();
-        for (signal, net) in pending {
-            connect_design_pin(tx, page, signal, net, false)?;
+        for (anchor, own) in members.iter().zip(&owns) {
+            if components[&anchor.component].assign_only {
+                continue;
+            }
+            let id = own.signal.component;
+            let instance = tx
+                .project()
+                .circuit()
+                .component_instance(id)
+                .ok_or_else(|| ToolError::internal("Anchored component is missing."))?;
+            let pending: Vec<_> = instance
+                .signals()
+                .iter()
+                .filter_map(|(uuid, signal)| Some((*uuid, signal.net()?)))
+                .map(|(signal, net)| {
+                    (
+                        ComponentSignalRef {
+                            component: id,
+                            signal,
+                        },
+                        net,
+                    )
+                })
+                .filter(|(signal, _)| !grouped.contains(signal) && !(wire && *signal == own.signal))
+                .collect();
+            for (signal, net) in pending {
+                connect_design_pin(tx, page, signal, net, false)?;
+            }
         }
     }
     Ok(())

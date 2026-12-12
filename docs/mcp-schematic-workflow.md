@@ -109,6 +109,17 @@ already at the target pin is replaced. List a pin in `wire_groups` instead
 when it needs a branch to several parts, and set `wire:false` to keep the
 connection for your own group. Anchors apply only when the part is created.
 
+Set `"orientation":"across"` to hang the part beside the wire instead of in
+line with the pin: the classic decoupling layout with the capacitor upright
+and ground below. `side` (`up`, `down`, `left`, `right`) picks where it hangs;
+the default is below a horizontal pin and right of a vertical one. Several
+anchors with the same `target` form a bank: they are placed across in
+document order, each further out, and one straight wire with one net label
+joins the pin to all of them, for example 100 nF and 4.7 µF at one VDD pin.
+Create a bank in one document. For one part shared by two pins, such as one
+capacitor at DEC4 and DEC6, anchor it to one pin and list both pins and the
+part's pin in `wire_groups`.
+
 Use separate bounded groups for the MCU support circuitry, power stages, clock
 circuits and interfaces. Inspect each group before adding the next one. The
 `rc-lowpass` example uses a new-component block with automatic branch wiring.

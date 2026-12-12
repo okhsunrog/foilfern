@@ -65,7 +65,7 @@ pub use library::*;
 pub use placement::*;
 pub use project::*;
 pub use schematic::*;
-pub use schematic_anchor::{PinPlacement, PlaceAtPin};
+pub use schematic_anchor::{AnchorOrientation, PinPlacement, PlaceAtPin};
 pub use schematic_block::{BlockDirection, PlaceSchematicBlock};
 pub use schematic_tidy::*;
 pub use specctra::*;

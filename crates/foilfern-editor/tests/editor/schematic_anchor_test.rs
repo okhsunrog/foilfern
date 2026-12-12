@@ -78,6 +78,8 @@ fn test_place_at_pin_aligns_the_facing_pin_on_the_target_axis() {
             target: (r1.symbols[0], target_pin),
             distance: mm(5.08, 0.0).x,
             max_steps: 4,
+            orientation: AnchorOrientation::Inline,
+            group: Default::default(),
         })
         .unwrap();
     assert_eq!(placed.target, target);
@@ -158,6 +160,8 @@ fn test_place_at_pin_steps_past_obstacles_and_reports_failure() {
         target: (r1.symbols[0], target_pin),
         distance: mm(5.08, 0.0).x,
         max_steps,
+        orientation: AnchorOrientation::Inline,
+        group: Default::default(),
     };
     // A page note beside the axis blocks the part at the initial distance
     // but not the straight connection, so the part moves further out.
@@ -253,4 +257,53 @@ fn test_wire_group_failure_names_the_blocking_parts() {
     assert!(error.contains("nearest unconnected pins"), "{error}");
     assert!(error.contains(&wall.name), "{error}");
     assert!(error.contains("page note"), "{error}");
+}
+
+#[test]
+fn test_place_at_pin_across_hangs_the_part_beside_the_wire() {
+    let (_tmp, mut editor) = setup();
+    let r1 = add(&mut editor, lib::resistor(), lib::r0805(), mm(0.0, 0.0));
+    let c1 = add(&mut editor, lib::capacitor(), lib::c0805(), mm(50.8, 50.8));
+    let schematic = editor.project().schematics()[0].id();
+    let (target, target_rotation, target_pin) = pin(editor.project(), &r1, "2");
+    let (_, _, facing) = pin(editor.project(), &c1, "1");
+    let outward = (target_rotation + Angle::DEG180).mapped_to_0_360deg();
+    let horizontal = outward == Angle::DEG0 || outward == Angle::DEG180;
+    // Perpendicular to the target pin: below a horizontal wire, right of a
+    // vertical one.
+    let side = if horizontal { (0, -1) } else { (1, 0) };
+    let request = |side| PlaceAtPin {
+        schematic,
+        symbol: c1.symbols[0],
+        pin: facing,
+        target: (r1.symbols[0], target_pin),
+        distance: mm(7.62, 0.0).x,
+        max_steps: 8,
+        orientation: AnchorOrientation::Across { side },
+        group: Default::default(),
+    };
+    // A side parallel to the target pin is rejected.
+    let parallel = if horizontal { (1, 0) } else { (0, 1) };
+    assert!(editor.execute(request(parallel)).is_err());
+    let placed = editor.execute(request(side)).unwrap();
+    let (position, rotation, _) = pin(editor.project(), &c1, "1");
+    assert_eq!(position, placed.pin);
+    let delta = position - target;
+    assert!(delta.x.to_nm() == 0 || delta.y.to_nm() == 0, "{delta:?}");
+    // The facing pin points back at the wire from the chosen side: its
+    // outward direction is opposite to `side`.
+    let facing_out = (rotation + Angle::DEG180).mapped_to_0_360deg();
+    let expected = if side == (0, -1) {
+        Angle::DEG90
+    } else {
+        Angle::DEG180
+    };
+    assert_eq!(facing_out, expected);
+    // The other pin lies further on the chosen side.
+    let (other, _, _) = pin(editor.project(), &c1, "2");
+    let away = other - position;
+    assert!(
+        (away.x.to_nm() * side.0 + away.y.to_nm() * side.1) > 0,
+        "{away:?}"
+    );
 }

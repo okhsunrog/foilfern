@@ -1839,3 +1839,12 @@ without a route reports the nearest unconnected pins and the symbols, fields,
 wiring of other nets or page notes on their direct one-corner routes. An anchor
 without a clear position reports the distance range tried and the items its
 part, fields or straight connection touch.
+
+API 68 adds `orientation` (`inline`, `across`) and `side` (`up`, `down`,
+`left`, `right`) to `anchors`. An across part's facing pin lies on the straight
+wire from the target pin and points back at it from `side` (default below
+horizontal pins, right of vertical pins); its fields move to the side away
+from the target. Anchors sharing a `target` must be across, use one side and
+be created in one document; they are placed in document order, each beyond
+the previous one, and joined to the target by one wire carrying the net label
+on its first stretch. `anchor_position` reports the orientation.
