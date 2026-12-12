@@ -4,6 +4,32 @@ Use this workflow for new schematics and new functional blocks. A finished
 schematic has checked connectivity, visible local circuits, readable annotations
 and a saved native project. Initial free-space placement is a draft.
 
+## Start with the connections
+
+For IC support circuits, give only the fixed IC a position. Let the editor
+place the passives and draw the branches in the first `design_preview`.
+Start with a document like this fragment, substituting your keys and pin names.
+
+```json
+{
+  "anchors": [
+    {"component":"c1","pin":"1","target":"ic.VDD"},
+    {"component":"c2","pin":"1","target":"ic.VDD"},
+    {"component":"r1","pin":"1","target":"ic.SENSE"}
+  ],
+  "wire_groups": [
+    {"net":"SENSE","pins":["ic.SENSE","ic.FB","r1.1"]}
+  ]
+}
+```
+
+Add the parts under `add_components` and assign every pin in `connections`.
+Omit position and rotation on c1, c2 and r1. The repeated target makes one
+continuous VDD bank. The SENSE group draws one continuous branch around the
+symbol where needed. Each remaining assigned pin gets a labeled stub by
+default, including separate ground stubs. Inspect the result before adding
+any explicit paths. This works without looking up symbol coordinates.
+
 ## Discover once
 
 Read the complete tool catalog before starting. With the local binary, run

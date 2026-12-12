@@ -77,9 +77,12 @@ With existing pours, use routing_staged_prepare with explicit ordinary nets to c
 For local device moves, use routing_placement_start for an allowed region, poll routing_placement_status, then review the checked patch.\n\
 Use block.members for bounded row/column placement of new or bound components; omit initial positions for new members. \
 Set rotation and fields at creation. Keep surrounding parts fixed. \
-For precise custom paths, read pin coordinates with schematic_get. In design_preview use wire_groups with paths \
-(pin names and {x,y} vertices in mm), label positions and notes. Branch endpoints on another \
-path become junctions. Omit paths to request automatic local wiring. Use schematic_tidy \
+For IC support parts start with anchors and connections. Omit position and rotation on anchored parts. \
+Each anchor identifies a component, its pin and a target such as u1.VDD. \
+Repeat the target for a capacitor bank. Leave assign_only false for labeled stubs on remaining pins. \
+For a shared branch list the net and pins in wire_groups alongside the anchor. \
+Try automatic wiring first. Reserve paths and label coordinates for custom geometry. \
+Use schematic_tidy \
 for checked whole-page relayout and overlap repair with circuit assignments preserved.\n\
 Use no_connects in a design document to mark explicitly unused pins. \
 Use image_region on render or design_preview to inspect a schematic block at a larger scale. \
@@ -1496,7 +1499,7 @@ impl FoilfernMcp {
     // --- Declarative design updates ----------------------------------------------
 
     #[tool(
-        description = "Preview a version 1 design document for schematic edits, board placement or both. Board placement reports pose diffs, DRC, connectivity and saved requirements. Use board_layout.repair to propose local copper replacements and preview explicitly authorized branches with the placement. Create functional groups with add_components, block.members and wire_groups. Blocks pack new or bound components inside an area, with automatic local wiring after placement. Schematic edits include nets, parts, fields, blocks and local wire paths, with ERC and automatic annotation review. Overlaps return partial with locations to repair before apply. Compose new parts and their fields together; use wire_groups with pins and omit paths for automatic local wiring. Pin references use document keys. See foilfern://guides/schematic-design."
+        description = "Preview a version 1 design document for schematic edits, board placement or both. For support parts use add_components with connections and anchors (component, pin, target key.pin). Omit anchored positions and rotations. Repeat a target for a bank. Use wire_groups with pins for branches, omit paths to route automatically. Use block.members for rows or columns of new or bound components. Review ERC and annotation overlaps before apply. Board placement reports pose diffs, DRC, connectivity and saved requirements. Use board_layout.repair to preview authorized local copper replacements. See foilfern://guides/schematic-design."
     )]
     async fn design_preview(
         &self,

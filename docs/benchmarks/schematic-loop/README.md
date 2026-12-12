@@ -107,3 +107,44 @@ of wire. The local-label alternative has 63.5 mm of wire. The continuous
 connection is useful when specifically requested, at a real cost in length.
 The replay supplies only U1's position and no wire vertices. Live agent
 selection of this representation remains unmeasured.
+
+## Blind CLI run on 2026-12-12
+
+[Task](blind-dec.txt) uses the combined circuit and specifies the connections,
+library identities and fixed MCU position. Each run used a fresh empty Main
+project with a copy of the same embedded Astra library, no repository or prior
+examples mounted, Bubblewrap, CLI 0.177.3, GPT-6.3 Astra, medium effort,
+workspace-write and a 240 s timeout. The prompt was identical across runs.
+Three harness startup failures before reaching Foilfern are excluded. The
+isolated shell lacked ImageMagick and Pillow. Each run inspected a render.
+
+| Release build | s | Input incl. cache | Cached | Output | Shell commands | Positions | Explicit vertices | Bends | Wire mm |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 063aed0 | 81.823 | 246863 | 230400 | 2362 | 12 | 5 | 13 | 5 | 176.53 |
+| Interim catalog wording | 75.157 | 241332 | 226304 | 2185 | 11 | 5 | 8 | 4 | 171.45 |
+| Revised catalog and early guide example | 60.310 | 182287 | 167040 | 1578 | 13 | 1 | 0 | 2 | 137.16 |
+
+Positions and vertices are for the saved request. Both attempts in the last
+run used four anchors and an automatic branch. The first run used explicit
+paths even for ground stubs. The second specified just the three DEC routes.
+The last run read the beginning of the schematic guide. One run per version
+shows that the workflow is discoverable. Timing and token differences need
+repetition. Shell commands include helper scripts and failed image utilities.
+
+Artifacts under `~/tmp_zfs/codex_tmp/foilfern-loop2` use `dec`, `dec2`,
+`dec3` respectively. Each has a release `foilfern-mcp`, task, events and project.
+The latter two builds were dirty on 063aed0 with only guidance edits.
+SHA-256 in order:
+
+- `ee72d5fe1eebf6c991a44da49e15caa18b3e5bc4a2752322ead37603fc0e133c`
+- `e41b66c30872545b797533df5daa4f9e04b7661c2ca495e0087e7470bbda7bff`
+- `f68920ce45bc44c2fb4e19383e0f29247942ca2c203dc1a848e97ff01c2c2db5`
+
+All three projects passed the combined continuous readback, including fixed
+position, values, library components and zero crossings. To verify a saved
+trial from this directory, select the design requests explicitly:
+
+```sh
+d="$HOME/tmp_zfs/codex_tmp/foilfern-loop2/dec3"
+uv run --no-project python blind.py "$d/foilfern-mcp" "$d/case/project" "$d/recheck" "$d/case/draft.json" "$d/case/save.json"
+```
