@@ -1,0 +1,115 @@
+{
+  "document": {
+    "version": 1,
+    "schematic": "Main",
+    "add_components": {
+      "U1": {
+        "designator": "U1",
+        "library_component": "5b965d72-67c6-410b-ba40-8faf13fd4549",
+        "device": "f709fd10-ec5b-4e27-9c9c-d0380c24312c",
+        "value": "nRF52840-QIAA",
+        "position": {
+          "x": 91.44,
+          "y": 77.47
+        },
+        "connections": {
+          "B24": "XC1",
+          "A23": "XC2"
+        }
+      },
+      "X1": {
+        "designator": "X1",
+        "library_component": "56625f36-4e01-4379-8854-c1f234669279",
+        "device": "4c4a945a-de8a-4900-9526-5d7446947409",
+        "value": "32 MHz",
+        "connections": {
+          "1": "XC1",
+          "2": "GND",
+          "3": "XC2",
+          "4": "GND"
+        }
+      },
+      "C1": {
+        "designator": "C1",
+        "library_component": "d167e0e3-6a92-4b76-b013-77b9c230e5f1",
+        "device": "2704f5e1-f8c2-4565-b8bd-5a7ea9946f08",
+        "value": "20p",
+        "connections": {
+          "1": "XC1",
+          "2": "GND"
+        }
+      },
+      "C2": {
+        "designator": "C2",
+        "library_component": "d167e0e3-6a92-4b76-b013-77b9c230e5f1",
+        "device": "2704f5e1-f8c2-4565-b8bd-5a7ea9946f08",
+        "value": "20p",
+        "connections": {
+          "1": "XC2",
+          "2": "GND"
+        }
+      }
+    },
+    "anchors": [
+      {
+        "component": "X1",
+        "pin": "1",
+        "target": "U1.B24",
+        "distance": 25.4
+      },
+      {
+        "component": "C1",
+        "pin": "1",
+        "target": "X1.1",
+        "orientation": "across"
+      },
+      {
+        "component": "C2",
+        "pin": "1",
+        "target": "X1.3",
+        "orientation": "across"
+      }
+    ],
+    "wire_groups": [
+      {
+        "net": "XC1",
+        "pins": [
+          "U1.B24",
+          "X1.1",
+          "C1.1"
+        ]
+      },
+      {
+        "net": "XC2",
+        "pins": [
+          "U1.A23",
+          "X1.3",
+          "C2.1"
+        ]
+      }
+    ],
+    "add_nets": [
+      "GND",
+      "XC1",
+      "XC2"
+    ]
+  },
+  "expected": {
+    "XC1": [
+      "C1.1",
+      "U1.XC1",
+      "X1.OSC1"
+    ],
+    "XC2": [
+      "C2.1",
+      "U1.XC2",
+      "X1.OSC2"
+    ],
+    "GND": [
+      "C1.2",
+      "C2.2",
+      "X1.GND_1",
+      "X1.GND_2"
+    ]
+  }
+}

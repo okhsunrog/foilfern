@@ -4,7 +4,7 @@ import json
 from argparse import ArgumentParser
 from pathlib import Path
 
-from loop import CASES, audit, batch, document
+from loop import CASES, audit, batch, document, expected
 from measure import measure
 
 
@@ -28,15 +28,14 @@ def main():
         ],
         args.project,
     )
-    report = audit(CASES["combined"], nets, review, sheet, True)
+    report = audit(expected(CASES["combined"]), nets, review, sheet, True)
     checks = report["checks"]
-    expected = document(CASES["combined"], True)["add_components"]
+    parts = document(CASES["combined"], True)["add_components"]
     checks["parts"] = {
         row["designator"]: (row["value"], row["library_component"]["uuid"])
         for row in components["components"]
     } == {
-        name: (part["value"], part["library_component"])
-        for name, part in expected.items()
+        name: (part["value"], part["library_component"]) for name, part in parts.items()
     }
     checks["fixed_mcu"] = any(
         item["name"] == "U1" and item["position"] == {"x": 91.44, "y": 77.47}

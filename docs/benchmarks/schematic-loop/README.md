@@ -148,3 +148,33 @@ trial from this directory, select the design requests explicitly:
 d="$HOME/tmp_zfs/codex_tmp/foilfern-loop2/dec3"
 uv run --no-project python blind.py "$d/foilfern-mcp" "$d/case/project" "$d/recheck" "$d/case/draft.json" "$d/case/save.json"
 ```
+
+## Crystal and converter extension (2026-12-12)
+
+The suite now includes two more fragments using the same project library.
+Regenerate the baseline for seven cases before comparing with the new suite.
+
+- [Clock](clock.json) connects both nRF52840 oscillator pins to X1 and two
+  load capacitors, with four labeled ground stubs. The request fixes only U1
+  and uses a relative X1 distance of 25.4 mm. At the default distance C1
+  placement collided with U1 in the initial probe. Automatic spacing of
+  chained anchors remains open.
+- [Buck](buck.json) connects AXP2101 LX3 to L4 and joins the output to FB3
+  and C23. Only U2 has coordinates. This isolates the output network and
+  does not specify a complete power circuit.
+
+Both inputs omit wire paths. The original clock replay had the right nets
+but the X1 value overlapped two pin names outside the body. Accounting for
+the pin legends when arranging fields cleared both overlaps. The clock now
+has four bends, 104.14 mm of wire and no crossings. The buck case passed
+before and after. The seven cases passed under both DEC46 policies.
+
+Release reports under `~/tmp_zfs/codex_tmp/foilfern-loop2`:
+
+- `before-clock` used `baseline`, clean 063aed0, continuous mode.
+- `after-labels` and `after-continuous` used `target/release/foilfern-mcp`
+  built on 3842401 with the field placement change in this commit, dirty
+  API 68, SHA-256 `05e5be81a3888d7f92f90b7834613d77278c09902defe8f1366008f93161f353`.
+
+The two new cases are fixed CLI replays. Only the combined decoupling task
+has a blind trial above.

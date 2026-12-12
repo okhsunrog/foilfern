@@ -33,10 +33,10 @@ class ReplayTests(unittest.TestCase):
                 segment("DEC46", "U1.DEC6"),
             ]
         }
-        self.assertTrue(check_segments(refs, sheet, False))
-        self.assertFalse(check_segments(refs, sheet, True))
+        self.assertTrue(check_segments(expected(refs), sheet, False))
+        self.assertFalse(check_segments(expected(refs), sheet, True))
         sheet["net_segments"][-1]["labels"].clear()
-        self.assertFalse(check_segments(refs, sheet, False))
+        self.assertFalse(check_segments(expected(refs), sheet, False))
         self.assertIn("U1.DEC6", expected(refs)["DEC46"])
 
     def test_report_comparison(self):

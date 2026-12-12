@@ -1,0 +1,84 @@
+{
+  "document": {
+    "version": 1,
+    "schematic": "Main",
+    "add_components": {
+      "U2": {
+        "designator": "U2",
+        "library_component": "da1c6168-dd57-4da4-aad2-0de9eb0c97af",
+        "device": "ea404d90-d20d-498a-9f15-7afda3877a9a",
+        "value": "AXP2101",
+        "connections": {
+          "4": "BUCK3",
+          "5": "LX3"
+        },
+        "position": {
+          "x": 116.84,
+          "y": 96.52
+        }
+      },
+      "L4": {
+        "designator": "L4",
+        "library_component": "506bd124-6062-400e-9078-b38bd7e1aaee",
+        "device": "3ce36a57-13ad-48c9-8ba6-af79753c0464",
+        "value": "1uH",
+        "connections": {
+          "1": "LX3",
+          "2": "BUCK3"
+        }
+      },
+      "C23": {
+        "designator": "C23",
+        "library_component": "d167e0e3-6a92-4b76-b013-77b9c230e5f1",
+        "device": "27c53d40-ec5f-42f7-b2f7-c766f77b2ba8",
+        "value": "22u",
+        "connections": {
+          "1": "BUCK3",
+          "2": "GND"
+        }
+      }
+    },
+    "anchors": [
+      {
+        "component": "L4",
+        "pin": "1",
+        "target": "U2.5"
+      },
+      {
+        "component": "C23",
+        "pin": "1",
+        "target": "L4.2",
+        "orientation": "across"
+      }
+    ],
+    "wire_groups": [
+      {
+        "net": "BUCK3",
+        "pins": [
+          "L4.2",
+          "U2.4",
+          "C23.1"
+        ]
+      }
+    ],
+    "add_nets": [
+      "BUCK3",
+      "GND",
+      "LX3"
+    ]
+  },
+  "expected": {
+    "BUCK3": [
+      "C23.1",
+      "L4.2",
+      "U2.FB3"
+    ],
+    "GND": [
+      "C23.2"
+    ],
+    "LX3": [
+      "L4.1",
+      "U2.LX3"
+    ]
+  }
+}

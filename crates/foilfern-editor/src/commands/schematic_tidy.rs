@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use foilfern_core::project::schematic::import_appearance::ImportAppearance;
 use foilfern_core::project::{
     ComponentSignalRef, Mutation, NetSegmentRef, NetSignalId, SchematicId, SchematicMutation,
     SymbolId, SymbolRef,
@@ -27,6 +28,7 @@ use foilfern_i18n::tr;
 use super::component::MoveSymbol;
 use super::placement::{
     AutoPlaceSymbols, Rect, SCHEMATIC_AREA, is_frame, placed_symbol_rect, symbol_room_rect,
+    text_rect,
 };
 use super::resolve;
 use super::wiring::{ConnectNet, supply_signal};
@@ -436,13 +438,45 @@ pub(crate) fn arrange_symbol_fields(
     id: SymbolId,
 ) -> Result<()> {
     let body = placed_symbol_rect(tx.project(), schematic, id, false)?;
-    let symbol = &tx
+    let sheet = tx
         .project()
         .schematic(schematic)
-        .ok_or_else(|| Error::not_found("Schematic", schematic))?
-        .symbols()[&id];
-    let large = symbol.pins(tx.project().view())?.len() >= 10;
+        .ok_or_else(|| Error::not_found("Schematic", schematic))?;
+    let symbol = &sheet.symbols()[&id];
+    let pins = symbol.pins(tx.project().view())?;
+    let large = pins.len() >= 10;
     let center = Point::new((body.min.x + body.max.x) / 2, (body.min.y + body.max.y) / 2);
+    // Imported symbols can put pin legends outside the outline, e.g. a
+    // four-pad quartz crystal. Keep the field axis based on the actual body.
+    let mut clearance = body;
+    if !large {
+        let appearance = ImportAppearance::load(tx.project(), sheet);
+        for pin in &pins {
+            let name = appearance
+                .pin_names
+                .get(&symbol.uuid())
+                .and_then(|names| names.get(&pin.uuid()))
+                .map_or_else(|| pin.name(), String::as_str);
+            let height = appearance
+                .pin_text_heights(symbol.uuid(), pin.uuid())
+                .name
+                .map_or(*pin.lib_pin().name_height(), |h| *h);
+            if name.is_empty() || height == Length::ZERO {
+                continue;
+            }
+            let legend = appearance.pin_name_position(pin, &symbol.transform());
+            let bounds = text_rect(
+                legend.position,
+                height,
+                legend.alignment,
+                legend.rotation,
+                name.chars().count(),
+            );
+            clearance.max.x = clearance.max.x.max(bounds.max.x);
+            clearance.max.y = clearance.max.y.max(bounds.max.y);
+            clearance.min.y = clearance.min.y.min(bounds.min.y);
+        }
+    }
     let fields: Vec<_> = symbol.texts().values().cloned().collect();
     for mut text in fields {
         if text.locked() || ![Layer::SYMBOL_NAMES, Layer::SYMBOL_VALUES].contains(&text.layer()) {
@@ -458,7 +492,7 @@ pub(crate) fn arrange_symbol_fields(
         } else if body.height() > body.width() {
             (
                 Point::new(
-                    body.max.x + Length::new(2_540_000),
+                    clearance.max.x + Length::new(2_540_000),
                     center.y + if name { gap / 2 } else { -gap / 2 },
                 ),
                 Alignment::new(HAlign::Left, VAlign::Center),
@@ -468,9 +502,9 @@ pub(crate) fn arrange_symbol_fields(
                 Point::new(
                     center.x,
                     if name {
-                        body.max.y + gap
+                        clearance.max.y + gap
                     } else {
-                        body.min.y - gap
+                        clearance.min.y - gap
                     },
                 ),
                 Alignment::new(HAlign::Center, VAlign::Center),

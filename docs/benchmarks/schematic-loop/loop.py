@@ -120,11 +120,11 @@ def batch(binary, folder, phase, calls, project=None):
     return [row["structuredContent"]["result"] for row in rows]
 
 
-def check_segments(refs, sheet, continuous):
-    target = expected(refs)
+def check_segments(target, sheet, continuous):
+    target = {key: list(pins) for key, pins in target.items()}
     wanted = [(net, pins) for net, pins in target.items() if net != "GND"]
     wanted.extend(("GND", [pin]) for pin in target["GND"])
-    if "C15" in refs and not continuous:
+    if "DEC46" in target and not continuous:
         target["DEC46"].remove("U1.DEC6")
         wanted.append(("DEC46", ["U1.DEC6"]))
     found = []
@@ -143,17 +143,18 @@ def check_segments(refs, sheet, continuous):
     return sorted(found) == sorted(wanted)
 
 
-def audit(refs, nets, review, sheet, continuous):
+def audit(target, nets, review, sheet, continuous):
     metrics = review["metrics"]
     actual = {name: sorted(pins) for name, pins in nets["nets"].items()}
     checks = {
-        "connectivity": actual == expected(refs),
-        "symbols": metrics["symbols"] == len(refs) + 1,
+        "connectivity": actual == target,
+        "symbols": metrics["symbols"]
+        == len({p.split(".")[0] for pins in target.values() for p in pins}),
         "wired": metrics["nets"]["unwired_pins"] == 0,
         "geometry": metrics["defect_count"] == 0,
         "annotations": not review["annotation_overlaps"],
     }
-    checks["segments"] = check_segments(refs, sheet, continuous)
+    checks["segments"] = check_segments(target, sheet, continuous)
     return {
         "ok": all(checks.values()),
         "checks": checks,
@@ -162,7 +163,7 @@ def audit(refs, nets, review, sheet, continuous):
     }
 
 
-def run(binary, library, folder, refs, continuous):
+def run(binary, library, folder, doc, target, continuous):
     folder.mkdir()
     project = folder / "project"
     batch(
@@ -182,7 +183,6 @@ def run(binary, library, folder, refs, continuous):
         ],
     )
     shutil.copytree(library, project / "library", dirs_exist_ok=True)
-    doc = document(refs, continuous)
     result = {
         "input": geometry(doc),
         "request_sha256": hashlib.sha256(
@@ -217,7 +217,7 @@ def run(binary, library, folder, refs, continuous):
             ],
             project,
         )
-        result.update(audit(refs, nets, review, sheet, continuous))
+        result.update(audit(target, nets, review, sheet, continuous))
     except ToolError as error:
         result.update(ok=False, error=str(error))
     return result
@@ -254,8 +254,15 @@ def main():
         "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "cases": {},
     }
-    for name, refs in CASES.items():
-        row = run(binary, args.library, root / name, refs, args.continuous)
+    tasks = {
+        name: (document(refs, args.continuous), expected(refs))
+        for name, refs in CASES.items()
+    }
+    for name in ("clock", "buck"):
+        fixture = json.loads(Path(__file__).with_name(name + ".json").read_text())
+        tasks[name] = fixture["document"], fixture["expected"]
+    for name, (doc, target) in tasks.items():
+        row = run(binary, args.library, root / name, doc, target, args.continuous)
         report["cases"][name] = row
         print(name, row.get("error", row.get("checks")), flush=True)
     (root / "report.json").write_text(json.dumps(report, indent=2) + "\n")

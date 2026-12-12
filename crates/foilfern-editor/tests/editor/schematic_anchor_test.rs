@@ -308,13 +308,9 @@ fn test_place_at_pin_across_hangs_the_part_beside_the_wire() {
     );
 }
 
-#[test]
-fn wire_group_escapes_both_pins_around_a_symbol_corner() {
-    let (_tmp, mut editor) = setup();
-    let schematic = editor.project().schematics()[0].id();
-    // The single-gate variant of the upstream Demo Component. Pin 3 blocks
-    // the left pin column and a note blocks the row through bottom pin 4.
-    let demo = editor
+fn add_demo(editor: &mut ProjectEditor) -> AddedComponent {
+    // Single-gate variant of the upstream Demo Component.
+    editor
         .execute(AddComponent {
             symbol_variant: Some("33ab3786-b0b4-426b-9177-44b103f272ab".parse().unwrap()),
             place: Some(SymbolPlacement {
@@ -326,7 +322,60 @@ fn wire_group_escapes_both_pins_around_a_symbol_corner() {
             }),
             ..AddComponent::new("45022bef-9310-4aa2-92ef-acec1b95aa4e".parse().unwrap())
         })
+        .unwrap()
+}
+
+#[test]
+fn anchor_fields_clear_an_external_pin_name() {
+    let (_tmp, mut editor) = setup();
+    let schematic = editor.project().schematics()[0].id();
+    let demo = add_demo(&mut editor);
+    let r = add(&mut editor, lib::resistor(), lib::r0805(), mm(-50.8, 0.0));
+    let (_, _, facing) = pin(editor.project(), &demo, "2");
+    let (_, _, target) = pin(editor.project(), &r, "2");
+    let symbol = demo.symbols[0];
+    let instance = &editor.project().schematics()[0].symbols()[&symbol];
+    let resolved = instance.resolve(editor.project().view()).unwrap();
+    // A pin legend extends past the right edge of the tall symbol.
+    let artwork = foilfern_core::project::SymbolArtwork {
+        symbol: resolved.gate.symbol_uuid(),
+        polygons: resolved.lib_symbol.polygons().clone(),
+        pin_name_positions: [(facing, mm(30.48, 0.0))].into(),
+    };
+    editor
+        .apply_mutations(
+            "Offset pin name",
+            vec![Mutation::SetLibrarySymbolArtwork(artwork)],
+        )
         .unwrap();
+    let placed = editor
+        .execute(PlaceAtPin {
+            schematic,
+            symbol,
+            pin: facing,
+            target: (r.symbols[0], target),
+            distance: mm(10.16, 0.0).x,
+            max_steps: 4,
+            orientation: AnchorOrientation::Inline,
+            group: Default::default(),
+        })
+        .unwrap();
+    let symbol = &editor.project().schematics()[0].symbols()[&symbol];
+    let value = symbol
+        .texts()
+        .values()
+        .find(|t| t.layer() == Layer::SYMBOL_VALUES)
+        .unwrap();
+    assert!(value.position().x > placed.pin.x + mm(30.48, 0.0).x);
+}
+
+#[test]
+fn wire_group_escapes_both_pins_around_a_symbol_corner() {
+    let (_tmp, mut editor) = setup();
+    let schematic = editor.project().schematics()[0].id();
+    // Pin 3 blocks
+    // the left pin column and a note blocks the row through bottom pin 4.
+    let demo = add_demo(&mut editor);
     let pins = vec![
         signal(editor.project(), &demo, "2"),
         signal(editor.project(), &demo, "4"),
