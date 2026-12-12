@@ -1,0 +1,266 @@
+"""Replay small schematic tasks through the release CLI and audit saved projects."""
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+CASES = {
+    "dec1": ("C5",),
+    "dec5": ("C9",),
+    "shared": ("C15",),
+    "bank": ("C5", "C6"),
+    "combined": ("C5", "C6", "C9", "C15"),
+}
+# Physical pad references in the request, independent logical signals on readback.
+CAPS = {
+    "C5": ("C1", "DEC1", "100n"),
+    "C6": ("C1", "DEC1", "4u7"),
+    "C9": ("N24", "DEC5", "820p"),
+    "C15": ("B5", "DEC46", "1u"),
+}
+SIGNALS = {"DEC1": ["U1.DEC1"], "DEC5": ["U1.DEC5"], "DEC46": ["U1.DEC4", "U1.DEC6"]}
+
+
+def expected(refs):
+    nets = {"GND": []}
+    for ref in refs:
+        net = CAPS[ref][1]
+        nets.setdefault(net, SIGNALS[net].copy()).append(ref + ".1")
+        nets["GND"].append(ref + ".2")
+    return {net: sorted(pins) for net, pins in nets.items()}
+
+
+def document(refs, continuous):
+    ic = {
+        "designator": "U1",
+        "library_component": "5b965d72-67c6-410b-ba40-8faf13fd4549",
+        "device": "f709fd10-ec5b-4e27-9c9c-d0380c24312c",
+        "value": "nRF52840-QIAA",
+        "position": {"x": 91.44, "y": 77.47},
+        "connections": {},
+    }
+    parts = {"U1": ic}
+    anchors = []
+    groups = []
+    for ref in refs:
+        pad, net, value = CAPS[ref]
+        ic["connections"][pad] = net
+        parts[ref] = {
+            "designator": ref,
+            "library_component": "d167e0e3-6a92-4b76-b013-77b9c230e5f1",
+            "device": "2704f5e1-f8c2-4565-b8bd-5a7ea9946f08",
+            "value": value,
+            "connections": {"1": net, "2": "GND"},
+        }
+        anchors.append({"component": ref, "pin": "1", "target": "U1." + pad})
+        if net == "DEC46":
+            ic["connections"]["E24"] = net
+            if continuous:
+                groups.append({"net": net, "pins": ["U1.B5", "U1.E24", "C15.1"]})
+    return {
+        "version": 1,
+        "schematic": "Main",
+        "add_components": parts,
+        "anchors": anchors,
+        "wire_groups": groups,
+        "add_nets": list(expected(refs)),
+    }
+
+
+def geometry(doc):
+    parts = doc.get("add_components", {})
+    paths = [
+        path for group in doc.get("wire_groups", []) for path in group.get("paths", [])
+    ]
+    return {
+        "parts": len(parts),
+        "positions": sum("position" in p for p in parts.values()),
+        "anchors": len(doc.get("anchors", [])),
+        "groups": len(doc.get("wire_groups", [])),
+        "explicit_groups": sum(
+            bool(g.get("paths")) for g in doc.get("wire_groups", [])
+        ),
+        "paths": len(paths),
+        "vertices": sum(
+            isinstance(v, dict) and "x" in v and "y" in v
+            for path in paths
+            for v in path
+        ),
+    }
+
+
+class ToolError(Exception):
+    """An ordinary rejected tool request."""
+
+
+def batch(binary, folder, phase, calls, project=None):
+    cmd = [binary]
+    if project:
+        cmd.extend(["--project", project])
+    request = json.dumps(calls, indent=2)
+    (folder / f"{phase}.json").write_text(request + "\n")
+    proc = subprocess.run(
+        [*cmd, "batch", "-"],
+        input=request,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    (folder / f"{phase}.jsonl").write_text(proc.stdout)
+    rows = [json.loads(line)["response"] for line in proc.stdout.splitlines()]
+    for row in rows:
+        if row.get("isError"):
+            raise ToolError(row["content"][0]["text"])
+    if proc.returncode or len(rows) != len(calls):
+        raise RuntimeError(proc.stderr or "incomplete CLI response")
+    return [row["structuredContent"]["result"] for row in rows]
+
+
+def check_segments(refs, sheet, continuous):
+    target = expected(refs)
+    wanted = [(net, pins) for net, pins in target.items() if net != "GND"]
+    wanted.extend(("GND", [pin]) for pin in target["GND"])
+    if "C15" in refs and not continuous:
+        target["DEC46"].remove("U1.DEC6")
+        wanted.append(("DEC46", ["U1.DEC6"]))
+    found = []
+    for segment in sheet["net_segments"]:
+        pins = {
+            end["pin"]
+            for line in segment["lines"]
+            for end in (line["from"], line["to"])
+            if "pin" in end
+        }
+        if (
+            segment["net"] == "GND" or (segment["net"] == "DEC46" and not continuous)
+        ) and not segment["labels"]:
+            return False
+        found.append((segment["net"], sorted(pins)))
+    return sorted(found) == sorted(wanted)
+
+
+def audit(refs, nets, review, sheet, continuous):
+    metrics = review["metrics"]
+    actual = {name: sorted(pins) for name, pins in nets["nets"].items()}
+    checks = {
+        "connectivity": actual == expected(refs),
+        "symbols": metrics["symbols"] == len(refs) + 1,
+        "wired": metrics["nets"]["unwired_pins"] == 0,
+        "geometry": metrics["defect_count"] == 0,
+        "annotations": not review["annotation_overlaps"],
+    }
+    checks["segments"] = check_segments(refs, sheet, continuous)
+    return {
+        "ok": all(checks.values()),
+        "checks": checks,
+        "actual": actual,
+        "metrics": metrics,
+    }
+
+
+def run(binary, library, folder, refs, continuous):
+    folder.mkdir()
+    project = folder / "project"
+    batch(
+        binary,
+        folder,
+        "create",
+        [
+            {
+                "tool": "project_create",
+                "arguments": {
+                    "name": "Probe",
+                    "author": "Benchmark",
+                    "directory": str(project),
+                    "create_board": False,
+                },
+            }
+        ],
+    )
+    shutil.copytree(library, project / "library", dirs_exist_ok=True)
+    doc = document(refs, continuous)
+    result = {
+        "input": geometry(doc),
+        "request_sha256": hashlib.sha256(
+            json.dumps(doc, sort_keys=True).encode()
+        ).hexdigest(),
+    }
+    try:
+        batch(
+            binary,
+            folder,
+            "edit",
+            [
+                {"tool": "design_preview", "arguments": doc},
+                {
+                    "tool": "design_apply",
+                    "arguments": {
+                        "preview": {"$ref": "0#/structuredContent/result/preview"}
+                    },
+                },
+                {"tool": "project_save"},
+            ],
+            project,
+        )
+        nets, sheet, review = batch(
+            binary,
+            folder,
+            "readback",
+            [
+                {"tool": "netlist"},
+                {"tool": "schematic_get", "arguments": {"schematic": "Main"}},
+                {"tool": "schematic_review", "arguments": {"schematic": "Main"}},
+            ],
+            project,
+        )
+        result.update(audit(refs, nets, review, sheet, continuous))
+    except ToolError as error:
+        result.update(ok=False, error=str(error))
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("library", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--continuous",
+        action="store_true",
+        help="Require a continuous wire across DEC4 and DEC6",
+    )
+    args = parser.parse_args()
+    binary = args.binary.resolve()
+    root = args.output.resolve()
+    root.mkdir(parents=True)
+    (info,) = batch(binary, root, "info", [{"tool": "server_info"}])
+    if info["build"]["cargo_profile"] != "release":
+        parser.error("use a release binary")
+    digest = hashlib.sha256()
+    for path in sorted(args.library.rglob("*")):
+        if path.is_file():
+            digest.update(path.relative_to(args.library).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    report = {
+        "library_sha256": digest.hexdigest(),
+        "continuous": args.continuous,
+        "binary": str(binary),
+        "build": info["build"],
+        "api": info["api_capability_version"],
+        "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "cases": {},
+    }
+    for name, refs in CASES.items():
+        row = run(binary, args.library, root / name, refs, args.continuous)
+        report["cases"][name] = row
+        print(name, row.get("error", row.get("checks")), flush=True)
+    (root / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    return int(not all(row["ok"] for row in report["cases"].values()))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
