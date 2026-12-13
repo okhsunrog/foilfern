@@ -112,6 +112,23 @@ done
 }
 
 #[test]
+fn missing_catalog_reports_relative_path_without_indexing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let missing = call(
+        root,
+        "docs_sync",
+        json!({"directory":root,"catalog":"missing-rev.md"}),
+        0,
+    );
+    assert_eq!(missing["error"]["kind"], "io", "{missing}");
+    let message = missing["error"]["message"].as_str().unwrap();
+    assert!(message.contains("missing-rev.md"), "{message}");
+    assert!(!message.contains(root.to_str().unwrap()), "{message}");
+    assert!(!root.join("docs/index.json").exists());
+}
+
+#[test]
 fn catalog_revision_local_changes_and_conflicts() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

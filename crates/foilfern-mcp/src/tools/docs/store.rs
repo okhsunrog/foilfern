@@ -70,12 +70,18 @@ pub(super) fn dir(root: &Path, name: &str, create: bool) -> ToolResult<PathBuf> 
 }
 pub(super) fn read(root: &Path, name: &str, limit: u64) -> ToolResult<Vec<u8>> {
     let p = path(root, name)?;
+    let read_error = |error: std::io::Error| {
+        ToolError::new(
+            super::ErrorKind::Io,
+            format!("Cannot read '{name}': {error}"),
+        )
+    };
     let mut bytes = Vec::new();
     fs::File::open(&p)
-        .map_err(io)?
+        .map_err(read_error)?
         .take(limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(io)?;
+        .map_err(read_error)?;
     if bytes.len() as u64 > limit {
         return Err(ToolError::invalid(format!("{name} exceeds {limit} bytes.")));
     }
