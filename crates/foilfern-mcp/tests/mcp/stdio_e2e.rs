@@ -155,12 +155,64 @@ async fn stdio_configures_native_jobs_and_exports_a_fresh_project() {
         before
     );
     call_ok(&client,"jobs_configure",json!({"preset":"board_rendering_png","name":"Board image","output_path":"board.png","board":"0"})).await;
+    let drawing = json!({"preset":"board_assembly_pdf","name":"Assembly",
+        "output_path":"assembly.pdf","side":"top","include_values":false});
+    let created = call_ok(&client, "jobs_configure", drawing.clone()).await;
+    let pages = created["job"]["output_plan"]["files"][0]["pages"]
+        .as_array()
+        .unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0]["view_from"], "top");
+    let inspect = json!({"job":"Assembly","include_settings":true});
+    let hidden = call_ok(&client, "jobs_list", inspect.clone()).await;
+    let layers = &hidden["jobs"][0]["settings"]["Graphics"]["content"][0]["layers"];
+    assert!(layers.get("board_names_top").is_some());
+    assert!(layers.get("board_values_top").is_none());
+    let same = call_ok(&client, "jobs_configure", drawing.clone()).await;
+    assert_eq!(same["changed"], false);
     call_ok(
         &client,
         "jobs_configure",
-        json!({"preset":"board_assembly_pdf","name":"Assembly","output_path":"assembly.pdf"}),
+        json!({"job":"Assembly","include_values":true}),
     )
     .await;
+    let restored = call_ok(&client, "jobs_list", inspect).await;
+    let layers = &restored["jobs"][0]["settings"]["Graphics"]["content"][0]["layers"];
+    assert!(layers.get("board_values_top").is_some());
+    assert!(layers.get("board_values_bottom").is_none());
+    assert_eq!(
+        call_ok(&client, "jobs_configure", drawing).await["job"],
+        created["job"]
+    );
+    let bottom = call_ok(
+        &client,
+        "jobs_configure",
+        json!({"preset":"board_rendering_png",
+        "name":"Bottom","side":"bottom","output_path":"bottom.png"}),
+    )
+    .await;
+    let files = bottom["job"]["output_plan"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(files[0]["path"].as_str().unwrap().ends_with("bottom.png"));
+    assert_eq!(files[0]["pages"][0]["view_from"], "bottom");
+    let before = call_ok(&client, "jobs_list", json!({"include_settings":true})).await;
+    for invalid in [
+        json!({"job":"Board image","side":"top","name":"Truncated"}),
+        json!({"job":"Assembly","side":"both"}),
+        json!({"job":"Assembly","side":"bottom"}),
+        json!({"job":"Bottom","include_values":true}),
+        json!({"job":uuid,"side":"top"}),
+        json!({"preset":"schematic_pdf","side":"top"}),
+    ] {
+        assert_eq!(
+            call(&client, "jobs_configure", invalid).await.is_error,
+            Some(true)
+        );
+    }
+    assert_eq!(
+        call_ok(&client, "jobs_list", json!({"include_settings":true})).await,
+        before
+    );
     let files = call_ok(
         &client,
         "jobs_run",

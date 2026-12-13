@@ -1782,6 +1782,16 @@ UUIDs, forward-compatible options, job order and unspecified settings stay
 intact. A supplied preset asserts the existing content type instead of resetting
 custom settings. `output_path` supports native placeholders and validates the
 exporter's extension; `board` selects one board for STEP or board graphics.
+For a single-sided placement review, use for example
+`{"name":"Placement","preset":"board_assembly_pdf","side":"top","include_values":false,"output_path":"placement.pdf"}`.
+`side` chooses the views of a new assembly or rendering job (`top`, `bottom`,
+or the default `both`). On an existing job this asserts the set of views,
+based on page mirroring. A mismatch fails without dropping any pages.
+`include_values:false` removes the schematic or assembly value layers.
+Name fields remain visible, including name fields formatted as a net or value.
+`include_values:true` restores missing layers with the native default colors
+on the schematic or on each side with a board name layer. Existing colors
+stay intact. Neither option changes project artwork or component values.
 Identical configuration produces no mutation. Changes use ordinary revision
 checks and one undo group. `jobs_list` stays compact by default; `job` filters by
 exact name/UUID and `include_settings:true` returns complete native settings.

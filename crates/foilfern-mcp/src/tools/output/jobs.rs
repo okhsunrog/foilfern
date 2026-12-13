@@ -1,5 +1,6 @@
 //! Native output-job discovery and configuration through the shared tool registry.
 
+use foilfern_core::export::GraphicsExportSettings;
 use foilfern_core::job::{
     Board3DOutputJob, GraphicsContentType, GraphicsOutputJob, ObjectSet, OutputJob, OutputJobKind,
     OutputJobList,
@@ -10,6 +11,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::SideArg;
 use crate::error::{ErrorKind, ToolError, ToolResult};
 use crate::outcome::ToolOutput;
 use crate::session::Session;
@@ -87,7 +89,101 @@ pub struct JobsConfigureArgs {
     pub output_path: Option<String>,
     /// Select one board by name, index or UUID; omitted selections stay intact.
     pub board: Option<String>,
+    /// Board graphics only. Create the requested view(s). On an existing job
+    /// assert the views match, without deleting or replacing custom pages.
+    pub side: Option<SideArg>,
+    /// Show or hide value layers on schematic or assembly drawings. Name
+    /// fields (even those displaying a signal or value) stay visible.
+    pub include_values: Option<bool>,
     pub expected_revision: Option<u64>,
+}
+
+fn graphics_options(
+    job: &mut OutputJob,
+    creating: bool,
+    side: Option<SideArg>,
+    include_values: Option<bool>,
+) -> ToolResult<()> {
+    if side.is_none() && include_values.is_none() {
+        return Ok(());
+    }
+    let OutputJobKind::Graphics(settings) = job.kind_mut() else {
+        return Err(ToolError::invalid(
+            "Only graphics jobs have views and value layers.",
+        ));
+    };
+    let pages = &mut settings.content;
+    if pages.is_empty() {
+        return Err(ToolError::invalid("The graphics job has no content."));
+    }
+    if let Some(side) = side {
+        if pages.iter().any(|page| {
+            !matches!(
+                page.content_type,
+                GraphicsContentType::Board | GraphicsContentType::BoardRendering
+            )
+        }) {
+            return Err(ToolError::invalid(
+                "Side selection requires board graphics.",
+            ));
+        }
+        let top = side != SideArg::Bottom;
+        let bottom = side != SideArg::Top;
+        if creating {
+            pages.retain(|page| if page.mirror { bottom } else { top });
+        }
+        if top != pages.iter().any(|page| !page.mirror)
+            || bottom != pages.iter().any(|page| page.mirror)
+        {
+            return Err(ToolError::new(
+                ErrorKind::Conflict,
+                "Existing job views differ. Choose a new job name to keep the current pages intact.",
+            ));
+        }
+    }
+    if let Some(visible) = include_values {
+        let defaults = GraphicsExportSettings::default();
+        for page in pages {
+            let roles = match page.content_type {
+                GraphicsContentType::Schematic => &[("schematic_names", "schematic_values")][..],
+                GraphicsContentType::Board => &[
+                    ("board_names_top", "board_values_top"),
+                    ("board_names_bottom", "board_values_bottom"),
+                ][..],
+                GraphicsContentType::BoardRendering | GraphicsContentType::AssemblyGuide => {
+                    return Err(ToolError::invalid(
+                        "Value layers require a schematic or board drawing.",
+                    ));
+                }
+            };
+            if visible
+                && page.content_type == GraphicsContentType::Board
+                && !roles
+                    .iter()
+                    .any(|(names, _)| page.layers.contains_key(*names))
+            {
+                return Err(ToolError::invalid(
+                    "Cannot infer the assembly side without a name layer.",
+                ));
+            }
+            for &(names, values) in roles {
+                if !visible {
+                    page.layers.remove(values);
+                } else if page.content_type == GraphicsContentType::Schematic
+                    || page.layers.contains_key(names)
+                {
+                    let color = defaults.color(values).ok_or_else(|| {
+                        ToolError::new(
+                            ErrorKind::Internal,
+                            format!("Missing default color for {values}."),
+                        )
+                    })?;
+                    page.layers.entry(values.to_owned()).or_insert(color);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn resolve_job<'a>(project: &'a Project, key: &str) -> ToolResult<&'a OutputJob> {
@@ -274,6 +370,7 @@ pub fn configure(session: &mut Session, args: JobsConfigureArgs) -> ToolResult<T
             }
         }
     }
+    graphics_options(&mut job, existing.is_none(), args.side, args.include_values)?;
     let changed = existing != Some(&job);
     let jobs: OutputJobList = project
         .output_jobs()
