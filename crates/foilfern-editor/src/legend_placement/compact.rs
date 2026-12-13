@@ -5,18 +5,18 @@
 //! tests only prune candidates. Native stroke and DRC geometry decide the
 //! chosen pose, including at rounded board edges and cutouts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use foilfern_core::project::board::{Board, BoardDevice, BoardStrokeTextData};
 use foilfern_core::project::{BoardId, BoardMutation, ComponentInstanceId, Mutation, Project};
 use foilfern_core::types::{
-    Alignment, Angle, HAlign, Layer, Length, Point, PositiveLength, UnsignedLength, VAlign,
+    Alignment, Angle, HAlign, Layer, Length, Point, PositiveLength, UnsignedLength, Uuid, VAlign,
 };
 use foilfern_core::utils::rational_union::{Point as Vertex, Region};
 use foilfern_i18n::tr;
 
-use super::LegendObstacles;
 use super::initial::{self, InitialLegendReport, InitialLegendStatus};
+use super::{LegendCheck, LegendObstacles};
 use crate::commands::placement::Rect;
 use crate::{Error, Transaction};
 
@@ -36,12 +36,35 @@ pub struct Label {
     pub fixed: Option<(Point, Angle)>,
 }
 
+/// Conservative envelope conflicts. They can reject a location even where
+/// the actual ink would have been clear. A mask is a union without pad IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BoxConflict {
+    BoardEdge,
+    StopMask,
+    Body(ComponentInstanceId),
+    Text(Option<ComponentInstanceId>, Uuid),
+    Reserved(ComponentInstanceId),
+}
+
+/// Keep one example per failed search, never the whole candidate lattice.
+#[derive(Debug)]
+pub struct PackingFailure {
+    pub fixed: bool,
+    /// The fixed request, last exact trial, or first reserved candidate.
+    /// Absent if automatic placement found no candidate to try.
+    pub proposed: Option<BoardStrokeTextData>,
+    pub box_conflicts: BTreeSet<BoxConflict>,
+    pub exact_checks: Option<LegendCheck>,
+}
+
 struct Task {
     component: ComponentInstanceId,
     name: String,
     original: BoardStrokeTextData,
     proposed: BoardStrokeTextData,
     fixed: bool,
+    fixed_conflicts: BTreeSet<BoxConflict>,
     candidates: Vec<Candidate>,
 }
 
@@ -84,8 +107,8 @@ fn bounds(region: &Region) -> Result<Option<Rect>, Error> {
 
 struct Space {
     board: Rect,
-    fixed: Vec<Rect>,
-    reserved: Vec<Rect>,
+    fixed: Vec<(Rect, BoxConflict)>,
+    reserved: Vec<(Rect, ComponentInstanceId)>,
     gap: Length,
 }
 
@@ -98,18 +121,24 @@ impl Space {
             ))
         })?;
         let mut fixed = Vec::new();
-        for (_, region) in &obstacles.courtyards {
+        for &(uuid, ref region) in &obstacles.courtyards {
             for path in region.path_bounds() {
-                fixed.push(envelope(path)?.expanded(gap));
+                fixed.push((
+                    envelope(path)?.expanded(gap),
+                    BoxConflict::Body(ComponentInstanceId(uuid)),
+                ));
             }
         }
         let edge = obstacles.clearance.max(gap);
         for path in obstacles.mask.path_bounds() {
-            fixed.push(envelope(path)?.expanded(edge));
+            fixed.push((envelope(path)?.expanded(edge), BoxConflict::StopMask));
         }
-        for region in obstacles.other_texts.values() {
+        for (&(owner, uuid), region) in &obstacles.other_texts {
             if let Some(b) = bounds(region)? {
-                fixed.push(b.expanded(gap));
+                fixed.push((
+                    b.expanded(gap),
+                    BoxConflict::Text(owner.map(ComponentInstanceId), uuid),
+                ));
             }
         }
         Ok(Self {
@@ -121,7 +150,7 @@ impl Space {
     }
 
     fn accepts(&self, area: &Rect) -> bool {
-        self.board.contains(area) && !self.fixed.iter().any(|b| b.intersects(area))
+        self.board.contains(area) && !self.fixed.iter().any(|(b, _)| b.intersects(area))
     }
 }
 
@@ -157,19 +186,27 @@ impl Task {
             let position = self.proposed.position();
             let rotation = self.proposed.rotation();
             let local = local_ink(project, board, device, &mut self.proposed, rotation)?;
-            if space.board.contains(&Rect {
+            self.proposed.set_position(position);
+            let area = local.translated(position);
+            if !space.board.contains(&Rect {
                 min: position,
                 max: position,
-            }) {
-                let area = local.translated(position);
-                if space.accepts(&area) {
-                    self.candidates.push(Candidate {
-                        score: 0,
-                        position,
-                        rotation,
-                        bounds: area,
-                    });
+            }) || !space.board.contains(&area)
+            {
+                self.fixed_conflicts.insert(BoxConflict::BoardEdge);
+            }
+            for (bounds, conflict) in &space.fixed {
+                if bounds.intersects(&area) {
+                    self.fixed_conflicts.insert(*conflict);
                 }
+            }
+            if self.fixed_conflicts.is_empty() {
+                self.candidates.push(Candidate {
+                    score: 0,
+                    position,
+                    rotation,
+                    bounds: area,
+                });
             }
             return Ok(());
         }
@@ -285,6 +322,7 @@ fn task(
         original: text.clone(),
         proposed,
         fixed: label.fixed.is_some(),
+        fixed_conflicts: BTreeSet::new(),
         candidates: Vec::new(),
     })
 }
@@ -376,13 +414,16 @@ pub fn place<E: From<Error>>(
             let text = task.original.uuid();
             let mut status = InitialLegendStatus::NoFit;
             let mut attempts = 0;
+            let mut last_check = None;
+            let mut first_reserved = None;
             if obstacles.unknown_devices.is_empty() {
                 for candidate in task.candidates {
                     if space
                         .reserved
                         .iter()
-                        .any(|b| b.intersects(&candidate.bounds))
+                        .any(|(b, _)| b.intersects(&candidate.bounds))
                     {
+                        first_reserved.get_or_insert(candidate);
                         continue;
                     }
                     checkpoint()?;
@@ -393,12 +434,14 @@ pub fn place<E: From<Error>>(
                         .check_with_ink(project, board, &task.proposed, Some(device))
                         .map_err(geometry)?;
                     if check.clear() {
-                        space.reserved.push(candidate.bounds.expanded(space.gap));
+                        space
+                            .reserved
+                            .push((candidate.bounds.expanded(space.gap), component));
                         obstacles.other_texts.insert((Some(component.0), text), ink);
                         status = InitialLegendStatus::Unchanged;
                         if task.proposed != task.original {
                             let mut device = device.clone();
-                            device.insert_stroke_text(task.proposed);
+                            device.insert_stroke_text(task.proposed.clone());
                             tx.apply(Mutation::Board(BoardMutation::UpdateDevice {
                                 board: board_id,
                                 device,
@@ -407,6 +450,7 @@ pub fn place<E: From<Error>>(
                         }
                         break;
                     }
+                    last_check = Some(check);
                     if attempts >= 32 {
                         status = InitialLegendStatus::BudgetExhausted;
                         break;
@@ -415,6 +459,33 @@ pub fn place<E: From<Error>>(
             } else {
                 status = InitialLegendStatus::Unverified;
             }
+            let packing_failure = (!matches!(
+                status,
+                InitialLegendStatus::Moved | InitialLegendStatus::Unchanged
+            ))
+            .then(|| {
+                let mut conflicts = task.fixed_conflicts;
+                let proposed = if attempts == 0
+                    && let Some(candidate) = first_reserved
+                {
+                    task.proposed.set_position(candidate.position);
+                    task.proposed.set_rotation(candidate.rotation);
+                    for (rect, owner) in &space.reserved {
+                        if rect.intersects(&candidate.bounds) {
+                            conflicts.insert(BoxConflict::Reserved(*owner));
+                        }
+                    }
+                    Some(task.proposed)
+                } else {
+                    (task.fixed || attempts > 0).then_some(task.proposed)
+                };
+                Box::new(PackingFailure {
+                    fixed: task.fixed,
+                    proposed,
+                    box_conflicts: conflicts,
+                    exact_checks: last_check,
+                })
+            });
             reports.push(InitialLegendReport {
                 board: board_id,
                 component,
@@ -424,6 +495,7 @@ pub fn place<E: From<Error>>(
                 attempts,
                 before_checks: before.remove(&component),
                 final_checks: None,
+                packing_failure,
                 unknown_devices: obstacles.unknown_devices.clone(),
                 outline_fallbacks: obstacles.outline_fallbacks.clone(),
                 error: None,

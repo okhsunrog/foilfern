@@ -639,6 +639,23 @@ packed pose blocks apply. Inspect `initial_legend.texts`, adjust fixed centers
 or device placements, and preview again. Changed text, alignment and dimensions
 appear alongside the pose in the scoped edit.
 
+When packing rejects a label the corresponding row includes
+`packing_failure`. The unmodified default can have clear `checks_after`,
+so use `verified_clear` for acceptance. A rejection sets it to false and
+sets the aggregate `has_unresolved` and `has_unverified` flags.
+
+* With `fixed:true`, `proposed` describes the rejected request, including
+  its template, rendered text, position, angle and size. For an automatic
+  search the example is the last exact trial, the first ranked candidate
+  blocked by a packed label if no exact trial ran, or null if none survived.
+* `box_conflicts` lists conservative exclusions (`board_edge`, `stop_mask`,
+  `device_body`, `existing_text`, `packed_label`). Owned obstacles give the
+  designator and UUID. The mask is a union with no single pad identity.
+* `exact_checks` gives the attempted pose's ink checks when available.
+  Null means the search stopped before testing that pose. Also check
+  `unknown_devices` for missing geometry. A subsequent final-check failure
+  on a successfully moved label is reported in `checks_after`.
+
 Board-only `design_preview` documents accept `compare_images:true` and optional
 `image_region` in board coordinates without selecting a schematic. Board images
 are ordered after/before at a shared viewport; `board_layout.images` identifies

@@ -31,6 +31,9 @@ pub struct InitialLegendReport {
     pub attempts: usize,
     pub before_checks: Option<LegendCheck>,
     pub final_checks: Option<LegendCheck>,
+    /// Compact packing can reject a requested label and keep an otherwise
+    /// clear footprint default. The two poses must be reported independently.
+    pub packing_failure: Option<Box<super::compact::PackingFailure>>,
     pub outline_fallbacks: Vec<Uuid>,
     pub unknown_devices: Vec<Uuid>,
     pub error: Option<String>,
@@ -140,6 +143,7 @@ pub fn place<E: From<Error>>(
                 attempts: 0,
                 before_checks: None,
                 final_checks: None,
+                packing_failure: None,
                 outline_fallbacks: Vec::new(),
                 unknown_devices: Vec::new(),
                 error: None,
@@ -303,14 +307,16 @@ impl InitialLegendReport {
     /// An actual conflict or an unavailable mandatory geometric check. Missing
     /// optional courtyard coverage alone does not invalidate a placed device.
     pub fn has_unresolved(&self) -> bool {
-        self.error.is_some()
+        self.packing_failure.is_some()
+            || self.error.is_some()
             || self
                 .final_checks
                 .as_ref()
                 .is_none_or(|check| !check.clear())
     }
     pub fn verified_clear(&self) -> bool {
-        self.error.is_none()
+        self.packing_failure.is_none()
+            && self.error.is_none()
             && self.unknown_devices.is_empty()
             && self.final_checks.as_ref().is_some_and(LegendCheck::clear)
     }

@@ -5332,12 +5332,32 @@ async fn stdio_compact_legend_checks_fixed_labels_and_preserves_existing_work() 
         .unwrap();
     let candidate = &refusal["result"]["board_layout"];
     assert_eq!(candidate["applicable"], false, "{candidate:#}");
+    let legend = &candidate["initial_legend"];
+    assert_eq!(legend["has_unresolved"], true);
+    assert_eq!(legend["has_unverified"], true);
+    let row = legend["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["edit"]["component"] == "C1")
+        .unwrap();
+    assert_eq!(row["status"], "no_fit");
+    assert_eq!(row["verified_clear"], false);
+    assert_eq!(row["edit"]["changed"], false);
+    assert_eq!(row["attempts"], 0);
+    let failure = &row["packing_failure"];
+    assert_eq!(failure["fixed"], true);
+    assert_eq!(failure["proposed"]["position"], json!({"x":12.0,"y":12.0}));
+    assert_eq!(failure["proposed"]["rendered_text"], "IN 1u");
+    assert_eq!(failure["exact_checks"], Value::Null);
     assert!(
-        candidate["initial_legend"]["texts"]
+        failure["box_conflicts"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["status"] == "no_fit")
+            .any(|b| b["kind"] == "device_body"
+                && b["component"] == "C1"
+                && b["component_uuid"] == failure["proposed"]["component_uuid"])
     );
     let rejected = call(
         &client,
@@ -5346,12 +5366,50 @@ async fn stdio_compact_legend_checks_fixed_labels_and_preserves_existing_work() 
     )
     .await;
     assert_eq!(rejected.is_error, Some(true));
+    // Both anchors are individually legal. The first fixed label owns the
+    // shared position and the report must identify it even on a clear board.
+    let mut collision = doc.clone();
+    collision["board_layout"]["pack_legend"]["labels"]["C2"] = json!({"position":{"x":12,"y":16}});
+    let refusal = call(&client, "design_preview", collision)
+        .await
+        .structured_content
+        .unwrap();
+    let reports = refusal["result"]["board_layout"]["initial_legend"]["texts"]
+        .as_array()
+        .unwrap();
+    let row = reports
+        .iter()
+        .find(|r| r["edit"]["component"] == "C2")
+        .unwrap();
+    assert_eq!(row["status"], "no_fit");
+    assert_eq!(row["verified_clear"], false);
+    let conflict = &row["packing_failure"]["box_conflicts"][0];
+    assert_eq!(conflict["kind"], "packed_label");
+    assert_eq!(conflict["component"], "C1");
+    let mut outside = doc.clone();
+    outside["board_layout"]["pack_legend"]["labels"]["C1"] =
+        json!({"position":{"x":-12,"y":16},"rotation":90});
+    let refusal = call(&client, "design_preview", outside)
+        .await
+        .structured_content
+        .unwrap();
+    let row = refusal["result"]["board_layout"]["initial_legend"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["edit"]["component"] == "C1")
+        .unwrap();
+    let failure = &row["packing_failure"];
+    assert_eq!(failure["proposed"]["rotation"], 90.0);
+    assert_eq!(failure["proposed"]["position"], json!({"x":-12.0,"y":16.0}));
+    assert_eq!(failure["box_conflicts"], json!([{"kind":"board_edge"}]));
     let preview = call_ok(&client, "design_preview", doc.clone()).await;
     let reports = preview["board_layout"]["initial_legend"]["texts"]
         .as_array()
         .unwrap();
     assert_eq!(reports.len(), 3);
     assert!(reports.iter().all(|r| r["verified_clear"] == true));
+    assert!(reports.iter().all(|r| r.get("packing_failure").is_none()));
     let fixed = &reports
         .iter()
         .find(|r| r["edit"]["component"] == "C1")

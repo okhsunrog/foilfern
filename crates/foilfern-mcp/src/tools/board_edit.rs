@@ -2124,6 +2124,30 @@ pub fn unrouted(session: &Session, args: BoardArgs) -> ToolResult<ToolOutput> {
     )
 }
 
+fn packing_failure_json(
+    project: &Project,
+    board: &Board,
+    device: &BoardDevice,
+    failure: &foilfern_editor::legend_placement::compact::PackingFailure,
+) -> ToolResult<Value> {
+    use foilfern_editor::legend_placement::compact::BoxConflict;
+    let proposed = failure
+        .proposed
+        .as_ref()
+        .map(|text| legend_json(project, board, text, Some(device)))
+        .transpose()?;
+    let name = |component| resolve::designator(project, component);
+    let conflicts: Vec<_> = failure.box_conflicts.iter().map(|&conflict| match conflict {
+        BoxConflict::BoardEdge => json!({"kind":"board_edge"}),
+        BoxConflict::StopMask => json!({"kind":"stop_mask"}),
+        BoxConflict::Body(id) => json!({"kind":"device_body","component":name(id),"component_uuid":id}),
+        BoxConflict::Text(id, text) => json!({"kind":"existing_text","component":id.map(name),"component_uuid":id,"text_uuid":text}),
+        BoxConflict::Reserved(id) => json!({"kind":"packed_label","component":name(id),"component_uuid":id}),
+    }).collect();
+    Ok(json!({"fixed":failure.fixed, "proposed":proposed,
+        "box_conflicts":conflicts, "exact_checks":failure.exact_checks}))
+}
+
 /// Render domain checks and actual text edits in board units, with scoped targets.
 pub(crate) fn initial_legend_json(
     project: &Project,
@@ -2144,10 +2168,14 @@ pub(crate) fn initial_legend_json(
         }
         // Requested final locking is a separate device edit, not a text move.
         edit["changed"] = json!(edit["before"] != edit["after"]);
-        Ok(json!({"status":report.status,"verified_clear":report.verified_clear(),
+        let mut row = json!({"status":report.status,"verified_clear":report.verified_clear(),
             "attempts":report.attempts,"checks_before":report.before_checks,"checks_after":report.final_checks,
             "unknown_devices":report.unknown_devices,"outline_fallbacks":report.outline_fallbacks,"error":report.error,
-            "edit":edit}))
+            "edit":edit});
+        if let Some(failure) = &report.packing_failure {
+            row["packing_failure"] = packing_failure_json(project, board, device, failure)?;
+        }
+        Ok(row)
     }).collect::<ToolResult<Vec<_>>>()?;
     Ok(json!({"scope":"legend_geometry","full_board_drc":false,
         "has_unresolved":reports.iter().any(|r| r.has_unresolved()),
