@@ -1584,6 +1584,36 @@ async fn stdio_end_to_end() {
     assert_eq!(summary["counts"]["components"], 9);
     let component = call_ok(&client, "component_get", json!({ "component": "R1" })).await;
     assert_eq!(component["designator"], "R1");
+    let compact = call_ok(&client, "component_list", json!({})).await;
+    assert_eq!(compact["components"].as_array().unwrap().len(), 9);
+    assert!(compact["components"][0].get("signals").is_none());
+    let detailed = call_ok(&client, "component_list", json!({"include_details":true})).await;
+    assert_eq!(detailed["components"].as_array().unwrap().len(), 9);
+    assert_eq!(detailed["components"][0], component);
+    let selection = call_ok(
+        &client,
+        "component_list",
+        json!({"components":["R3",component["uuid"]],"include_details":true}),
+    )
+    .await;
+    assert_eq!(
+        selection["components"],
+        json!([component, detailed["components"][2]])
+    );
+    let empty = call_ok(&client, "component_list", json!({"components":[]})).await;
+    assert_eq!(empty["components"], json!([]));
+    for keys in [json!(["R1", component["uuid"]]), json!(["R1", "missing"])] {
+        assert_eq!(
+            call(&client, "component_list", json!({"components":keys}))
+                .await
+                .is_error,
+            Some(true)
+        );
+    }
+    assert_eq!(
+        call_ok(&client, "project_summary", json!({})).await,
+        summary
+    );
 
     let erc = call_ok(&client, "erc_run", json!({})).await;
     assert_eq!(erc["ran"], true);

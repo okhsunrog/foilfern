@@ -32,7 +32,7 @@ use crate::tools::board_edit::{
     DeviceAutoPlaceArgs, DevicePlaceArgs, PlaneAddArgs, SpecctraExportArgs, SpecctraImportArgs,
     TraceAddArgs, TraceRemoveArgs, TraceUpdateArgs, ViaAddArgs,
 };
-use crate::tools::circuit::{ComponentGetArgs, NetListArgs};
+use crate::tools::circuit::{ComponentGetArgs, ComponentListArgs, NetListArgs};
 use crate::tools::import::LibraryImportArgs;
 use crate::tools::layout::{BoardGetArgs, DesignReviewArgs, SchematicGetArgs, SchematicReviewArgs};
 use crate::tools::library::{LibraryElementArgs, LibraryInstallArgs, LibrarySearchArgs};
@@ -782,9 +782,15 @@ impl FoilfernMcp {
 
     // --- Circuit & schematic ---------------------------------------------------
 
-    #[tool(description = "List all components: designator, value, library component, placement.")]
-    async fn component_list(&self) -> Result<CallToolResult, McpError> {
-        self.run(|s| circuit::component_list(s)).await
+    #[tool(
+        description = "List components in designator order, optionally by designator/UUID. Compact by default. Use include_details for full component_get records in one snapshot."
+    )]
+    async fn component_list(
+        &self,
+        Parameters(args): Parameters<ComponentListArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| circuit::component_list_with(s, args))
+            .await
     }
 
     #[tool(

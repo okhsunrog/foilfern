@@ -894,6 +894,15 @@ draws wires or net labels on the schematic), `disconnect` (pins),
 coordinates), `net_class_set`, `schematic_tidy` (re-arrange a page by
 connectivity and redraw its nets).
 
+`component_list` returns the usual compact records by default.
+`{"components":["R1","U3"],"include_details":true}` reads the same records as
+two `component_get` calls from one snapshot in natural designator order.
+The filter accepts designators and component UUIDs. Unknown or repeated
+identities fail the request, including aliases for one instance. Omit
+`components` for the whole circuit or pass `[]` for no results. Detailed
+records include symbol pins, populated devices and their physical pad
+geometry, so keep the compact default when only listing the inventory.
+
 `connect` and `disconnect` accept component signal names or UUIDs and
 physical package pad names such as `U1.21`. Signal references take
 precedence. Before board placement, physical lookup uses the first

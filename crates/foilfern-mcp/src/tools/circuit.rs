@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::error::ToolResult;
+use crate::error::{ToolError, ToolResult};
 use crate::outcome::ToolOutput;
 use crate::resolve;
 use crate::session::Session;
@@ -18,6 +18,18 @@ use crate::units::deg;
 use crate::views;
 
 mod orientation;
+
+/// Arguments of `component_list`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentListArgs {
+    /// Restrict to these designators or instance UUIDs. Omit for all. [] selects none.
+    pub components: Option<Vec<String>>,
+    /// Return the full component_get data for every selected component.
+    /// Includes symbol pins and placed pad geometry, so prefer a subset for large projects.
+    #[serde(default)]
+    pub include_details: bool,
+}
 
 /// Arguments of `component_get`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -38,15 +50,39 @@ pub struct NetListArgs {
 
 /// `component_list`.
 pub fn component_list(session: &Session) -> ToolResult<ToolOutput> {
+    component_list_with(session, ComponentListArgs::default())
+}
+
+/// Read a naturally sorted selection from one consistent project snapshot.
+pub fn component_list_with(session: &Session, args: ComponentListArgs) -> ToolResult<ToolOutput> {
     let p = session.project()?.project();
-    let mut list: Vec<(&ComponentInstance, Value)> = p
-        .circuit()
-        .component_instances()
-        .iter()
-        .map(|(id, c)| (c, component_summary(p, *id, c)))
-        .collect();
-    list.sort_by(|a, b| crate::views::natural_cmp(a.0.name().as_str(), b.0.name().as_str()));
-    let items: Vec<Value> = list.into_iter().map(|(_, v)| v).collect();
+    let mut list = if let Some(keys) = args.components {
+        let mut selected = BTreeMap::new();
+        for key in keys {
+            let (id, component) = resolve::component(p, &key)?;
+            if selected.insert(id, component).is_some() {
+                return Err(ToolError::invalid(format!("Duplicate component {key:?}.")));
+            }
+        }
+        selected.into_iter().collect::<Vec<_>>()
+    } else {
+        p.circuit()
+            .component_instances()
+            .iter()
+            .map(|(id, c)| (*id, c))
+            .collect()
+    };
+    list.sort_by(|a, b| views::natural_cmp(a.1.name().as_str(), b.1.name().as_str()));
+    let items = list
+        .into_iter()
+        .map(|(id, c)| {
+            if args.include_details {
+                component_detail(p, id).map(|(_, value)| value)
+            } else {
+                Ok(component_summary(p, id, c))
+            }
+        })
+        .collect::<ToolResult<Vec<_>>>()?;
     let text: Vec<String> = items
         .iter()
         .map(|v| {
@@ -60,7 +96,7 @@ pub fn component_list(session: &Session) -> ToolResult<ToolOutput> {
         .collect();
     ToolOutput::new(
         format!("{} components: {}", items.len(), text.join(", ")),
-        json!({ "components": items }),
+        json!({ "components": Value::Array(items) }),
     )
 }
 
