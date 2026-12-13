@@ -1,10 +1,11 @@
 //! Initial-device legend placement, extending the native footprint defaults.
 //! Exact checks reuse LegendObstacles; only the supplied new device texts move.
 
-use foilfern_core::project::board::{BoardDevice, BoardStrokeTextData};
+use foilfern_core::project::board::{Board, BoardDevice, BoardStrokeTextData, drc};
 use foilfern_core::project::{BoardId, BoardMutation, ComponentInstanceId, Mutation, Project};
 use foilfern_core::types::{Length, Point, Uuid};
 use serde::Serialize;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use super::{LegendCheck, LegendObstacles};
 use crate::{Command, Error, Result, Transaction};
@@ -62,6 +63,32 @@ fn candidate(origin: Point, dx: i64, dy: i64) -> Option<Point> {
     ))
 }
 
+/// Valid only while device poses, masks and board geometry are fixed. During
+/// initial placement only a text's ink changes, and later texts must see it.
+/// A separate review starts with fresh snapshots after any other edits.
+#[derive(Default)]
+struct Obstacles(BTreeMap<(BoardId, bool), LegendObstacles>);
+
+impl Obstacles {
+    fn for_text(
+        &mut self,
+        project: &Project,
+        board: &Board,
+        text: &BoardStrokeTextData,
+    ) -> drc::Result<&mut LegendObstacles> {
+        let top = board
+            .settings()
+            .silkscreen_layers_top
+            .contains(&text.layer());
+        match self.0.entry((BoardId(board.uuid()), top)) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => {
+                Ok(entry.insert(LegendObstacles::build(project, board, top, None)?))
+            }
+        }
+    }
+}
+
 /// At most 16 configured legend texts and 32 nearby translations per device.
 /// The rotation, side, layer, font, size and every other device remain intact.
 pub fn place<E: From<Error>>(
@@ -71,6 +98,7 @@ pub fn place<E: From<Error>>(
     mut checkpoint: impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<Vec<InitialLegendReport>, E> {
     let mut reports = Vec::new();
+    let mut cache = Obstacles::default();
     for component in components {
         let board = tx
             .project()
@@ -130,7 +158,7 @@ pub fn place<E: From<Error>>(
                 report.status = InitialLegendStatus::BudgetExhausted;
             } else {
                 let result = (|| {
-                    let obstacles = LegendObstacles::new(project, board, &text, Some(device))?;
+                    let obstacles = cache.for_text(project, board, &text)?;
                     report
                         .outline_fallbacks
                         .clone_from(&obstacles.outline_fallbacks);
@@ -173,10 +201,12 @@ pub fn place<E: From<Error>>(
                             report.attempts += 1;
                             let mut trial = text.clone();
                             trial.set_position(position);
-                            if obstacles
-                                .check(project, board, &trial, Some(device))?
-                                .clear()
-                            {
+                            let (check, ink) =
+                                obstacles.check_with_ink(project, board, &trial, Some(device))?;
+                            if check.clear() {
+                                obstacles
+                                    .other_texts
+                                    .insert((Some(component.0), text.uuid()), ink);
                                 report.status = InitialLegendStatus::Moved;
                                 return Ok(Some(trial));
                             }
@@ -191,6 +221,11 @@ pub fn place<E: From<Error>>(
                 > = result;
                 match chosen {
                     Ok(Some(text)) => {
+                        // Custom settings can include a stop-mask layer in the
+                        // legend. Its openings then change along with the text.
+                        if text.layer().is_stop_mask() {
+                            cache.0.clear();
+                        }
                         let mut device: BoardDevice = device.clone();
                         device.insert_stroke_text(text);
                         tx.apply(Mutation::Board(BoardMutation::UpdateDevice {
@@ -208,6 +243,7 @@ pub fn place<E: From<Error>>(
             reports.push(report);
         }
     }
+    drop(cache);
     review(tx.project(), &mut reports);
     Ok(reports)
 }
@@ -215,6 +251,7 @@ pub fn place<E: From<Error>>(
 /// Recheck final text geometry, including after a declarative routing repair.
 /// Never calls a finding resolved when geometry cannot be checked.
 pub fn review(project: &Project, reports: &mut [InitialLegendReport]) {
+    let mut cache = Obstacles::default();
     for report in reports {
         if report.status == InitialLegendStatus::BudgetExhausted
             || report.error.as_deref() == Some("ambiguous_silkscreen_side")
@@ -232,7 +269,8 @@ pub fn review(project: &Project, reports: &mut [InitialLegendReport]) {
                 .stroke_texts()
                 .get(&report.text)
                 .ok_or_else(|| Error::not_found("Text", report.text))?;
-            let obstacles = LegendObstacles::new(project, board, text, Some(device))
+            let obstacles = cache
+                .for_text(project, board, text)
                 .map_err(|e| Error::InvalidArgument(e.to_string()))?;
             report
                 .unknown_devices

@@ -121,3 +121,67 @@ fn initial_legend_respects_locks_and_cancelled_search_rolls_back() {
     assert_eq!(reports[0].attempts, 0);
     assert_eq!(editor.project().revision(), revision);
 }
+
+#[test]
+fn same_footprint_texts_avoid_each_other_and_match_separate_searches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut editor =
+        ProjectEditor::with_source(create_project(tmp.path()), Arc::new(library_source()));
+    let board = editor
+        .execute(AddBoard::new(ElementName::new("Board").unwrap()))
+        .unwrap()
+        .board;
+    editor
+        .execute(SetBoardOutline::rect(Some(board), mm(0., 0.), mm(50., 30.)))
+        .unwrap();
+    let mut components = Vec::new();
+    // Coincident bodies force the first two names on each side to compete
+    // for the same clear pose. The last text can use a pose on the other side.
+    for mirrored in [false, false, true, true] {
+        let component = editor
+            .execute(AddComponent {
+                device: Some(lib::c0805()),
+                ..AddComponent::new(lib::capacitor())
+            })
+            .unwrap()
+            .component;
+        editor
+            .execute(AddDevice {
+                component: component.into(),
+                board: Some(board),
+                device: None,
+                footprint: None,
+                position: mm(20., 15.),
+                rotation: Angle::DEG0,
+                mirrored,
+            })
+            .unwrap();
+        components.push(component);
+    }
+    let before = editor.project().board(board).unwrap().clone();
+    let reports = editor
+        .execute(PlaceInitialDeviceLegend {
+            board,
+            components: components.clone(),
+        })
+        .unwrap();
+    assert_eq!(reports.len(), 4);
+    for report in &reports {
+        assert_eq!(report.status, InitialLegendStatus::Moved, "{report:?}");
+        assert!(report.verified_clear(), "{report:?}");
+    }
+    let together = editor.project().board(board).unwrap().clone();
+    assert!(editor.undo().unwrap());
+    assert_eq!(editor.project().board(board).unwrap(), &before);
+    for (component, together) in components.into_iter().zip(&reports) {
+        let separate = editor
+            .execute(PlaceInitialDeviceLegend {
+                board,
+                components: vec![component],
+            })
+            .unwrap();
+        assert_eq!(separate[0].attempts, together.attempts);
+        assert!(separate[0].verified_clear());
+    }
+    assert_eq!(editor.project().board(board).unwrap(), &together);
+}

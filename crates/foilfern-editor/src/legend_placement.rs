@@ -13,13 +13,17 @@ use foilfern_core::project::{BoardId, Project};
 use foilfern_core::types::{Layer, Length, UnsignedLength, Uuid};
 use foilfern_core::utils::rational_union::Region;
 use serde::Serialize;
+use std::collections::BTreeMap;
+
+// Footprints can reuse the same local text UUID on different devices.
+type TextKey = (Option<Uuid>, Uuid);
 
 /// Cached board obstacles for a single text search. Coordinates are board nm.
 pub struct LegendObstacles {
     board: Region,
     mask: Region,
     courtyards: Vec<(Uuid, Region)>,
-    other_texts: Vec<Region>,
+    other_texts: BTreeMap<TextKey, Region>,
     clearance: Length,
     /// Devices without courtyard geometry; outlines are used as a fallback.
     pub outline_fallbacks: Vec<Uuid>,
@@ -65,13 +69,30 @@ impl LegendObstacles {
         text: &BoardStrokeTextData,
         device: Option<&BoardDevice>,
     ) -> Result<Self> {
+        let top = board
+            .settings()
+            .silkscreen_layers_top
+            .contains(&text.layer());
+        Self::build(
+            project,
+            board,
+            top,
+            Some((device.map(|d| d.component().0), text.uuid())),
+        )
+    }
+
+    fn build(
+        project: &Project,
+        board: &Board,
+        top: bool,
+        exclude: Option<TextKey>,
+    ) -> Result<Self> {
         let data = BoardDrcData::new(
             project,
             BoardId(board.uuid()),
             &board.settings().drc_settings,
             false,
         )?;
-        let top = data.silkscreen_layers_top.contains(&text.layer());
         let (mask_layer, courtyard_layer, outline_layer, layers) = if top {
             (
                 Layer::TOP_STOP_MASK,
@@ -122,8 +143,7 @@ impl LegendObstacles {
         let mut courtyards = Vec::new();
         let mut outline_fallbacks = Vec::new();
         let mut unknown_devices = Vec::new();
-        let mut other_texts = Vec::new();
-        let target_device = device.map(|d| d.component().0);
+        let mut other_texts = BTreeMap::new();
         for d in data.devices.values() {
             let area = |layer| -> Result<Region> {
                 let mut geometry = generator();
@@ -161,18 +181,16 @@ impl LegendObstacles {
                 courtyards.push((d.uuid, region));
             }
             for other in &d.stroke_texts {
-                if layers.contains(&other.layer)
-                    && !(target_device == Some(d.uuid) && other.uuid == text.uuid())
-                {
-                    other_texts.push(text_region(other, Length::ZERO)?);
+                let key = (Some(d.uuid), other.uuid);
+                if layers.contains(&other.layer) && exclude != Some(key) {
+                    other_texts.insert(key, text_region(other, Length::ZERO)?);
                 }
             }
         }
         for other in &data.stroke_texts {
-            if layers.contains(&other.layer)
-                && !(target_device.is_none() && other.uuid == text.uuid())
-            {
-                other_texts.push(text_region(other, Length::ZERO)?);
+            let key = (None, other.uuid);
+            if layers.contains(&other.layer) && exclude != Some(key) {
+                other_texts.insert(key, text_region(other, Length::ZERO)?);
             }
         }
         Ok(Self {
@@ -193,6 +211,17 @@ impl LegendObstacles {
         text: &BoardStrokeTextData,
         device: Option<&BoardDevice>,
     ) -> Result<LegendCheck> {
+        self.check_with_ink(project, board, text, device)
+            .map(|(check, _)| check)
+    }
+
+    fn check_with_ink(
+        &self,
+        project: &Project,
+        board: &Board,
+        text: &BoardStrokeTextData,
+        device: Option<&BoardDevice>,
+    ) -> Result<(LegendCheck, Region)> {
         let source = DrcStrokeText {
             uuid: text.uuid(),
             position: text.position(),
@@ -212,18 +241,22 @@ impl LegendObstacles {
             }
         }
         let mut text_overlap = false;
-        for region in &self.other_texts {
-            if !ink.intersection(region)?.is_empty() {
+        let target = (device.map(|d| d.component().0), text.uuid());
+        for (&key, region) in &self.other_texts {
+            if key != target && !ink.intersection(region)?.is_empty() {
                 text_overlap = true;
                 break;
             }
         }
-        Ok(LegendCheck {
-            outside_board: !clearance.difference(&self.board)?.is_empty(),
-            mask_overlap: !clearance.intersection(&self.mask)?.is_empty(),
-            courtyard_overlaps,
-            text_overlap,
-        })
+        Ok((
+            LegendCheck {
+                outside_board: !clearance.difference(&self.board)?.is_empty(),
+                mask_overlap: !clearance.intersection(&self.mask)?.is_empty(),
+                courtyard_overlaps,
+                text_overlap,
+            },
+            ink,
+        ))
     }
 }
 
