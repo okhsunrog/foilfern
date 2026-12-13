@@ -2121,6 +2121,10 @@ For a new part, give a stable ID and a direct public PDF URL.
 ```
 
 - The default paths are `datasheets/<id>/<id>.pdf` and `ocr/<id>.md`.
+  To bind a new orderable MPN, pass just `id` and `parts`. Omitted paths
+  inherit the catalog or indexed paths, including flat PDFs and custom OCR
+  paths. A catalog uses the OCR filename stem as ID when present and
+  otherwise the PDF stem. Conflicting explicit paths are rejected.
   Optional `pdf`, `ocr` and `revision` select existing sources. Keep different
   revisions under distinct IDs and paths. A changed PDF checksum blocks use
   of stale text. Manual edits are preserved and flagged. Sync also creates

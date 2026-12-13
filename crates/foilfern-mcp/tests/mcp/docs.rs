@@ -443,3 +443,62 @@ fn isolated_ball_keeps_copper_and_missing_site_stays_empty() {
     );
     assert_eq!(verified["result"]["pins"]["package"], 5);
 }
+
+#[test]
+fn part_aliases_reuse_nondefault_catalog_and_index_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    pdf(base, "series", 1);
+    fs::create_dir_all(base.join("docs/ocr/custom")).unwrap();
+    fs::write(
+        base.join("docs/ocr/custom/reviewed.md"),
+        "# Page 1\nOriginal text\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("catalog.md"),
+        "| SERIES | [PDF](docs/datasheets/series.pdf) | [OCR](docs/ocr/custom/reviewed.md) |\n",
+    )
+    .unwrap();
+    let first = call(
+        base,
+        "docs_sync",
+        json!({
+            "directory":base,"catalog":"catalog.md","documents":[{"id":"reviewed","parts":["SERIES-R"]}]
+        }),
+        0,
+    );
+    assert_eq!(first["result"]["documents"], 1, "{first}");
+    assert_eq!(first["result"]["stats"]["ready"], 1, "{first}");
+    let later = call(
+        base,
+        "docs_sync",
+        json!({
+            "directory":base,"documents":[{"id":"reviewed","parts":["SERIES-T"]}]
+        }),
+        0,
+    );
+    assert_eq!(later["result"]["stats"]["reused"], 1, "{later}");
+    for name in ["SERIES", "SERIES-R", "SERIES-T"] {
+        let q = call(
+            base,
+            "docs_query",
+            json!({"directory":base,"part":name,"query":"original text"}),
+            0,
+        );
+        assert_eq!(q["result"]["total"], 1, "{q}");
+    }
+    let before = fs::read(base.join("docs/index.json")).unwrap();
+    for field in ["pdf", "ocr"] {
+        let changed = call(
+            base,
+            "docs_sync",
+            json!({"directory":base,"documents":[{
+                "id":"reviewed", (field): if field=="pdf" {"datasheets/override.pdf"} else {"ocr/override.md"}
+            }]}),
+            0,
+        );
+        assert_eq!(changed["error"]["kind"], "conflict", "{changed}");
+    }
+    assert_eq!(fs::read(base.join("docs/index.json")).unwrap(), before);
+}

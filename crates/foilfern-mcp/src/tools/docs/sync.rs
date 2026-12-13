@@ -365,7 +365,19 @@ pub(super) fn run(target: Target, args: SyncArgs) -> ToolResult<ToolOutput> {
         }
     }
     for spec in &args.documents {
-        merge(&mut sources, spec.clone())?;
+        // A caller adding an exact MPN need only know the document ID. A
+        // missing field is not a request to move a flat or custom catalog
+        // path to the default location. Explicit path changes still conflict.
+        let mut spec = spec.clone();
+        if let Some(known) = sources
+            .get(&spec.id)
+            .or_else(|| index.documents.get(&spec.id).map(|d| &d.source))
+            .or_else(|| index.pending.get(&spec.id))
+        {
+            spec.pdf = spec.pdf.or_else(|| known.pdf.clone());
+            spec.ocr = spec.ocr.or_else(|| known.ocr.clone());
+        }
+        merge(&mut sources, spec)?;
     }
     for (id, old) in &index.documents {
         if !limited || sources.contains_key(id) {
