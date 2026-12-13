@@ -244,16 +244,18 @@ fn courtyard_avoidance_follows_a_bottom_device_and_reports_the_blocker() {
     .unwrap();
     let before = board_value(&session);
     for name in ["missing", "R3"] {
-        assert!(
-            routing::routing_prepare(
-                &mut session,
-                args(json!({
-                    "nets":["A"],"avoid_courtyards":[name]
-                }))
-            )
-            .is_err(),
-            "{name}"
-        );
+        let error = routing::routing_prepare(
+            &mut session,
+            args(json!({"nets":["A"],"avoid_courtyards":[name]})),
+        )
+        .unwrap_err()
+        .to_string();
+        if name == "R3" {
+            assert!(
+                error.contains("'R3'") && error.contains("courtyard"),
+                "{error}"
+            );
+        }
     }
     assert_eq!(board_value(&session), before);
     // The resistor is on the other side. Rotating its courtyard makes
@@ -359,11 +361,15 @@ fn avoided_plane_outlines_protect_other_layers_and_explain_detours() {
     let options = json!({"nets":["A"],"layers":["top"],"avoid_plane_nets":["B"]});
     let before = board_value(&session);
     for net in ["B", "Unknown"] {
-        let result = routing::routing_prepare(
+        let error = routing::routing_prepare(
             &mut session,
             args(json!({"nets":["A"],"avoid_plane_nets":[net]})),
-        );
-        assert!(result.is_err(), "{net}");
+        )
+        .unwrap_err()
+        .to_string();
+        if net == "B" {
+            assert!(error.contains("plane") && error.contains("'B'"), "{error}");
+        }
     }
     assert_eq!(board_value(&session), before);
     let mut request = json!({

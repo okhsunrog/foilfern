@@ -975,8 +975,9 @@ impl Builder<'_> {
             };
             let points = polygon_points(plane.outline());
             if points.len() < 3 {
-                return Err(Error::InvalidArgument(format!(
-                    "Cannot avoid plane {} with an incomplete outline.",
+                return Err(Error::InvalidArgument(tr!(
+                    "Autorouter",
+                    "Cannot avoid plane {0} with an incomplete outline.",
                     plane.uuid()
                 )));
             }
@@ -989,8 +990,9 @@ impl Builder<'_> {
             found.insert(net);
         }
         if let Some(net) = wanted.difference(&found).next() {
-            return Err(Error::InvalidArgument(format!(
-                "No plane to avoid on this board for net '{}'.",
+            return Err(Error::InvalidArgument(tr!(
+                "Autorouter",
+                "No plane to avoid on this board for net '{0}'.",
                 resolve::net_name(project, Some(*net))
             )));
         }
@@ -1120,9 +1122,11 @@ impl Builder<'_> {
             path.close();
             let points = polygon_points(&path);
             if points.len() < 3 {
-                return Err(Error::InvalidArgument(format!(
-                    "Incomplete courtyard polygon {} on '{}'.",
-                    polygon.uuid, device.cmp_instance_name
+                return Err(Error::InvalidArgument(tr!(
+                    "Autorouter",
+                    "Incomplete courtyard polygon {0} on '{1}'.",
+                    polygon.uuid,
+                    device.cmp_instance_name
                 )));
             }
             block(
@@ -1144,8 +1148,9 @@ impl Builder<'_> {
             }
         }
         if !found {
-            return Err(Error::InvalidArgument(format!(
-                "No courtyard to avoid for '{}'.",
+            return Err(Error::InvalidArgument(tr!(
+                "Autorouter",
+                "No courtyard to avoid for '{0}'.",
                 device.cmp_instance_name
             )));
         }
@@ -1330,8 +1335,9 @@ fn extract_with_branches(
         .collect::<Result<BTreeSet<_>>>()?;
     for component in protected {
         let device = data.devices.get(&component.0).ok_or_else(|| {
-            Error::InvalidArgument(format!(
-                "Cannot avoid the courtyard of '{}': component is not placed on this board.",
+            Error::InvalidArgument(tr!(
+                "Autorouter",
+                "Place '{0}' on this board before avoiding its courtyard.",
                 resolve::component_name(p, component)
             ))
         })?;
