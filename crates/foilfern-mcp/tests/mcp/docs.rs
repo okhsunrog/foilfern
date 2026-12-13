@@ -640,19 +640,91 @@ fn part_aliases_reuse_nondefault_catalog_and_index_paths() {
     assert_eq!(fs::read(base.join("docs/index.json")).unwrap(), before);
 }
 
-#[test]
-fn preview_checks_native_mapping_against_an_independent_reference_before_writing() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
-    let mut spec = grid_spec(base);
-    spec["reference"] = json!({
+fn grid_reference(spec: &Value) -> Value {
+    json!({
         "mpn":"TEST-6","document":"vendor","sha256":spec["sha256"],"variant":"WLCSP-6",
         "pin_pages":[1],"pins":{"A1":"VDD","A2":"VDD","A3":"IO","C1":"VDD","C2":"VDD","C3":"GND"},
         "land_pattern":{"page":2,"rotation_deg":0,"tolerance_mm":0.001,"pads":{
             "A1":[-0.5,0.25,0.24,0.24],"A2":[0,0.25,0.24,0.24],"A3":[0.5,0.25,0.24,0.24],
             "C1":[-0.5,-0.25,0.24,0.24],"C2":[0,-0.25,0.24,0.24],"C3":[0.5,-0.25,0.24,0.24]
         }}
-    });
+    })
+}
+
+#[test]
+fn validate_replays_saved_references_together_and_keeps_errors_in_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let spec = grid_spec(base);
+    let mut other = spec.clone();
+    other["mpn"] = json!("TEST-6B");
+    let new_part = |spec| call(base, "part_create_preview", spec, 0)["result"].clone();
+    let (a, b) = (new_part(spec.clone()), new_part(other));
+    let installed = call(
+        base,
+        "part_create_apply",
+        json!({"parts":[a["apply"],b["apply"]]}),
+        0,
+    );
+    assert_eq!(installed["outcome"], "complete", "{installed}");
+    let check = |mut args: Value| {
+        args["directory"] = spec["directory"].clone();
+        call(base, "part_validate", args, 0)
+    };
+    let reference = grid_reference(&spec);
+    let one = check(json!({"device":a["device"],"reference":reference,"save_reference":true}));
+    assert_eq!(one["result"]["status"], "matches_reference", "{one}");
+    let selected = json!({"device":a["device"],"footprint":one["result"]["footprint"]});
+    let good = check(json!({"devices":[selected]}));
+    assert_eq!(good["outcome"], "complete", "{good}");
+    assert_eq!(good["result"]["total"], 1);
+    assert_eq!(good["result"]["results"][0], one["result"]);
+    let missing = "00000000-0000-4000-8000-000000000000";
+    let args = json!({"devices":[b["device"],missing,a["device"]]});
+    let mixed = check(args.clone());
+    assert_eq!(mixed["outcome"], "partial", "{mixed}");
+    assert_eq!(
+        mixed["result"]["counts"],
+        json!({"matches_reference":1,"failed":1,"needs_reference":1})
+    );
+    let rows = &mixed["result"]["results"];
+    assert_eq!(rows[0]["device"], b["device"]);
+    assert_eq!(rows[0]["status"], "needs_reference");
+    assert_eq!(rows[0]["documents"][0]["document"], "vendor");
+    assert_eq!(rows[1]["device"], missing);
+    assert_eq!(rows[1]["error"]["kind"], "not_found");
+    assert_eq!(rows[2], one["result"]);
+    for bad in [
+        json!({"devices":[]}),
+        json!({"devices":vec![missing;65]}),
+        json!({"devices":[a["device"],selected]}),
+        json!({"devices":[a["device"],"malformed"]}),
+        json!({"devices":[a["device"]],"device":b["device"]}),
+        json!({"devices":[a["device"]],"footprint":missing}),
+        json!({"devices":[b["device"]],"reference":reference}),
+        json!({"devices":[b["device"]],"save_reference":true}),
+    ] {
+        let rejected = check(bad);
+        assert_eq!(rejected["error"]["kind"], "invalid_argument", "{rejected}");
+    }
+    let docs = base.join("project/docs");
+    fs::write(docs.join("datasheets/vendor.pdf"), b"unreviewed revision").unwrap();
+    let stale = check(args);
+    assert_eq!(stale["outcome"], "partial", "{stale}");
+    assert_eq!(
+        stale["result"]["counts"],
+        json!({"needs_reference":1,"failed":2})
+    );
+    assert_eq!(stale["result"]["results"][2]["error"]["kind"], "conflict");
+    assert_eq!(fs::read_dir(docs.join("analysis")).unwrap().count(), 1);
+}
+
+#[test]
+fn preview_checks_native_mapping_against_an_independent_reference_before_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut spec = grid_spec(base);
+    spec["reference"] = grid_reference(&spec);
     let mut swapped = spec.clone();
     swapped["signals"][1]["pads"] = json!("C3");
     swapped["signals"][2]["pads"] = json!("A3");

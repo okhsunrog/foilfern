@@ -2406,6 +2406,35 @@ to verify the transcription, variant choice, symbol, electrical roles,
 pad contours, mask, paste and model. Keep different package drawings
 separate and report uncertainty about which one applies.
 
+#### Replay saved part checks together
+
+After edits, pass `devices` to `part_validate` to check a list in one
+session snapshot. Each item is either a UUID for a device with a single
+footprint, or a device and footprint pair. Use the same `directory` as
+when saving the references. For example
+
+```json
+{
+  "devices": [
+    "<first device UUID>",
+    {"device": "<second device UUID>", "footprint": "<footprint UUID>"}
+  ]
+}
+```
+
+Specify 1–64 distinct selections. This form is read-only. Save any new
+evidence in a single-device call. A malformed selector, duplicate pair,
+ambiguous combination of arguments or unreadable common index fails the
+call. The service loads the index once and checks original hashes for
+each cited document after releasing the session lock.
+
+The `results` array keeps request order and the full single-device data.
+`counts` groups rows by `status` and omits zero counts. Check all rows with
+`needs_reference`, `incomplete`, `differences` or `failed`. For example,
+a changed PDF yields `failed` with `error.kind` and `error.message` for
+that selection. Other results remain available. Only a full set of
+`matches_reference` returns the complete outcome.
+
 ### API 74 — project datasheets
 
 Use `docs_sync` once when acquiring documents, then `docs_query` for repeated

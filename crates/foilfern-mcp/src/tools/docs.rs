@@ -5,6 +5,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use foilfern_core::library::{LibraryBaseElement, LibraryElement};
@@ -201,12 +202,12 @@ pub(crate) async fn search(target: Target, args: Query) -> ToolResult<ToolOutput
 
 pub(crate) struct Citation {
     root: PathBuf,
-    index: Index,
+    index: Arc<Index>,
     doc: catalog::Entry,
 }
 
 impl Citation {
-    fn new(root: PathBuf, index: Index, document: &str, sha256: &str) -> ToolResult<Self> {
+    fn new(root: PathBuf, index: Arc<Index>, document: &str, sha256: &str) -> ToolResult<Self> {
         let doc = original(&root, &index, document, sha256)?.clone();
         Ok(Self { root, index, doc })
     }
@@ -250,7 +251,7 @@ pub(crate) fn cited_pdf(
 ) -> ToolResult<Citation> {
     let root = directory(target, false)?;
     let index = Index::load(&root)?;
-    let citation = Citation::new(root, index, document, sha256)?;
+    let citation = Citation::new(root, Arc::new(index), document, sha256)?;
     if pages.is_empty()
         || pages
             .iter()

@@ -16,12 +16,15 @@ use foilfern_core::{
     },
     types::Uuid,
 };
+use std::{path::Path, sync::Arc};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Args {
     /// Device UUID from parts_acquire. Embedded project elements take priority.
-    device: String,
+    device: Option<String>,
+    /// Replay 1–64 saved checks. Use instead of device, footprint, reference and save_reference.
+    devices: Option<Vec<Selector>>,
     /// Existing project directory containing docs, defaults to the open project.
     directory: Option<String>,
     /// Required for packages with more than one footprint.
@@ -31,6 +34,15 @@ pub struct Args {
     /// Explicitly save the supplied evidence for replay. Never overwrites different bytes.
     #[serde(default)]
     save_reference: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+enum Selector {
+    /// Device UUID for a package with exactly one footprint.
+    Device(String),
+    /// Select a specific footprint when there are alternatives.
+    Footprint { device: String, footprint: String },
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -64,9 +76,23 @@ struct Pin {
 }
 
 pub(crate) struct Check {
-    args: Args,
     target: Target,
-    snapshot: Snapshot,
+    mode: Mode,
+}
+
+enum Mode {
+    One {
+        snapshot: Snapshot,
+        reference: Option<Box<Reference>>,
+        save: bool,
+    },
+    Replay(Vec<Selected>),
+}
+
+struct Selected {
+    device: Uuid,
+    footprint: Option<Uuid>,
+    snapshot: ToolResult<Snapshot>,
 }
 
 /// The same native view is checked before installation and after reopening.
@@ -83,8 +109,62 @@ struct Snapshot {
 /// PDF hashing, comparison and optional persistence happen after release.
 pub(crate) fn capture(session: &Session, args: Args) -> ToolResult<Check> {
     let target = super::target(session, args.directory.as_deref())?;
+    let mode = match (args.device, args.devices) {
+        (Some(id), None) => {
+            let device = required_uuid(&id, "device")?;
+            let footprint = args
+                .footprint
+                .as_deref()
+                .map(|id| required_uuid(id, "footprint"))
+                .transpose()?;
+            Mode::One {
+                snapshot: resolve(session, device, footprint)?,
+                reference: args.reference.map(Box::new),
+                save: args.save_reference,
+            }
+        }
+        (None, Some(ids))
+            if (1..=64).contains(&ids.len())
+                && args.footprint.is_none()
+                && args.reference.is_none()
+                && !args.save_reference =>
+        {
+            let mut seen = BTreeSet::new();
+            let mut rows = Vec::with_capacity(ids.len());
+            for selector in ids {
+                let (name, footprint) = match selector {
+                    Selector::Device(id) => (id, None),
+                    Selector::Footprint { device, footprint } => {
+                        (device, Some(required_uuid(&footprint, "footprint")?))
+                    }
+                };
+                let device = required_uuid(&name, "device")?;
+                let snapshot = resolve(session, device, footprint);
+                let footprint = snapshot.as_ref().ok().map(|s| s.footprint).or(footprint);
+                if !seen.insert((device, footprint)) {
+                    return Err(ToolError::invalid(format!(
+                        "Duplicate device and footprint for {device}."
+                    )));
+                }
+                rows.push(Selected {
+                    device,
+                    footprint,
+                    snapshot,
+                });
+            }
+            Mode::Replay(rows)
+        }
+        _ => {
+            return Err(ToolError::invalid(
+                "Supply a device, or 1 to 64 devices for read-only replay.",
+            ));
+        }
+    };
+    Ok(Check { target, mode })
+}
+
+fn resolve(session: &Session, device: Uuid, footprint: Option<Uuid>) -> ToolResult<Snapshot> {
     let src = ElementSource::new(session);
-    let device = required_uuid(&args.device, "device")?;
     let (dev, source) = src
         .device(device)?
         .ok_or_else(|| ToolError::not_found("Device not found."))?;
@@ -99,20 +179,15 @@ pub(crate) fn capture(session: &Session, args: Args) -> ToolResult<Check> {
             "Device, component and package must come from the same project or workspace scope.",
         ));
     }
-    let fp = match &args.footprint {
-        Some(id) => pkg.footprints().by_uuid(&required_uuid(id, "footprint")?),
+    let fp = match footprint {
+        Some(id) => pkg.footprints().by_uuid(&id),
         None if pkg.footprints().len() == 1 => pkg.footprints().iter().next(),
         None => return Err(ToolError::invalid("Select a footprint UUID.")),
     }
     .ok_or_else(|| ToolError::not_found("Missing footprint."))?;
     let editable =
         source == "workspace" && crate::tools::library_edit::local_root(session, device).is_ok();
-    let snapshot = Snapshot::capture(&dev, &cmp, &pkg, fp, source, editable)?;
-    Ok(Check {
-        args,
-        target,
-        snapshot,
-    })
+    Snapshot::capture(&dev, &cmp, &pkg, fp, source, editable)
 }
 
 impl Snapshot {
@@ -182,31 +257,88 @@ impl Check {
             .map_err(|e| ToolError::internal(e.to_string()))?
     }
 
-    fn compare(mut self) -> ToolResult<ToolOutput> {
+    fn compare(self) -> ToolResult<ToolOutput> {
         let root = directory(&self.target, false)?;
-        let index = Index::load(&root)?;
-        let file = format!(
-            "analysis/part-{}-{}.json",
-            self.snapshot.device, self.snapshot.footprint
-        );
-        let mut result = json!({"device":self.snapshot.device,"source":self.snapshot.source,"footprint":self.snapshot.footprint,
+        let index = Arc::new(Index::load(&root)?);
+        match self.mode {
+            Mode::One {
+                snapshot,
+                reference,
+                save,
+            } => snapshot.compare(&root, &index, reference.map(|r| *r), save),
+            Mode::Replay(rows) => replay(rows, &root, &index),
+        }
+    }
+}
+
+fn replay(rows: Vec<Selected>, root: &Path, index: &Arc<Index>) -> ToolResult<ToolOutput> {
+    let total = rows.len();
+    let mut results = Vec::with_capacity(total);
+    let mut counts = BTreeMap::<String, usize>::new();
+    let mut warnings = Vec::new();
+    for row in rows {
+        let value = match row
+            .snapshot
+            .and_then(|s| s.compare(root, index, None, false))
+        {
+            Ok(out) => {
+                warnings.extend(
+                    out.warnings
+                        .into_iter()
+                        .map(|w| format!("{}: {w}", row.device)),
+                );
+                out.result
+            }
+            Err(error) => json!({
+                "device":row.device,"footprint":row.footprint, "status":"failed",
+                "error":{"kind":error.kind, "message":error.message}
+            }),
+        };
+        let status = value["status"]
+            .as_str()
+            .ok_or_else(|| ToolError::internal("Missing validation status."))?;
+        *counts.entry(status.to_owned()).or_default() += 1;
+        results.push(value);
+    }
+    let matched = counts.get("matches_reference").copied().unwrap_or_default();
+    let output = ToolOutput::new(
+        format!("{matched}/{total} devices match their saved references."),
+        json!({"total":total,"counts":counts,"results":results}),
+    )?
+    .warnings(warnings);
+    Ok(if matched == total {
+        output
+    } else {
+        output.partial()
+    })
+}
+
+impl Snapshot {
+    fn compare(
+        &self,
+        root: &Path,
+        index: &Arc<Index>,
+        reference: Option<Reference>,
+        save: bool,
+    ) -> ToolResult<ToolOutput> {
+        let file = format!("analysis/part-{}-{}.json", self.device, self.footprint);
+        let mut result = json!({"device":self.device,"source":self.source,"footprint":self.footprint,
             "reference_path":file});
-        let reference = if let Some(r) = self.args.reference.take() {
+        let reference = if let Some(r) = reference {
             r
-        } else if self.args.save_reference {
+        } else if save {
             return Err(ToolError::invalid("Supply a reference to save."));
-        } else if store::path(&root, &file)?.is_file() {
-            serde_json::from_slice(&store::read(&root, &file, store::TEXT_LIMIT)?)?
+        } else if store::path(root, &file)?.is_file() {
+            serde_json::from_slice(&store::read(root, &file, store::TEXT_LIMIT)?)?
         } else {
             // Keep the extraction step independent of the imported names and dimensions.
             result["status"] = json!("needs_reference");
-            result["parts"] = json!(self.snapshot.parts);
+            result["parts"] = json!(self.parts);
             result["documents"] = json!(
                 index
                     .documents
                     .values()
                     .filter(|e| self
-                        .snapshot
                         .parts
                         .iter()
                         .any(|m| e.source.binds(m) || e.source.id.eq_ignore_ascii_case(m)))
@@ -218,9 +350,14 @@ impl Check {
             );
             return Ok(ToolOutput::new("No saved reference. Read the selected datasheet with docs_query and supply independent evidence.",result)?.partial());
         };
-        let citation = super::Citation::new(root, index, &reference.document, &reference.sha256)?;
-        let out = self.snapshot.evaluate(&reference, &citation, result)?;
-        if self.args.save_reference {
+        let citation = super::Citation::new(
+            root.to_owned(),
+            Arc::clone(index),
+            &reference.document,
+            &reference.sha256,
+        )?;
+        let out = self.evaluate(&reference, &citation, result)?;
+        if save {
             store::write(
                 &citation.root,
                 &file,
