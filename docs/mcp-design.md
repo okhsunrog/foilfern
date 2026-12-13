@@ -584,6 +584,48 @@ For a new declarative device with `locked:true`, text placement runs before its
 requested final lock; existing locked text is never unlocked. The interactive
 editor runs the same search at final drop, after cursor movement/rotation/flip.
 
+For dense boards, opt in to a joint search for the printed names of newly
+placed devices. For example, a test pad can show the signal from its value
+at a fixed center while the capacitor name finds its own position.
+
+```json
+{
+  "version": 1,
+  "board_layout": {
+    "placements": {
+      "TP1": {"position": {"x": 8, "y": 10}},
+      "C1": {"position": {"x": 15, "y": 10}}
+    },
+    "pack_legend": {
+      "height_mm": 0.8, "stroke_width_mm": 0.15, "gap_mm": 0.2,
+      "labels": {"TP1": {"text": "{{VALUE}}", "position": {"x": 8, "y": 13}}}
+    }
+  }
+}
+```
+
+`pack_legend` requires one unlocked `{{NAME}}` on the printed names layer per
+new device. It preserves other text and existing devices, including on replay.
+The height and stroke must meet board minima. Use a height up to 10 mm, a
+positive stroke narrower than the height and a gap of 0–5 mm (default 0.2).
+`labels` keys match `placements` keys. An override may provide a single-line
+template, a fixed center in board coordinates, or both. Fixed centers accept
+an absolute `rotation` in degrees (default zero). Explicit `legend_placements`
+own their devices and cannot share them with a label override.
+
+The planner reserves fixed labels first. It considers horizontal and vertical
+text on a 0.5 mm grid extending 6 mm from the footprint edges. It filters
+conservative boxes, prioritizes names with few nearby choices and breaks
+ties by designator. Each name retains up to 256 alternatives for up to 32
+exact trials. `gap_mm` is a spacing preference for the boxes. Mask openings,
+curved edges, cutouts, other text and bodies are checked again with the
+native ink geometry. As with ordinary placement, inspect the preview to
+confirm that the selected labels are easy to associate with their pads.
+This bounded search may miss a feasible layout. A missing or unverified
+packed pose blocks apply. Inspect `initial_legend.texts`, adjust fixed centers
+or device placements, and preview again. Changed text, alignment and dimensions
+appear alongside the pose in the scoped edit.
+
 Board-only `design_preview` documents accept `compare_images:true` and optional
 `image_region` in board coordinates without selecting a schematic. Board images
 are ordered after/before at a shared viewport; `board_layout.images` identifies

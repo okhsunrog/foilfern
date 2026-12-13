@@ -41,6 +41,8 @@ pub(super) struct BoardLayout {
     /// Bounded silkscreen-text searches; positions use board coordinates.
     #[serde(default)]
     legend_placements: Vec<legend::LegendPlacement>,
+    /// Opt in to packing the printed name fields of new devices together.
+    pack_legend: Option<legend::PackLegend>,
     /// Named rectangles for device origins, in board millimeters.
     #[serde(default)]
     regions: BTreeMap<String, Region>,
@@ -164,6 +166,7 @@ pub(super) struct AppliedLayout {
     moved: bool,
     legend: Vec<Value>,
     initial_legend: Vec<foilfern_editor::legend_placement::initial::InitialLegendReport>,
+    packed: bool,
     repair: Option<repair::RepairInput>,
     /// For a combined schematic/board document, compare placement against
     /// the circuit and board after the explicitly requested schematic edits.
@@ -282,8 +285,14 @@ impl BoardLayout {
         // Kahn's algorithm. Apply anchors first, including when the document
         // names dependents before their anchors.
         let mut selected = BTreeMap::new();
+        let packed = self.pack_legend.is_some();
+        let mut names = BTreeMap::new();
+        let mut packing = self.pack_legend;
         for (key, placement) in self.placements {
             let instance = component(project, bindings, &key)?;
+            if let Some(label) = packing.as_mut().and_then(|p| p.labels.remove(&key)) {
+                names.insert(instance, label.resolve()?);
+            }
             let dependency = placement
                 .relative_to
                 .as_ref()
@@ -492,15 +501,30 @@ impl BoardLayout {
         // Explicit text searches own their device annotations. Other newly
         // created devices still receive bounded initial placement.
         let explicit = legend::explicit_components(&self.legend_placements, tx.project())?;
-        let initial_legend = foilfern_editor::legend_placement::initial::place(
-            tx,
-            id,
-            new_devices
-                .iter()
-                .copied()
-                .filter(|id| !explicit.contains(id)),
-            &mut checkpoint,
-        )?;
+        let automatic = new_devices
+            .iter()
+            .copied()
+            .filter(|id| !explicit.contains(id));
+        let initial_legend = if let Some(pack) = packing {
+            if names.keys().any(|id| explicit.contains(id)) {
+                return Err(ToolError::invalid(
+                    "A name override and an explicit legend search cannot own the same device.",
+                ));
+            }
+            let style = pack.style(board(tx.project(), id)?)?;
+            let labels = automatic
+                .map(|id| (id, names.remove(&id).unwrap_or_default()))
+                .collect();
+            foilfern_editor::legend_placement::compact::place(
+                tx,
+                id,
+                labels,
+                style,
+                &mut checkpoint,
+            )?
+        } else {
+            foilfern_editor::legend_placement::initial::place(tx, id, automatic, &mut checkpoint)?
+        };
         let report = crate::tools::board_edit::initial_legend_json(tx.project(), &initial_legend)?;
         for (report, text) in initial_legend
             .iter()
@@ -594,6 +618,7 @@ impl BoardLayout {
             moved,
             legend,
             initial_legend,
+            packed,
             repair: self.repair,
             placement_baseline,
         })
@@ -701,6 +726,16 @@ impl AppliedLayout {
         legend::review(proposed, self.board, &mut self.legend, checkpoint)?;
         foilfern_editor::legend_placement::initial::review(proposed, &mut self.initial_legend);
         let mut blockers = Vec::new();
+        if self.packed
+            && self.initial_legend.iter().any(|report| {
+                use foilfern_editor::legend_placement::initial::InitialLegendStatus::{
+                    Moved, Unchanged,
+                };
+                !matches!(report.status, Moved | Unchanged) || !report.verified_clear()
+            })
+        {
+            blockers.push("no verified compact placement for a new name field".to_owned());
+        }
         if self
             .legend
             .iter()

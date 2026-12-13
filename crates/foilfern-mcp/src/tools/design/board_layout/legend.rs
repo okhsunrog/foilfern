@@ -1,19 +1,101 @@
 //! Bounded legend searches inside the detached declarative board transaction.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use foilfern_core::project::board::BoardItem;
+use foilfern_core::project::board::{Board, BoardItem};
 use foilfern_core::project::{BoardId, BoardMutation, Mutation};
+use foilfern_core::types::{PositiveLength, UnsignedLength};
 use foilfern_editor::Transaction;
-use foilfern_editor::legend_placement::LegendObstacles;
+use foilfern_editor::legend_placement::{LegendObstacles, compact};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{ErrorKind, ToolError, ToolResult};
 use crate::tools::board_edit::BoardTextTarget;
-use crate::units::{PointMm, angle};
+use crate::units::{PointMm, angle, length};
 use crate::{resolve, views};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PackLegend {
+    /// Text height, at least the board's minimum and at most 10 mm.
+    height_mm: f64,
+    /// Positive stroke width respecting board rules and smaller than the height.
+    stroke_width_mm: f64,
+    /// Box separation from adjacent labels and bodies (default 0.2 mm, maximum 5 mm).
+    gap_mm: Option<f64>,
+    /// Optional overrides keyed exactly like placements. Applied only on initial placement.
+    #[serde(default)]
+    pub(super) labels: BTreeMap<String, NameLabel>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NameLabel {
+    /// Single-line template. Omit for the native name. Use {{VALUE}} for a wire pad.
+    text: Option<String>,
+    /// Optional fixed center in board coordinates. Otherwise search around the footprint.
+    position: Option<PointMm>,
+    /// Absolute angle for a fixed center (default zero).
+    rotation: Option<f64>,
+}
+
+impl PackLegend {
+    pub(super) fn style(self, board: &Board) -> ToolResult<compact::Style> {
+        if let Some(key) = self.labels.keys().next() {
+            return Err(ToolError::invalid(format!(
+                "Unknown pack_legend placement key {key:?}."
+            )));
+        }
+        let height = PositiveLength::new(length(self.height_mm)?)?;
+        let stroke_width = PositiveLength::new(length(self.stroke_width_mm)?)?;
+        let gap = UnsignedLength::new(length(self.gap_mm.unwrap_or(0.2))?)?;
+        let rules = &board.settings().drc_settings;
+        if *height < *rules.min_silkscreen_text_height()
+            || *stroke_width < *rules.min_silkscreen_width()
+            || stroke_width >= height
+            || height.to_mm() > 10.
+            || gap.to_mm() > 5.
+        {
+            return Err(ToolError::invalid(
+                "Invalid legend dimensions. Respect the board's minimum text height and stroke width, use a stroke narrower than the height, a height up to 10 mm and a gap up to 5 mm.",
+            ));
+        }
+        Ok(compact::Style {
+            height,
+            stroke_width,
+            gap,
+        })
+    }
+}
+
+impl NameLabel {
+    pub(super) fn resolve(self) -> ToolResult<compact::Label> {
+        if self
+            .text
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty() || s.chars().any(char::is_control))
+        {
+            return Err(ToolError::invalid(
+                "A legend label must contain visible single-line text.",
+            ));
+        }
+        let fixed = match self.position {
+            Some(p) => Some((p.to_point()?, angle(self.rotation.unwrap_or(0.))?)),
+            None if self.rotation.is_some() => {
+                return Err(ToolError::invalid(
+                    "Supply a fixed label position with rotation.",
+                ));
+            }
+            None => None,
+        };
+        Ok(compact::Label {
+            template: self.text,
+            fixed,
+        })
+    }
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

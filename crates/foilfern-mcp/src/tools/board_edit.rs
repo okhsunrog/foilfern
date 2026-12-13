@@ -363,6 +363,7 @@ pub(crate) fn legend_json(
         "rotation": text.rotation().to_deg(),
         "height": mm(text.height()),
         "stroke_width":mm(text.stroke_width()),
+        "alignment":text.align(),
         "mirrored":text.mirrored(),
         "locked": text.locked(),
     }))
@@ -2135,6 +2136,12 @@ pub(crate) fn initial_legend_json(
         let before = legend_json(project, board, &report.before, Some(device))?;
         let after = legend_json(project, board, text, Some(device))?;
         let mut edit = text_edit_json(&before, &after);
+        for field in ["text", "rendered_text", "height", "stroke_width", "alignment"] {
+            if before[field] != after[field] {
+                edit["before"][field] = before[field].clone();
+                edit["after"][field] = after[field].clone();
+            }
+        }
         // Requested final locking is a separate device edit, not a text move.
         edit["changed"] = json!(edit["before"] != edit["after"]);
         Ok(json!({"status":report.status,"verified_clear":report.verified_clear(),

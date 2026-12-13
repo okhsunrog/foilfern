@@ -221,16 +221,7 @@ impl LegendObstacles {
         text: &BoardStrokeTextData,
         device: Option<&BoardDevice>,
     ) -> Result<(LegendCheck, Region)> {
-        let source = DrcStrokeText {
-            uuid: text.uuid(),
-            position: text.position(),
-            rotation: text.rotation(),
-            mirror: text.mirrored(),
-            layer: text.layer(),
-            stroke_width: text.stroke_width(),
-            height: text.height(),
-            paths: text.paths(project, board, device)?,
-        };
+        let source = stroke(project, board, text, device)?;
         let ink = text_region(&source, Length::ZERO)?;
         let clearance = text_region(&source, self.clearance)?;
         let mut courtyard_overlaps = Vec::new();
@@ -259,6 +250,24 @@ impl LegendObstacles {
     }
 }
 
+fn stroke(
+    project: &Project,
+    board: &Board,
+    text: &BoardStrokeTextData,
+    device: Option<&BoardDevice>,
+) -> Result<DrcStrokeText> {
+    Ok(DrcStrokeText {
+        uuid: text.uuid(),
+        position: text.position(),
+        rotation: text.rotation(),
+        mirror: text.mirrored(),
+        layer: text.layer(),
+        stroke_width: text.stroke_width(),
+        height: text.height(),
+        paths: text.paths(project, board, device)?,
+    })
+}
+pub mod compact;
 pub mod initial;
 
 #[cfg(test)]

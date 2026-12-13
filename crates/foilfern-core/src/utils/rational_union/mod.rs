@@ -193,6 +193,12 @@ impl Region {
         &self.paths
     }
 
+    /// Exact minimum and maximum corners for each contour in `paths()` order.
+    /// Includes hole contours. Use only for broad-phase spatial queries.
+    pub fn path_bounds(&self) -> &[(Point, Point)] {
+        &self.path_bounds
+    }
+
     /// Reuses the exact output as an operand without any intermediate rounding.
     pub fn operand(&self) -> Operand {
         Operand {

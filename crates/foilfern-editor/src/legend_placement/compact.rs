@@ -1,0 +1,435 @@
+//! Optional packing of the printed name on each newly placed device.
+//!
+//! The search order is specific to board legends: reserve fixed labels, then
+//! give scarce perimeter positions to the most constrained names. Envelope
+//! tests only prune candidates. Native stroke and DRC geometry decide the
+//! chosen pose, including at rounded board edges and cutouts.
+
+use std::collections::BTreeMap;
+
+use foilfern_core::project::board::{Board, BoardDevice, BoardStrokeTextData};
+use foilfern_core::project::{BoardId, BoardMutation, ComponentInstanceId, Mutation, Project};
+use foilfern_core::types::{
+    Alignment, Angle, HAlign, Layer, Length, Point, PositiveLength, UnsignedLength, VAlign,
+};
+use foilfern_core::utils::rational_union::{Point as Vertex, Region};
+use foilfern_i18n::tr;
+
+use super::LegendObstacles;
+use super::initial::{self, InitialLegendReport, InitialLegendStatus};
+use crate::commands::placement::Rect;
+use crate::{Error, Transaction};
+
+/// Explicitly requested size and separation for new name fields only.
+#[derive(Clone, Copy)]
+pub struct Style {
+    pub height: PositiveLength,
+    pub stroke_width: PositiveLength,
+    /// Margin for conservative box pruning, independent of the DRC minimum.
+    pub gap: UnsignedLength,
+}
+
+/// A label override can be anchored at an exact center in board coordinates.
+#[derive(Debug, Default)]
+pub struct Label {
+    pub template: Option<String>,
+    pub fixed: Option<(Point, Angle)>,
+}
+
+struct Task {
+    component: ComponentInstanceId,
+    name: String,
+    original: BoardStrokeTextData,
+    proposed: BoardStrokeTextData,
+    fixed: bool,
+    candidates: Vec<Candidate>,
+}
+
+struct Candidate {
+    score: i32,
+    position: Point,
+    rotation: Angle,
+    bounds: Rect,
+}
+
+fn geometry(e: impl std::fmt::Display) -> Error {
+    Error::InvalidArgument(e.to_string())
+}
+
+// Round outwards; exact rational contours are retained for the final test.
+fn envelope((min, max): &(Vertex, Vertex)) -> Result<Rect, Error> {
+    let overflow = |_| geometry(foilfern_core::utils::rational_union::Error::CoordinateOutOfRange);
+    Ok(Rect {
+        min: Point::from_nm(
+            i64::try_from(min.x.floor()).map_err(overflow)?,
+            i64::try_from(min.y.floor()).map_err(overflow)?,
+        ),
+        max: Point::from_nm(
+            i64::try_from(max.x.ceil()).map_err(overflow)?,
+            i64::try_from(max.y.ceil()).map_err(overflow)?,
+        ),
+    })
+}
+
+fn bounds(region: &Region) -> Result<Option<Rect>, Error> {
+    let rectangles = region
+        .path_bounds()
+        .iter()
+        .map(envelope)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Rect::bounding(
+        rectangles.into_iter().flat_map(|r| [r.min, r.max]),
+    ))
+}
+
+struct Space {
+    board: Rect,
+    fixed: Vec<Rect>,
+    reserved: Vec<Rect>,
+    gap: Length,
+}
+
+impl Space {
+    fn new(obstacles: &LegendObstacles, gap: Length) -> Result<Self, Error> {
+        let board = bounds(&obstacles.board)?.ok_or_else(|| {
+            Error::InvalidArgument(tr!(
+                "librepcb::editor::CmdAddDeviceToBoard",
+                "No board area for legend placement."
+            ))
+        })?;
+        let mut fixed = Vec::new();
+        for (_, region) in &obstacles.courtyards {
+            for path in region.path_bounds() {
+                fixed.push(envelope(path)?.expanded(gap));
+            }
+        }
+        let edge = obstacles.clearance.max(gap);
+        for path in obstacles.mask.path_bounds() {
+            fixed.push(envelope(path)?.expanded(edge));
+        }
+        for region in obstacles.other_texts.values() {
+            if let Some(b) = bounds(region)? {
+                fixed.push(b.expanded(gap));
+            }
+        }
+        Ok(Self {
+            board: board.expanded(-edge),
+            fixed,
+            reserved: Vec::new(),
+            gap,
+        })
+    }
+
+    fn accepts(&self, area: &Rect) -> bool {
+        self.board.contains(area) && !self.fixed.iter().any(|b| b.intersects(area))
+    }
+}
+
+fn local_ink(
+    project: &Project,
+    board: &Board,
+    device: &BoardDevice,
+    text: &mut BoardStrokeTextData,
+    rotation: Angle,
+) -> Result<Rect, Error> {
+    text.set_position(Point::ORIGIN);
+    text.set_rotation(rotation);
+    let source = super::stroke(project, board, text, Some(device)).map_err(geometry)?;
+    let ink = super::text_region(&source, Length::ZERO).map_err(geometry)?;
+    bounds(&ink)?.ok_or_else(|| {
+        Error::InvalidArgument(tr!(
+            "librepcb::editor::CmdAddDeviceToBoard",
+            "The requested legend label has no visible strokes."
+        ))
+    })
+}
+
+impl Task {
+    fn prepare(
+        &mut self,
+        project: &Project,
+        board: &Board,
+        device: &BoardDevice,
+        space: &Space,
+        body: Rect,
+    ) -> Result<(), Error> {
+        if self.fixed {
+            let position = self.proposed.position();
+            let rotation = self.proposed.rotation();
+            let local = local_ink(project, board, device, &mut self.proposed, rotation)?;
+            if space.board.contains(&Rect {
+                min: position,
+                max: position,
+            }) {
+                let area = local.translated(position);
+                if space.accepts(&area) {
+                    self.candidates.push(Candidate {
+                        score: 0,
+                        position,
+                        rotation,
+                        bounds: area,
+                    });
+                }
+            }
+            return Ok(());
+        }
+        let center = |p: Rect| (p.min + p.max) / 2;
+        let device_center = center(body);
+        let margin = space.gap;
+        // A 0.5 mm lattice beside each edge, out to 6 mm. Bound the number
+        // of choices retained even for very sparse boards.
+        for rotation in [Angle::DEG0, Angle::DEG90] {
+            let ink = local_ink(project, board, device, &mut self.proposed, rotation)?;
+            let aligned = device_center - center(ink);
+            let edges = [
+                Point::new(aligned.x, body.max.y + margin - ink.min.y),
+                Point::new(aligned.x, body.min.y - margin - ink.max.y),
+                Point::new(body.max.x + margin - ink.min.x, aligned.y),
+                Point::new(body.min.x - margin - ink.max.x, aligned.y),
+            ];
+            for (edge, anchor) in edges.into_iter().enumerate() {
+                let horizontal = edge < 2;
+                let penalty = i32::from(horizontal != (rotation == Angle::DEG0)) * 12
+                    + i32::from(rotation != Angle::DEG0);
+                for normal in 0i32..=12 {
+                    for along in -12i32..=12 {
+                        let distance = normal * normal + along * along;
+                        if distance > 144 {
+                            continue;
+                        }
+                        let delta = if edge % 2 == 0 { normal } else { -normal };
+                        let (x, y) = if horizontal {
+                            (along, delta)
+                        } else {
+                            (delta, along)
+                        };
+                        let position =
+                            anchor + Point::from_nm(i64::from(x) * 500_000, i64::from(y) * 500_000);
+                        let area = ink.translated(position);
+                        if space.accepts(&area) {
+                            self.candidates.push(Candidate {
+                                score: distance * 4 + penalty,
+                                position,
+                                rotation,
+                                bounds: area,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        self.candidates.sort_by_key(|c| c.score);
+        self.candidates.truncate(256);
+        Ok(())
+    }
+}
+
+fn task(
+    project: &Project,
+    board: &Board,
+    component: ComponentInstanceId,
+    style: Style,
+    label: Label,
+) -> Result<Task, Error> {
+    let device = board
+        .device(component)
+        .ok_or_else(|| Error::not_found("Device", component))?;
+    let name = project
+        .circuit()
+        .component_instance(component)
+        .ok_or_else(|| Error::not_found("Component", component))?
+        .name()
+        .as_str()
+        .to_owned();
+    let top = !device.mirrored();
+    let layer = if top {
+        Layer::TOP_NAMES
+    } else {
+        Layer::BOT_NAMES
+    };
+    let settings = board.settings();
+    let mut names = device
+        .stroke_texts()
+        .values()
+        .filter(|t| t.layer() == layer && t.text() == "{{NAME}}");
+    let Some(text) = names
+        .next()
+        .filter(|t| {
+            !t.locked()
+                && !device.locked()
+                && settings.silkscreen_layers_top.contains(&layer) == top
+                && settings.silkscreen_layers_bot.contains(&layer) != top
+        })
+        .filter(|_| names.next().is_none())
+    else {
+        return Err(Error::InvalidArgument(tr!(
+            "librepcb::editor::CmdAddDeviceToBoard",
+            "Compact legend placement requires one unlocked, printed name field on {0}.",
+            name
+        )));
+    };
+    let mut proposed = text.clone();
+    proposed.set_height(style.height);
+    proposed.set_stroke_width(style.stroke_width.into());
+    proposed.set_align(Alignment::new(HAlign::Center, VAlign::Center));
+    if let Some(template) = label.template {
+        proposed.set_text(template);
+    }
+    if let Some((position, rotation)) = label.fixed {
+        proposed.set_position(position);
+        proposed.set_rotation(rotation);
+    }
+    Ok(Task {
+        component,
+        name,
+        original: text.clone(),
+        proposed,
+        fixed: label.fixed.is_some(),
+        candidates: Vec::new(),
+    })
+}
+
+/// Called only for devices added in this transaction. Retain all other
+/// artwork and unselected texts as obstacles. One report per new name.
+pub fn place<E: From<Error>>(
+    tx: &mut Transaction<'_>,
+    board_id: BoardId,
+    labels: BTreeMap<ComponentInstanceId, Label>,
+    style: Style,
+    mut checkpoint: impl FnMut() -> Result<(), E>,
+) -> Result<Vec<InitialLegendReport>, E> {
+    let project = tx.project();
+    let board = project
+        .board(board_id)
+        .ok_or_else(|| Error::not_found("Board", board_id))?;
+    let mut sides = [Vec::new(), Vec::new()];
+    for (component, label) in labels {
+        let task = task(project, board, component, style, label)?;
+        sides[usize::from(task.original.layer() == Layer::TOP_NAMES)].push(task);
+    }
+    let mut reports = Vec::new();
+    for (side, mut tasks) in sides.into_iter().enumerate() {
+        if tasks.is_empty() {
+            continue;
+        }
+        checkpoint()?;
+        let project = tx.project();
+        let board = project
+            .board(board_id)
+            .ok_or_else(|| Error::not_found("Board", board_id))?;
+        let mut obstacles =
+            LegendObstacles::build(project, board, side == 1, None).map_err(geometry)?;
+        let mut before = BTreeMap::new();
+        for t in &tasks {
+            checkpoint()?;
+            let device = board
+                .device(t.component)
+                .ok_or_else(|| Error::not_found("Device", t.component))?;
+            before.insert(
+                t.component,
+                obstacles
+                    .check(project, board, &t.original, Some(device))
+                    .map_err(geometry)?,
+            );
+        }
+        for t in &tasks {
+            obstacles
+                .other_texts
+                .remove(&(Some(t.component.0), t.original.uuid()));
+        }
+        let mut space = Space::new(&obstacles, *style.gap)?;
+        for t in &mut tasks {
+            checkpoint()?;
+            let device = board
+                .device(t.component)
+                .ok_or_else(|| Error::not_found("Device", t.component))?;
+            if let Some((_, region)) = obstacles
+                .courtyards
+                .iter()
+                .find(|(uuid, _)| *uuid == t.component.0)
+                && let Some(body) = bounds(region)?
+            {
+                t.prepare(project, board, device, &space, body)?;
+            }
+        }
+        // Stable across regenerated projects, independent of instance UUIDs.
+        tasks.sort_by(|a, b| {
+            let rank = |t: &Task| {
+                (
+                    !t.fixed,
+                    t.candidates.partition_point(|c| c.score <= 64),
+                    t.candidates.len(),
+                )
+            };
+            rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name))
+        });
+        for mut task in tasks {
+            checkpoint()?;
+            let project = tx.project();
+            let board = project
+                .board(board_id)
+                .ok_or_else(|| Error::not_found("Board", board_id))?;
+            let component = task.component;
+            let device = board
+                .device(component)
+                .ok_or_else(|| Error::not_found("Device", component))?;
+            let text = task.original.uuid();
+            let mut status = InitialLegendStatus::NoFit;
+            let mut attempts = 0;
+            if obstacles.unknown_devices.is_empty() {
+                for candidate in task.candidates {
+                    if space
+                        .reserved
+                        .iter()
+                        .any(|b| b.intersects(&candidate.bounds))
+                    {
+                        continue;
+                    }
+                    checkpoint()?;
+                    attempts += 1;
+                    task.proposed.set_position(candidate.position);
+                    task.proposed.set_rotation(candidate.rotation);
+                    let (check, ink) = obstacles
+                        .check_with_ink(project, board, &task.proposed, Some(device))
+                        .map_err(geometry)?;
+                    if check.clear() {
+                        space.reserved.push(candidate.bounds.expanded(space.gap));
+                        obstacles.other_texts.insert((Some(component.0), text), ink);
+                        status = InitialLegendStatus::Unchanged;
+                        if task.proposed != task.original {
+                            let mut device = device.clone();
+                            device.insert_stroke_text(task.proposed);
+                            tx.apply(Mutation::Board(BoardMutation::UpdateDevice {
+                                board: board_id,
+                                device,
+                            }))?;
+                            status = InitialLegendStatus::Moved;
+                        }
+                        break;
+                    }
+                    if attempts >= 32 {
+                        status = InitialLegendStatus::BudgetExhausted;
+                        break;
+                    }
+                }
+            } else {
+                status = InitialLegendStatus::Unverified;
+            }
+            reports.push(InitialLegendReport {
+                board: board_id,
+                component,
+                text,
+                before: task.original,
+                status,
+                attempts,
+                before_checks: before.remove(&component),
+                final_checks: None,
+                unknown_devices: obstacles.unknown_devices.clone(),
+                outline_fallbacks: obstacles.outline_fallbacks.clone(),
+                error: None,
+            });
+        }
+    }
+    initial::review(tx.project(), &mut reports);
+    Ok(reports)
+}

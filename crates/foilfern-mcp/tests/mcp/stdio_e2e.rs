@@ -5164,6 +5164,130 @@ async fn stdio_initial_legend_is_shared_by_declarative_and_automatic_placement()
 }
 
 #[tokio::test]
+async fn stdio_compact_legend_checks_fixed_labels_and_preserves_existing_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--workspace").arg(tmp.path().join("ws"));
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call_ok(&client, "server_info", json!({})).await;
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    call_ok(&client, "library_rescan", json!({})).await;
+    let project = call_ok(&client, "project_create", json!({"name":"Packed names"})).await;
+    for name in ["C1", "C2", "C3", "C4"] {
+        call_ok(
+            &client,
+            "component_add",
+            json!({"part":"C-0805","designator":name, "value":"1u"}),
+        )
+        .await;
+    }
+    call_ok(
+        &client,
+        "device_place",
+        json!({"component":"C4","position":{"x":35,"y":12}}),
+    )
+    .await;
+    let old = call_ok(&client, "board_legend_list", json!({})).await;
+    let doc = json!({"version":1,"board_layout":{
+        "placements":{
+            "C1":{"position":{"x":12,"y":12},"locked":true},
+            "C2":{"position":{"x":17,"y":12}},
+            "C3":{"position":{"x":12,"y":12},"side":"bottom"},
+            "C4":{"position":{"x":35,"y":12}}
+        },
+        "pack_legend":{"height_mm":0.8, "stroke_width_mm":0.15,
+            "labels":{"C1":{"text":"IN {{VALUE}}","position":{"x":12,"y":16}}}}
+    }});
+    for (field, value) in [
+        ("stroke_width_mm", json!(0.01)),
+        ("height_mm", json!(0.1)),
+        ("labels", json!({"typo":{"text":"OUT"}})),
+        ("labels", json!({"C1":{"rotation":20}})),
+        ("labels", json!({"C1":{"text":" "}})),
+    ] {
+        let mut bad = doc.clone();
+        bad["board_layout"]["pack_legend"][field] = value;
+        let error = call(&client, "design_preview", bad)
+            .await
+            .structured_content
+            .unwrap();
+        assert_eq!(error["error"]["kind"], "invalid_argument", "{error:#}");
+    }
+    let mut blocked = doc.clone();
+    blocked["board_layout"]["pack_legend"]["labels"]["C1"]["position"] = json!({"x":12,"y":12});
+    let refusal = call(&client, "design_preview", blocked)
+        .await
+        .structured_content
+        .unwrap();
+    let candidate = &refusal["result"]["board_layout"];
+    assert_eq!(candidate["applicable"], false, "{candidate:#}");
+    assert!(
+        candidate["initial_legend"]["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["status"] == "no_fit")
+    );
+    let rejected = call(
+        &client,
+        "design_apply",
+        json!({"preview":refusal["result"]["preview"]}),
+    )
+    .await;
+    assert_eq!(rejected.is_error, Some(true));
+    let preview = call_ok(&client, "design_preview", doc.clone()).await;
+    let reports = preview["board_layout"]["initial_legend"]["texts"]
+        .as_array()
+        .unwrap();
+    assert_eq!(reports.len(), 3);
+    assert!(reports.iter().all(|r| r["verified_clear"] == true));
+    let fixed = &reports
+        .iter()
+        .find(|r| r["edit"]["component"] == "C1")
+        .unwrap()["edit"];
+    assert_eq!(fixed["rendered_text"], "IN 1u");
+    assert_eq!(fixed["after"]["height"], 0.8);
+    assert_eq!(fixed["after"]["stroke_width"], 0.15);
+    assert_eq!(fixed["after"]["position"], json!({"x":12.0,"y":16.0}));
+    assert_eq!(call_ok(&client, "board_legend_list", json!({})).await, old);
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":preview["preview"]}),
+    )
+    .await;
+    let labels = call_ok(&client, "board_legend_list", json!({})).await;
+    assert!(
+        labels["texts"]
+            .as_array()
+            .unwrap()
+            .contains(&old["texts"][0])
+    );
+    assert!(
+        labels["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["component"] == "C3" && v["mirrored"] == true)
+    );
+    call_ok(&client, "undo", json!({})).await;
+    assert_eq!(call_ok(&client, "board_legend_list", json!({})).await, old);
+    call_ok(&client, "redo", json!({})).await;
+    call_ok(&client, "project_save", json!({})).await;
+    call_ok(&client, "project_close", json!({})).await;
+    call_ok(&client, "project_open", json!({"path":project["path"]})).await;
+    assert_eq!(
+        call_ok(&client, "board_legend_list", json!({})).await,
+        labels
+    );
+    let replay = call_ok(&client, "design_preview", doc).await;
+    assert_eq!(replay["diff"], json!([]));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn stdio_render_distinguishes_layer_overlay_from_bottom_view() {
     let tmp = tempfile::tempdir().unwrap();
     let lpp = crate::common::copy_test_project("Project With Two Boards", tmp.path());
