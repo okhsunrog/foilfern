@@ -423,6 +423,47 @@ fn generated_copper_preserves_net_class_clearance() {
 }
 
 #[test]
+fn new_via_centers_leave_existing_same_net_traces_intact() {
+    use foilfern_autoroute::{LocalViaSite, find_local_via};
+
+    let mut problem = RoutingProblem::new(
+        rect_outline(12.0, 12.0),
+        two_layers(),
+        RoutingRules::default(),
+    );
+    let signal = net(1);
+    smd(&mut problem, signal, 3.0, 6.0, 0.6, 0.6);
+    problem.add_obstacle(Obstacle::copper(
+        Shape::Segment {
+            start: pt(6.0, 4.0),
+            end: pt(6.0, 8.0),
+            width: pos(0.2),
+        },
+        LayerScope::single(Layer::BOT_COPPER),
+        Some(signal),
+    ));
+    let can_place = |x| {
+        find_local_via(
+            &problem,
+            signal,
+            [
+                (pt(3.0, 6.0), Layer::TOP_COPPER),
+                (pt(8.0, 6.0), Layer::BOT_COPPER),
+            ],
+            LocalViaSite::Exact(pt(x, 6.0)),
+        )
+        .unwrap()
+        .is_some()
+    };
+    // The editor splits even at the exact edge of an existing trace.
+    for x in [5.9, 6.0, 6.05, 6.1] {
+        assert!(!can_place(x), "via center at {x} would split the trace");
+    }
+    // A same-net lead may still cross the trace. Only the center is restricted.
+    assert!(can_place(5.85));
+}
+
+#[test]
 fn local_via_respects_clearance_to_foreign_copper_on_either_net() {
     use foilfern_autoroute::{LocalViaSite, find_local_via};
 

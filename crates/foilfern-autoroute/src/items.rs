@@ -11,7 +11,8 @@
 //!   net (item radius + clearance + via radius, or the drill-to-drill
 //!   distance for holes);
 //! - `via_keep_own`: the same for vias of the item's own net (drill-to-drill
-//!   distance of vias, pads which must not carry vias).
+//!   distance of vias, pads which must not carry vias, existing traces
+//!   which would be split by inserting a via at its center).
 //!
 //! For foreign copper, increase these distances by the difference when the
 //! routing net requires more clearance than the item. Board edges, holes and

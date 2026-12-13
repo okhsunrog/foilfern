@@ -303,7 +303,12 @@ impl<'p> Router<'p> {
                 copper_clearance: Some(cl),
                 trace_keep: Some(radius + cl),
                 via_keep_other: Some(radius + cl + rules.via_radius),
-                via_keep_own: None,
+                // add_via_connected splits existing traces if the via
+                // center is on the trace, including its edge or a rounded
+                // end. Keep the center one nm beyond the inclusive radius.
+                // This does not impose foreign-net clearance on the lead.
+                via_keep_own: (o.net.is_some() && matches!(o.shape, Shape::Segment { .. }))
+                    .then_some(radius + 1.0),
                 route: None,
             });
         }
