@@ -19,6 +19,7 @@ mod query;
 mod store;
 mod sync;
 mod transfer;
+pub mod validate;
 use catalog::Index;
 pub use query::Query;
 

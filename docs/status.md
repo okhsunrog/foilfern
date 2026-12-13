@@ -99,6 +99,11 @@ the next task merely because their last paragraph once said "next".
   project-local index of originals, page-numbered OCR and figures. Batch
   acquisition can retrieve documentation independently of CAD results.
   Paid OCR needs an external CLI and an explicit host page budget.
+- **Part validation (2026-12-13, API 75):**
+  [Compare a device](mcp-design.md#api-75--compare-a-part-with-a-datasheet-reference)
+  with page-cited pin names and optional SMT copper measurements. Replay
+  saved references after editing. The caller chooses the drawing and
+  interprets the original evidence.
 - **Saved CLI previews (2026-12-13):** [Use `--patch`](mcp-schematic-workflow.md#keep-the-reviewed-layout-between-cli-calls)
   to apply an inspected layout in a fresh process with a project content check.
 - **Single-call schematic review (2026-12-13, API 70):** `design_review`

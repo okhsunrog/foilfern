@@ -106,6 +106,11 @@ run [`docs_sync`](mcp-design.md#api-74--project-datasheets) once. Check
 `docs_query` by part, phrase or PDF page before selecting a package.
 Inspect `missing` and incomplete documents before requesting more work.
 
+Read the order table and pinout independently of the imported device.
+Use [`part_validate`](mcp-design.md#api-75--compare-a-part-with-a-datasheet-reference)
+with the exact revision and drawing. Save the reference once and replay it
+after edits. Inspect the scope and unchecked items before placement.
+
 ## Compose the whole local circuit
 
 Prefer one `design_preview` document containing `add_components`, `add_nets`,

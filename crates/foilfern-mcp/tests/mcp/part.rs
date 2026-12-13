@@ -812,3 +812,110 @@ async fn workspace_edits_leave_embedded_copies_untouched() {
     );
     runner.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn validation_replays_independent_evidence_and_reviews_rotated_copper() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runner = seeded_runner(tmp.path()).await;
+    let imported = invoke(
+        &runner,
+        "part_import",
+        json!({"lcsc":"C123","cache":"offline"}),
+    )
+    .await;
+    let device = &imported["result"]["device"]["uuid"];
+    let root = tmp.path().join("board");
+    super::docs::pdf(&root, "vendor", 2);
+    std::fs::create_dir(root.join("docs/ocr")).unwrap();
+    std::fs::write(
+        root.join("docs/ocr/vendor.md"),
+        "# Page 1\nPin table\n# Page 2\nDrawing",
+    )
+    .unwrap();
+    let synced = invoke(
+        &runner,
+        "docs_sync",
+        json!({"directory":root,"documents":[
+        {"id":"vendor","pdf":"datasheets/vendor.pdf","parts":["TEST-123"]}]}),
+    )
+    .await;
+    assert_eq!(synced["outcome"], "complete", "{synced}");
+    let base = json!({"directory":root,"device":device});
+    let need = invoke(&runner, "part_validate", base.clone()).await;
+    assert_eq!(need["result"]["status"], "needs_reference", "{need}");
+    let hit = invoke(
+        &runner,
+        "docs_query",
+        json!({"directory":root,"document":"vendor","pages":[2]}),
+    )
+    .await;
+    let sha = &hit["result"]["hits"][0]["sha256"];
+    assert_eq!(need["result"]["documents"][0]["sha256"], *sha);
+    let mut args = base.clone();
+    args["reference"] = json!({"document":"vendor","sha256":sha,"variant":"test","mpn":"TEST-123",
+        "pin_pages":[1],"pins":{"1":"A","2":"B"},
+        "land_pattern":{"page":2,"rotation_deg":-90,"tolerance_mm":0.001,
+            "pads":{"1":[0.0,1.0,0.8,0.4],"2":[0.0,-1.0,0.8,0.4]}}});
+    for (field, bad) in [
+        ("pin_pages", json!([3])),
+        ("mpn", json!("TEST-123.A")),
+        ("sha256", json!("invalid")),
+    ] {
+        let mut wrong = args.clone();
+        wrong["reference"][field] = bad;
+        let denied = invoke(&runner, "part_validate", wrong).await;
+        assert_eq!(denied["outcome"], "failed", "{denied}");
+    }
+    let mut wrong = args.clone();
+    wrong["reference"]["pins"]["1"] = json!("B");
+    let result = invoke(&runner, "part_validate", wrong).await;
+    assert_eq!(
+        result["result"]["differences"][0]["kind"], "signal",
+        "{result}"
+    );
+    assert!(result["result"]["library_edit_preview"].is_null());
+    let mut partial = args.clone();
+    partial["reference"]["land_pattern"] = Value::Null;
+    let report = invoke(&runner, "part_validate", partial).await;
+    assert_eq!(report["result"]["status"], "incomplete", "{report}");
+    assert!(
+        !root
+            .join("docs")
+            .join(need["result"]["reference_path"].as_str().unwrap())
+            .exists()
+    );
+    args["save_reference"] = json!(true);
+    let check = invoke(&runner, "part_validate", args.clone()).await;
+    assert_eq!(check["result"]["status"], "differences", "{check}");
+    assert_eq!(check["result"]["pins"]["matched"], 2);
+    let preview = &check["result"]["library_edit_preview"];
+    assert_eq!(preview["pads"]["1"]["position"]["x"], -1.0, "{preview}");
+    assert_eq!(preview["pads"]["1"]["width"], 0.4);
+    let reviewed = invoke(&runner, "library_edit_preview", preview.clone()).await;
+    assert_eq!(reviewed["result"]["changes"].as_array().unwrap().len(), 2);
+    let replay = invoke(&runner, "part_validate", base.clone()).await;
+    assert_eq!(check, replay);
+    args["reference"]["notes"] = json!("Another interpretation");
+    assert_eq!(
+        invoke(&runner, "part_validate", args).await["error"]["kind"],
+        "conflict"
+    );
+    let applied = invoke(
+        &runner,
+        "library_edit_apply",
+        reviewed["result"]["apply"].clone(),
+    )
+    .await;
+    assert_eq!(applied["result"]["applied"], true, "{applied}");
+    let final_check = invoke(&runner, "part_validate", base.clone()).await;
+    assert_eq!(
+        final_check["result"]["status"], "matches_reference",
+        "{final_check}"
+    );
+    assert_eq!(final_check["outcome"], "complete");
+    super::docs::pdf(&root, "vendor", 3);
+    assert_eq!(
+        invoke(&runner, "part_validate", base).await["error"]["kind"],
+        "conflict"
+    );
+}

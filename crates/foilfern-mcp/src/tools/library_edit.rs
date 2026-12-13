@@ -119,10 +119,9 @@ impl LocalLibrary {
     }
 }
 
-fn run(session: &Session, edit: Edit, expected: Option<String>) -> ToolResult<ToolOutput> {
+pub(crate) fn local_root(session: &Session, id: Uuid) -> ToolResult<FilePath> {
     let ws = session.workspace()?;
     let db = ws.library_db();
-    let id = required_uuid(&edit.device, "device")?;
     let path = db
         .latest(ElementKind::Device, id)?
         .ok_or_else(|| ToolError::not_found("No installed device with this UUID."))?;
@@ -138,6 +137,14 @@ fn run(session: &Session, edit: Edit, expected: Option<String>) -> ToolResult<To
             "Only devices from a local workspace library can be edited.",
         ));
     }
+    Ok(root)
+}
+
+fn run(session: &Session, edit: Edit, expected: Option<String>) -> ToolResult<ToolOutput> {
+    let ws = session.workspace()?;
+    let db = ws.library_db();
+    let id = required_uuid(&edit.device, "device")?;
+    let root = local_root(session, id)?;
     checked_path(&root)?;
     checked_path(&root.path_to("library.lp"))?;
     if root.path_to(".backup").is_existing_dir() {

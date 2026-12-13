@@ -74,6 +74,7 @@ routing_prepare, routing_compare or routing_staged_prepare -> routing_preview ->
 (reviewed builtin; autoroute is direct) -> \
 plane_add (net \"GND\", bottom) -> drc_run -> export_fabrication / jobs_run -> project_save.\n\
 Use parts_acquire for exact batches. For datasheets, use docs_sync once, then docs_query locally by part and PDF page. \
+Extract the selected variant and pin map from the original. Use part_validate to compare and replay that evidence after edits. \
 parts_acquire with docs=ensure can download PDFs and run host-enabled paid OCR. Use cache=offline for local reuse only.\n\
 With existing pours, use routing_staged_prepare with explicit ordinary nets to check each batch before keeping it.\n\
 For local device moves, use routing_placement_start for an allowed region, poll routing_placement_status, then review the checked patch.\n\
@@ -670,6 +671,23 @@ impl FoilfernMcp {
             .await;
         let result = match target {
             Ok(t) => crate::tools::docs::search(t, args).await,
+            Err(e) => Err(e),
+        };
+        self.run(move |_| result).await
+    }
+
+    #[tool(
+        description = "Compare a device UUID with a reference you extract from the original datasheet using docs_query. Supply exact MPN, PDF SHA-256, page numbers, pin map and optional copper dimensions. No LLM or network calls. Omit reference to replay a saved check or discover the required evidence. Only save_reference writes an analysis file. Never edits CAD or certifies a part."
+    )]
+    async fn part_validate(
+        &self,
+        Parameters(args): Parameters<crate::tools::docs::validate::Args>,
+    ) -> Result<CallToolResult, McpError> {
+        let captured = self
+            .blocking(move |s| crate::tools::docs::validate::capture(s, args))
+            .await;
+        let result = match captured {
+            Ok(check) => check.run().await,
             Err(e) => Err(e),
         };
         self.run(move |_| result).await

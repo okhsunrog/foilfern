@@ -824,7 +824,10 @@ impl<'a> ElementSource<'a> {
         }
     }
 
-    fn component(&self, uuid: Uuid) -> ToolResult<Option<(Loaded<'a, Component>, &'static str)>> {
+    pub(crate) fn component(
+        &self,
+        uuid: Uuid,
+    ) -> ToolResult<Option<(Loaded<'a, Component>, &'static str)>> {
         self.load(ElementKind::Component, uuid, move |l| l.component(&uuid))
     }
     pub(crate) fn device(

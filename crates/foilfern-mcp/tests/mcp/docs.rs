@@ -3,7 +3,7 @@ use lopdf::{Document, Object, dictionary};
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
-fn pdf(root: &Path, id: &str, count: usize) {
+pub(super) fn pdf(root: &Path, id: &str, count: usize) {
     let dir = root.join("docs/datasheets");
     fs::create_dir_all(&dir).unwrap();
     let mut doc = Document::with_version("1.5");

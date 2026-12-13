@@ -202,7 +202,7 @@ is no longer an accurate inventory. New operations should reuse domain services
 and batch inputs where appropriate rather than add aliases for existing behavior.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `74`, including project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `75`, including part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1944,6 +1944,78 @@ project to check what persisted.
   block. Local `call design_review` and `call render` accept `--png FILE` to
   create a new file, remove the inline image and return `result.png_path`.
   An existing path fails without overwriting it. Batch results stay inline.
+
+### API 75 — compare a part with a datasheet reference
+
+`part_validate` compares a device with evidence extracted by the caller.
+It does not interpret PDFs, infer a pinout from CAD, call a model or change
+the circuit or library. A reviewer or an agent reads the manufacturer's
+tables and drawings. The same reference can be checked after each edit.
+
+1. Acquire the device and [index its documents](#api-74--project-datasheets).
+   Use `docs_query` with `part` to find evidence. Use `document` instead for
+   an exact index ID, even when a part alias selects a different revision.
+   Hits include the original PDF's `sha256`. Check the ordering code and
+   drawing revision on the original pages, especially if several variants
+   share a datasheet. Never use the imported mapping as its own reference.
+2. Call `part_validate` with the device UUID, original PDF evidence and
+   optional `directory` (defaults to the open project). For packages with
+   several footprints, pass the desired `footprint` UUID. The example uses
+   synthetic data. Replace the ID, hash and measurements with actual evidence.
+
+```json
+{
+  "device": "<device UUID>",
+  "save_reference": true,
+  "reference": {
+    "document": "vendor",
+    "sha256": "<PDF SHA-256 from docs_query>",
+    "mpn": "TEST-123",
+    "variant": "Package A, drawing 7",
+    "pin_pages": [1],
+    "pins": {"1":"A","2":"B"},
+    "land_pattern": {
+      "page": 2,
+      "rotation_deg": -90,
+      "tolerance_mm": 0.001,
+      "pads": {"1":[0,1,0.8,0.4],"2":[0,-1,0.8,0.4]}
+    },
+    "notes": "The top-view drawing and footprint use the same origin."
+  }
+}
+```
+
+3. Inspect `differences`, `unchecked`, `scope` and warnings. An eligible
+   local library with complete pin coverage and copper differences can
+   return `result.library_edit_preview` as input to the tool of that name.
+   Review the consequences for all shared devices and apertures before
+   applying any edit. Project copies take precedence in validation and are
+   unaffected by workspace library edits.
+4. Repeat with just `device` and the same project and footprint selection.
+   `save_reference:true` writes `docs/analysis/part-<device>-<footprint>.json`
+   immediately, independent of project save and undo. Different existing
+   bytes are preserved. Review that file explicitly to change the reference.
+   Inline evidence takes precedence for a one-off check. Without evidence,
+   `needs_reference` lists orderable MPNs and matching indexed documents.
+
+Pin keys are exact native package pad names. Values are case-sensitive
+component signal names or JSON null for an explicitly unassigned pad.
+Record any interpretation of unnumbered exposed pads in `notes`.
+`land_pattern` is optional. Its arrays contain center X, Y, copper width
+and height in millimeters in drawing axes. Rotate the native footprint
+counterclockwise about the shared origin in multiples of 90 degrees,
+with Y upwards. No mirroring, translation or automatic best fit occurs.
+The tolerance applies independently to each measurement. It describes the
+comparison precision, without implying any manufacturing tolerance.
+
+Missing evidence, a missing exact MPN binding in the index, or unsupported
+geometry can produce `incomplete`. Differences and incomplete coverage
+return a partial outcome. Changed PDF hashes, mismatched orderable MPNs
+and out-of-range pages reject the call. A `matches_reference` result
+covers only the reported measurements and names. The caller still needs
+to verify the transcription, variant choice, symbol, electrical roles,
+pad contours, mask, paste and model. Keep different package drawings
+separate and report uncertainty about which one applies.
 
 ### API 74 — project datasheets
 

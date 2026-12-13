@@ -12,6 +12,8 @@ pub struct Query {
     pub directory: Option<String>,
     /// Exact document ID or part. Falls back to a literal MPN in OCR.
     pub part: Option<String>,
+    /// Exact index key, even if a part alias selects another document. Exclusive with part.
+    pub document: Option<String>,
     /// Comma-separated phrases. Case insensitive. The best page matches come first.
     pub query: Option<String>,
     /// Original PDF page numbers, counted from 1.
@@ -64,9 +66,20 @@ pub fn run(root: &Path, args: Query) -> ToolResult<ToolOutput> {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    if let Some(id) = &args.document {
+        if part.is_some() {
+            return Err(ToolError::invalid("Choose either document or part."));
+        }
+        if !index.documents.contains_key(id) {
+            return Err(ToolError::not_found("Unknown document ID."));
+        }
+    }
     if !(1..=20).contains(&limit)
         || args.pages.contains(&0)
-        || (phrases.is_empty() && args.pages.is_empty() && part.is_none())
+        || (phrases.is_empty()
+            && args.pages.is_empty()
+            && part.is_none()
+            && args.document.is_none())
     {
         return Err(ToolError::invalid(
             "Supply a query, part or positive page numbers and limit 1–20.",
@@ -96,7 +109,7 @@ pub fn run(root: &Path, args: Query) -> ToolResult<ToolOutput> {
     let mut total = 0;
     let mut warnings = Vec::new();
     for (id, entry) in &index.documents {
-        if bound && !matches(&entry.source) {
+        if args.document.as_ref().is_some_and(|d| d != id) || (bound && !matches(&entry.source)) {
             continue;
         }
         let mut files = Vec::new();
@@ -191,7 +204,7 @@ pub fn run(root: &Path, args: Query) -> ToolResult<ToolOutput> {
             }
         }
         hits.push(
-            json!({"id":id,"page":page,"pdf":entry.source.pdf(),"revision":entry.source.revision,
+            json!({"id":id,"page":page,"pdf":entry.source.pdf(),"sha256":entry.sha256,"revision":entry.source.revision,
             "ocr":file.markdown,"text":text.trim(),"images":paths,"previews":previews}),
         );
     }
