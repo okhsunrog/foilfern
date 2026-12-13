@@ -104,7 +104,9 @@ short design note agreed with the owner.
 8. **Narrow regression scenarios** with automatic netlist and metric checks:
    dense IC decoupling, a switching regulator, a crystal, moving a wired block.
    **API 69:** [Replay](benchmarks/schematic-loop/README.md) IC support
-   circuits with explicit topology or inferred layout. Moving an already
+   circuits with explicit topology or inferred layout.
+   **API 71:** The optional `--power` exercise combines four converter
+   branches and six LDO outputs on a single PMIC. Moving an already
    wired block remains a separate scenario.
 9. **Electrical checks beyond structural ERC.** Bypass capacitors per supply
    pin, pull-ups on open-drain signals, LED current limiting, and explicitly

@@ -63,7 +63,7 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<Vec<Plan>> {
 
     // A series part spans two local nets. Shunt parts have one local net
     // and optionally GND. Never guess a rail from a designator or value.
-    let mut bridge = None;
+    let mut bridges = Vec::new();
     let mut leaves = Vec::new();
     let mut nets: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (key, part) in parts {
@@ -79,7 +79,7 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<Vec<Plan>> {
         }
         match local.as_slice() {
             [(pin, net)] => leaves.push((key, *pin, *net)),
-            [a, b] if a.1 != b.1 && bridge.is_none() => bridge = Some((key, [*a, *b])),
+            [a, b] if a.1 != b.1 => bridges.push((key, [*a, *b])),
             _ => {
                 return Err(ToolError::invalid(format!(
                     "Cannot infer a unique support chain at {key}. Use explicit anchors and wire_groups."
@@ -97,21 +97,42 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<Vec<Plan>> {
             .or_insert_with(|| format!("{root}.{pin}"));
     }
     let mut targets = root_pins.clone();
-    let mut starts = Vec::new();
-    if let Some((key, pins)) = bridge {
+    // Independent series branches share only the fixed component and GND.
+    // Prefer the less populated net (e.g. the switch node, not feedback)
+    // for all branches, then try the opposite ends together. This keeps
+    // the candidate count bounded without changing single-part tie order.
+    let multiple = bridges.len() > 1;
+    let mut primary = Vec::new();
+    let mut alternate = Vec::new();
+    let mut reversible = false;
+    for (key, mut pins) in bridges {
+        if multiple && nets[pins[0].1.as_str()].len() > nets[pins[1].1.as_str()].len() {
+            pins.swap(0, 1);
+        }
+        let mut choices = Vec::new();
         for (pin, net) in pins {
+            if targets.get(net.as_str()) != root_pins.get(net.as_str()) {
+                return Err(ToolError::invalid(format!(
+                    "Series parts share {net} at {key}. Use explicit anchors and wire_groups."
+                )));
+            }
             if let Some(target) = root_pins.get(net.as_str()) {
-                starts.push(vec![anchor(key, pin, target, AnchorStyle::Inline)]);
+                choices.push(anchor(key, pin, target, AnchorStyle::Inline));
             }
             targets.insert(net.as_str(), format!("{key}.{pin}"));
         }
-        if starts.is_empty() {
+        let Some(first) = choices.first() else {
             return Err(ToolError::invalid(format!(
                 "No signal connects {key} to {root}."
             )));
-        }
-    } else {
-        starts.push(Vec::new());
+        };
+        primary.push(first.clone());
+        reversible |= choices.len() == 2;
+        alternate.push(choices.get(1).unwrap_or(first).clone());
+    }
+    let mut starts = vec![primary];
+    if reversible {
+        starts.push(alternate);
     }
     let mut branches = Vec::new();
     for (key, pin, net) in leaves {
@@ -119,12 +140,23 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<Vec<Plan>> {
             ToolError::invalid(format!("No path from {key}.{pin} on {net} to {root}."))
         })?;
         let bank = nets[net.as_str()].len() > 2 && root_counts.get(net.as_str()) == Some(&1);
-        let across = bank || root_pins.get(net.as_str()) != Some(target);
+        let series = root_pins.get(net.as_str()) != Some(target);
+        let row = multiple && !series && nets[net.as_str()].len() == 2;
+        let across = bank || series;
         branches.push(anchor(
             key,
             pin,
             target,
-            if across {
+            if row {
+                AnchorStyle::Row
+            } else if multiple
+                && series
+                && nets[net.as_str()].len() == 3
+                && root_counts.contains_key(net.as_str())
+            {
+                // Leave the feedback channel free between adjacent inductors.
+                AnchorStyle::Inline
+            } else if across {
                 AnchorStyle::Across
             } else {
                 AnchorStyle::Inline
@@ -139,7 +171,8 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<Vec<Plan>> {
         // Feedback and branches on series parts need a single routed group.
         if net != "GND"
             && pins.len() > 1
-            && (root_counts.get(net).is_some_and(|count| *count > 1)
+            && (multiple && root_pins.contains_key(net) && pins.len() == 2
+                || root_counts.get(net).is_some_and(|count| *count > 1)
                 || (targets.get(net) != root_pins.get(net)
                     && (root_pins.contains_key(net) || pins.len() > 2)))
         {
@@ -160,7 +193,7 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<Vec<Plan>> {
         });
         if branches
             .iter()
-            .any(|a| a.orientation == Some(AnchorStyle::Across))
+            .any(|a| matches!(a.orientation, Some(AnchorStyle::Across | AnchorStyle::Row)))
         {
             plans.push(Plan {
                 anchors,
@@ -169,4 +202,64 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<Vec<Plan>> {
         }
     }
     Ok(plans)
+}
+
+/// Sort direct shunts by physical pin order, independently of document
+/// keys. The pin nearest the row turns first so the bends do not cross.
+pub(super) fn support_rows<'a>(
+    p: &super::Project,
+    page: super::SchematicId,
+    bindings: &BTreeMap<&str, super::ComponentInstanceId>,
+    anchors: &'a [PinAnchor],
+    flip: bool,
+) -> ToolResult<BTreeMap<&'a str, (super::Length, super::Length)>> {
+    use super::{Angle, Length};
+    let mut edges = BTreeMap::<_, Vec<_>>::new();
+    let sheet = p
+        .schematic(page)
+        .ok_or_else(|| ToolError::not_found("Schematic not found."))?;
+    let grid = i128::from(sheet.grid_interval().to_nm());
+    for a in anchors
+        .iter()
+        .filter(|a| a.orientation == Some(AnchorStyle::Row))
+    {
+        let target = super::placed_pin(p, page, bindings, &a.target)?;
+        let pins = sheet.symbols()[&target.symbol].pins(p.view())?;
+        let pin = pins
+            .into_iter()
+            .find(|pin| pin.uuid() == target.pin)
+            .ok_or_else(|| ToolError::internal("Target pin is missing."))?;
+        let rotation = pin.rotation().mapped_to_0_360deg();
+        let pos = pin.position();
+        let axis = if rotation == Angle::DEG0 || rotation == Angle::DEG180 {
+            i128::from(pos.y.to_nm())
+        } else {
+            -i128::from(pos.x.to_nm())
+        };
+        edges
+            .entry(rotation.to_micro_deg())
+            .or_default()
+            .push((if flip { -axis } else { axis }, a.target.as_str()));
+    }
+    let mut rows = BTreeMap::new();
+    for pins in edges.values_mut() {
+        pins.sort_unstable();
+        let edge = pins[0].0;
+        for (i, &(along, name)) in pins.iter().enumerate() {
+            // Reserve four grid steps for the first label and each part
+            // with its fields. Leave two steps for the perpendicular bend.
+            let distance = grid * 4 * (i as i128 + 1);
+            let offset = along - edge + grid * 2;
+            if distance.max(offset) > 1_000_000_000 {
+                return Err(ToolError::invalid(
+                    "Support row exceeds the 1 m placement limit.",
+                ));
+            }
+            rows.insert(
+                name,
+                (Length::new(distance as i64), Length::new(offset as i64)),
+            );
+        }
+    }
+    Ok(rows)
 }

@@ -202,7 +202,7 @@ is no longer an accurate inventory. New operations should reuse domain services
 and batch inputs where appropriate rather than add aliases for existing behavior.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `70`, including single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `71`, including independent series branches, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1878,14 +1878,26 @@ API 69 adds opt-in `auto_layout: true` to schematic design documents. Supply
 one positioned component and one or more unpositioned support components
 in `add_components`. The planner uses their `connections` to create missing
 nets. It keeps separate labeled stubs on the exact net `GND`. Each support
-component must have one non-ground connection, except that one series part
-may have two on distinct nets. Every branch must lead to the fixed part.
+component has one non-ground connection or two on distinct nets for a
+series part. Every branch must lead to the fixed part. API 69 and 70
+accept at most one series part.
 Only the fixed part may specify rotation. Omit `assign_only`, `anchors`,
 `wire_groups`, `block` and `board_layout`. Use explicit topology for other
 circuits. Existing documents default to the previous placement behavior.
 
-For each eligible end of the series part the planner tries the default
-branch side and its reflection if there are transverse branches. It runs
+API 71 allows several independent series parts. Each must share a net
+with the fixed component. Two series parts cannot share a non-ground net.
+For example, each converter channel can have its own inductor between
+a switch node and a feedback net, with a capacitor to GND on the latter.
+With multiple series parts the planner prefers their less populated ends
+and tries reversing all reversible parts together. It does not enumerate
+all combinations. Direct two-pin shunt nets on the fixed component fan
+out to rows ordered by physical pin position. The planner routes each
+connection after placing the row. These internal rows need no explicit
+anchor or path input. Use explicit topology for chains of series parts.
+
+For each choice of series ends the planner tries the default
+branch side and its reflection for transverse branches or rows. It runs
 up to four detached previews with the original revision and budget. Only
 the winning patch is published. The result includes `auto_layout.selected`
 (a zero-based index) and `auto_layout.candidates` in trial order. Each entry

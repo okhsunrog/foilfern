@@ -11,8 +11,9 @@ document with `schematic` and `add_components`. Give only the IC a position.
 Use the exact **physical pad numbers** from the task for each device's
 `connections` (for example `{"B24":"XC1"}`, not `{"XC1":"XC1"}`).
 Omit anchors, distances, wire groups, paths and support rotations. Missing
-nets are created automatically. This covers GND shunts, banks and one
-series part such as a crystal or an inductor. Each GND pin gets its own
+nets are created automatically. This covers GND shunts, banks and independent
+series parts such as crystals or inductors. Each must connect to the IC
+and use distinct non-ground nets. Each GND pin gets its own
 labeled stub. Inspect the selected preview before applying.
 
 ## Keep the reviewed layout between CLI calls

@@ -184,7 +184,7 @@ pub struct DesignDocument {
     /// Bounded row/column placement of bound or newly added components.
     block: Option<SchematicBlock>,
     /// Infer anchors, local wires and missing nets from add_components.connections.
-    /// Give one fixed IC a position. Supports GND shunts and one series part.
+    /// Give one fixed IC a position. Supports GND shunts and independent series parts.
     /// Omit anchors, wire_groups and support coordinates.
     #[serde(default)]
     auto_layout: bool,
@@ -227,6 +227,8 @@ struct PinAnchor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum AnchorStyle {
+    #[serde(skip)]
+    Row,
     Inline,
     Across,
 }
@@ -2120,6 +2122,8 @@ fn place_anchors<'a>(
             None => groups.push((anchor.target.as_str(), vec![anchor])),
         }
     }
+    let rows = auto_layout::support_rows(tx.project(), page, bindings, anchors, flip)?;
+    groups.sort_by_key(|(target, _)| rows.get(target).map(|r| r.0));
     let mut groups = groups.into_iter();
     while let Some((target_ref, members)) = groups.next() {
         let target = placed_pin(tx.project(), page, bindings, target_ref)?;
@@ -2256,7 +2260,15 @@ fn place_anchors<'a>(
                 None => clearance.map_or(requested, |room| requested.max(room)),
                 Some(last) => requested.max(last + grid),
             };
+            let mut distance = distance;
             let orientation = match style(anchor, several) {
+                AnchorStyle::Row => {
+                    let &(outward, offset) = rows
+                        .get(target_ref)
+                        .ok_or_else(|| ToolError::internal("Missing support row."))?;
+                    distance = outward;
+                    AnchorOrientation::Row { side, offset }
+                }
                 AnchorStyle::Inline => AnchorOrientation::Inline,
                 AnchorStyle::Across => AnchorOrientation::Across { side },
             };
@@ -2285,6 +2297,7 @@ fn place_anchors<'a>(
                 "pin":anchor.pin,"target":target_ref,"position":views::point(placed.position),
                 "rotation":units::deg(placed.rotation),"distance_mm":placed.distance.to_mm(),
                 "orientation":match orientation {
+                    AnchorOrientation::Row { .. } => "row",
                     AnchorOrientation::Inline => "inline",
                     AnchorOrientation::Across { .. } => "across",
                 },

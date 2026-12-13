@@ -308,6 +308,37 @@ fn test_place_at_pin_across_hangs_the_part_beside_the_wire() {
     );
 }
 
+#[test]
+fn support_row_offsets_the_facing_pin_and_undo_restores_it() {
+    let (_tmp, mut editor) = setup();
+    let root = add(&mut editor, lib::resistor(), lib::r0805(), mm(0.0, 0.0));
+    let cap = add(&mut editor, lib::capacitor(), lib::c0805(), mm(50.8, 50.8));
+    let (target, angle, target_pin) = pin(editor.project(), &root, "2");
+    let original = pin(editor.project(), &cap, "1");
+    let horizontal = angle.mapped_to_0_360deg().to_micro_deg() % 180_000_000 == 0;
+    let side = if horizontal { (0, -1) } else { (1, 0) };
+    let schematic = editor.project().schematics()[0].id();
+    let request = |offset| PlaceAtPin {
+        schematic,
+        symbol: cap.symbols[0],
+        pin: original.2,
+        target: (root.symbols[0], target_pin),
+        distance: mm(10.16, 0.0).x,
+        max_steps: 0,
+        orientation: AnchorOrientation::Row { side, offset },
+        group: Default::default(),
+    };
+    assert!(editor.execute(request(mm(0.0, 0.0).x)).is_err());
+    assert_eq!(pin(editor.project(), &cap, "1"), original);
+    let offset = mm(5.08, 0.0).x;
+    let placed = editor.execute(request(offset)).unwrap();
+    let delta = placed.pin - target;
+    assert_eq!(delta.x * side.0 + delta.y * side.1, offset);
+    assert_eq!((delta.x * side.1 - delta.y * side.0).abs(), placed.distance);
+    editor.undo().unwrap();
+    assert_eq!(pin(editor.project(), &cap, "1"), original);
+}
+
 fn add_demo(editor: &mut ProjectEditor) -> AddedComponent {
     // Single-gate variant of the upstream Demo Component.
     editor

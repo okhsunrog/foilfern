@@ -878,7 +878,7 @@ async fn stdio_server_info_reports_embedded_build_identity() {
     cmd.current_dir(tmp.path()).env_remove("PATH");
     let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
     let info = call_ok(&client, "server_info", json!({})).await;
-    assert_eq!(info["api_capability_version"], 70);
+    assert_eq!(info["api_capability_version"], 71);
     let build = &info["build"];
     let commit = env!("FOILFERN_SOURCE_COMMIT");
     assert_eq!(
@@ -6012,5 +6012,37 @@ async fn stdio_design_anchors_place_parts_beside_pins() {
     .await;
     let replay = call_ok(&client, "design_preview", automatic).await;
     assert_eq!(replay["diff"], json!([]));
+    // Two series parts may connect to different pins on the same root.
+    // Shared intermediate nets still require explicit topology.
+    let mut root = part("R10", json!({"1":"LEFT","2":"RIGHT"}));
+    root["position"] = json!({"x":101.6,"y":203.2});
+    let mut pair = json!({"version":1,"schematic":"Main","auto_layout":true,
+        "add_components":{"root":root,
+        "left":part("R11",json!({"1":"LEFT","2":"A"})),
+        "right":part("R12",json!({"1":"B","2":"RIGHT"})),
+        "load_a":part("R13",json!({"1":"A","2":"GND"})),
+        "load_b":part("R14",json!({"1":"B","2":"GND"}))}});
+    let preview = call_ok(&client, "design_preview", pair.clone()).await;
+    assert_eq!(
+        preview["auto_layout"]["candidates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for name in ["LEFT", "RIGHT", "A", "B"] {
+        assert!(
+            preview["connectivity"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|net| net["net"] == name && net["drawn"] == "continuous")
+        );
+    }
+    pair["add_components"]["right"]["connections"]["1"] = json!("A");
+    assert_eq!(
+        call(&client, "design_preview", pair).await.is_error,
+        Some(true)
+    );
     client.cancel().await.unwrap();
 }

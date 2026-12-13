@@ -59,6 +59,9 @@ pub enum AnchorOrientation {
     /// perpendicular to the target pin (for example `(0, -1)`: the part hangs
     /// below a horizontal wire).
     Across { side: (i64, i64) },
+    /// Face a row of parts toward parallel pins. The caller routes the
+    /// perpendicular bends separately after placing the whole row.
+    Row { side: (i64, i64), offset: Length },
 }
 
 /// Where [`PlaceAtPin`] put the symbol.
@@ -153,7 +156,7 @@ impl Command for PlaceAtPin {
         // across it points back at the wire from the chosen side.
         let facing = match self.orientation {
             AnchorOrientation::Inline => (-outward.0, -outward.1),
-            AnchorOrientation::Across { side } => {
+            AnchorOrientation::Across { side } | AnchorOrientation::Row { side, .. } => {
                 if side.0.abs() + side.1.abs() != 1 || side.0 * outward.0 + side.1 * outward.1 != 0
                 {
                     return Err(Error::InvalidArgument(
@@ -214,6 +217,15 @@ impl Command for PlaceAtPin {
         let (target_body, target_fields) =
             placed_symbol_obstacles(tx.project(), self.schematic, self.target.0, true)?;
         obstacles.extend(target_fields);
+        let row = match self.orientation {
+            AnchorOrientation::Row { side, offset } => {
+                if offset <= Length::ZERO || offset > Length::new(1_000_000_000) {
+                    return Err(Error::InvalidArgument("Invalid support row offset.".into()));
+                }
+                Some(Point::new(offset * side.0, offset * side.1))
+            }
+            _ => None,
+        };
         let mut blockers = Vec::new();
         for step in 0..=self.max_steps {
             let distance = self.distance + grid * step as i64;
@@ -221,6 +233,7 @@ impl Command for PlaceAtPin {
                 target_position.x + distance * outward.0,
                 target_position.y + distance * outward.1,
             );
+            let wanted = row.map_or(wanted, |delta| wanted + delta);
             let (current, _) = self.facing_pin(tx)?;
             let position = self.symbol_position(tx)? + (wanted - current);
             tx.run(MoveSymbol {
@@ -230,7 +243,13 @@ impl Command for PlaceAtPin {
                 mirrored: None,
             })?;
             let bounds = placed_symbol_rect(tx.project(), self.schematic, self.symbol, true)?;
-            let corridor = corridor(target_position, wanted, outward);
+            // A row has no straight connection. Check its body here and
+            // let the wire router check the actual path around obstacles.
+            let corridor = if row.is_some() {
+                bounds
+            } else {
+                corridor(target_position, wanted, outward)
+            };
             let blocked = target_body.intersects(&bounds)
                 || group_bounds.iter().any(|member| member.intersects(&bounds))
                 || obstacles
