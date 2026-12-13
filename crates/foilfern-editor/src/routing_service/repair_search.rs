@@ -876,6 +876,7 @@ impl RepairLaunch {
                 points: Vec::new(),
                 layer: Some(self.layer),
                 width: Some(self.width),
+                segment_widths: Vec::new(),
                 net: Some(NetRef::Id(net)),
             }],
         };

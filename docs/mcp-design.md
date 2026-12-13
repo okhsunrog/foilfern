@@ -1485,6 +1485,28 @@ Candidate validation reports new DRC warnings by identity as well as errors.
 Review warnings such as undersized drills before applying; warnings alone
 do not block a candidate.
 
+#### Widen a path after a narrow escape
+
+Each explicit trace may specify `segment_widths` in mm, ordered from
+`from` to `to`. Give one width for each segment, including the last one
+to the endpoint. This works in the copper template for placement trials too.
+
+```json
+{
+  "traces": [
+    {"from":"U1.4", "to":"R1.1", "layer":"top",
+     "points":[{"x":5,"y":4.5},{"x":5.5,"y":5}],
+     "segment_widths":[0.22,0.22,0.51]}
+  ]
+}
+```
+
+The path shares junctions across width changes. Its endpoints can reference
+new vias from the same request. Omit `width` when using `segment_widths`.
+Repeated consecutive coordinates, including resolved endpoints, are invalid
+for this form. Uniform-width paths still collapse repeated points and
+support centered pad-to-via connections.
+
 #### Check a plane against the finished copper
 
 API 79 accepts `planes` in `routing_copper_prepare` and the copper template

@@ -176,6 +176,9 @@ pub struct PlannedTraceArg {
     pub points: Vec<PointMm>,
     pub layer: Option<String>,
     pub width: Option<f64>,
+    /// One positive width in mm per segment from start to end (points + 1).
+    /// Omit width and consecutive duplicate points when using segment_widths.
+    pub segment_widths: Option<Vec<f64>>,
     /// Net name or UUID; required when both ends are coordinates.
     pub net: Option<String>,
 }
@@ -406,7 +409,19 @@ impl RoutingCopperArgs {
             .traces
             .into_iter()
             .map(|t| {
+                let segment_widths = match t.segment_widths {
+                    Some(widths) if t.width.is_some() || widths.len() != t.points.len() + 1 => {
+                        return Err(ToolError::invalid(
+                            "Supply either width or segment_widths with one entry per segment (points + 1).",
+                        ));
+                    }
+                    Some(widths) => widths.into_iter()
+                        .map(|w| board_edit::positive(w, "segment_widths"))
+                        .collect::<ToolResult<Vec<_>>>()?,
+                    None => Vec::new(),
+                };
                 Ok(PlannedTrace {
+                    segment_widths,
                     start: endpoint(t.from)?,
                     end: endpoint(t.to)?,
                     points: t

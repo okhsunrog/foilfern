@@ -141,6 +141,8 @@ the next task merely because their last paragraph once said "next".
   [SMT mask and stencil offsets](mcp-design.md#adjust-smt-apertures-alongside-a-pour)
   can change in that same candidate. Each affected instance of a shared
   footprint pad must be selected. Assembly tolerances require separate review.
+  [Per-segment widths](mcp-design.md#widen-a-path-after-a-narrow-escape)
+  let a single continuous trace widen once clear of a fine-pitch pad.
 - **SMT pad fanouts (2026-12-13, API 78)** —
   [Route named pads through vias](mcp-design.md#escape-smt-pads-through-vias)
   with an optional exit on another layer and builtin continuation. Trial

@@ -66,6 +66,90 @@ fn board_value(session: &Session) -> Value {
 }
 
 #[test]
+fn segment_widths_follow_path_order_through_apply_reopen_and_undo() {
+    use foilfern_mcp::tools::layout::board_get;
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let read = |s: &Session| board_get(s, Default::default()).unwrap().result;
+    let before = read(&session);
+    let y = before["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|d| d["pads"].as_array().unwrap())
+        .find(|p| p["pad"] == "R1.1")
+        .unwrap()["position"]["y"]
+        .clone();
+    let args_ = args(json!({
+        "traces":[{"from":"R1.1","to":"R2.1","points":[{"x":7,"y":y},{"x":13,"y":y}],
+                   "segment_widths":[0.21,0.51,0.25]}]
+    }));
+    let job = routing::prepare_copper_job(&session, args_).unwrap();
+    let plan = routing::finish_prepare(&mut session, routing::run_job(job).unwrap())
+        .unwrap()
+        .result;
+    assert_eq!(plan["validation"]["acceptable"], true, "{plan:#}");
+    assert_eq!(plan["copper"]["trace_segments"], 3);
+    assert_eq!(read(&session), before);
+    routing::routing_apply(&mut session, args(json!({"candidate":plan["candidate"]}))).unwrap();
+    let check = |board: &Value| {
+        let mut segments = board["traces"].as_array().unwrap().clone();
+        // Native trace endpoints can be reversed on save by UUID ordering.
+        // Orient this horizontal path from R1 to R2 before walking it.
+        let x = |p: &Value| p["position"]["x"].as_f64().unwrap();
+        for segment in &mut segments {
+            if x(&segment["from"]) > x(&segment["to"]) {
+                let from = segment["from"].take();
+                segment["from"] = segment["to"].take();
+                segment["to"] = from;
+            }
+        }
+        segments.sort_by(|a, b| x(&a["from"]).total_cmp(&x(&b["from"])));
+        assert_eq!(
+            segments
+                .iter()
+                .map(|t| t["width"].clone())
+                .collect::<Vec<_>>(),
+            [json!(0.21), json!(0.51), json!(0.25)]
+        );
+        assert_eq!(segments[0]["to"], segments[1]["from"]);
+        assert_eq!(segments[1]["to"], segments[2]["from"]);
+    };
+    check(&read(&session));
+    write::undo_redo(&mut session, Default::default(), false).unwrap();
+    assert_eq!(read(&session), before);
+    write::undo_redo(&mut session, Default::default(), true).unwrap();
+    let path = session.project().unwrap().file_path();
+    project::project_save(&mut session, Default::default()).unwrap();
+    project::project_close(&mut session, Default::default()).unwrap();
+    project::project_open(&mut session, args(json!({"path":path}))).unwrap();
+    check(&read(&session));
+}
+
+#[test]
+fn segment_widths_reject_ambiguous_or_invalid_paths_without_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = board_session(temp.path());
+    let before = board_value(&session);
+    for fields in [
+        json!({"width":0.2,"segment_widths":[0.3]}),
+        json!({"segment_widths":[]}),
+        json!({"segment_widths":[0.3,0.4]}),
+        json!({"segment_widths":[0.0]}),
+        json!({"segment_widths":[0.2],"points":[{"x":9,"y":8}]}),
+        json!({"segment_widths":[0.2,0.5,0.3],"points":[{"x":9,"y":8},{"x":9,"y":8}]}),
+    ] {
+        let mut path = fields.clone();
+        path["from"] = json!("R1.1");
+        path["to"] = json!("R2.1");
+        let result = routing::prepare_copper_job(&session, args(json!({"traces":[path]})))
+            .and_then(routing::run_job);
+        assert!(result.is_err(), "{fields}");
+    }
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
 fn pad_apertures_share_a_plane_candidate_preserve_copper_and_round_trip() {
     use foilfern_mcp::tools::layout::board_get;
     let temp = tempfile::tempdir().unwrap();

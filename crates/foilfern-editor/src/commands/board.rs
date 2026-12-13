@@ -613,6 +613,18 @@ impl Command for AddTrace {
     }
 
     fn execute(self, tx: &mut Transaction<'_>) -> Result<TraceResult> {
+        self.execute_with_widths(tx, &[])
+    }
+}
+
+impl AddTrace {
+    /// Assign widths in path order while creating a single connected set of
+    /// anchors. An empty slice keeps the ordinary automatic or uniform width.
+    pub(crate) fn execute_with_widths(
+        self,
+        tx: &mut Transaction<'_>,
+        widths: &[PositiveLength],
+    ) -> Result<TraceResult> {
         let board = board_ref(tx, self.board)?;
         let a = TraceEnd::resolve(tx, board, &self.start)?;
         let b = TraceEnd::resolve(tx, board, &self.end)?;
@@ -626,6 +638,18 @@ impl Command for AddTrace {
             if positions.last() != Some(&p) {
                 positions.push(p);
             }
+        }
+        // Uniform traces accept repeated points. Dropping one from a variable
+        // path would silently assign subsequent widths to the wrong segments.
+        if !widths.is_empty()
+            && (self.width.is_some()
+                || widths.len() != self.points.len() + 1
+                || positions.len() != widths.len() + 1)
+        {
+            return Err(Error::InvalidArgument(tr!(
+                "librepcb::editor::BoardEditorState_DrawTrace",
+                "Specify one width per nonzero segment. Omit the uniform width and repeated points."
+            )));
         }
 
         // The net.
@@ -766,7 +790,16 @@ impl Command for AddTrace {
         }
         elements.traces = anchors
             .windows(2)
-            .map(|w| Trace::new(Uuid::new_random(), layer, width, w[0], w[1]))
+            .enumerate()
+            .map(|(i, w)| {
+                Trace::new(
+                    Uuid::new_random(),
+                    layer,
+                    widths.get(i).copied().unwrap_or(width),
+                    w[0],
+                    w[1],
+                )
+            })
             .collect();
         let junctions = elements.junctions.iter().map(Junction::uuid).collect();
         let traces = elements.traces.iter().map(Trace::uuid).collect();

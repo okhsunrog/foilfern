@@ -45,6 +45,7 @@ pub struct PlannedTrace {
     pub points: Vec<Point>,
     pub layer: Option<Layer>,
     pub width: Option<PositiveLength>,
+    pub segment_widths: Vec<PositiveLength>,
     pub net: Option<NetRef>,
 }
 
@@ -208,6 +209,7 @@ impl PlannedPadFanout {
             end,
             layer: Some(layer),
             width: Some(self.width),
+            segment_widths: Vec::new(),
             points: Vec::new(),
             net: None,
         };
@@ -351,7 +353,7 @@ impl CopperPlan {
         }
         let mut segments = 0;
         for trace in self.traces {
-            let added = sandbox.execute(AddTrace {
+            let cmd = AddTrace {
                 board: Some(self.board),
                 start: trace.start.resolve(&vias)?,
                 end: trace.end.resolve(&vias)?,
@@ -359,6 +361,9 @@ impl CopperPlan {
                 layer: trace.layer,
                 width: trace.width,
                 net: trace.net,
+            };
+            let added = sandbox.execute_atomic(cmd.text(), |tx| {
+                cmd.execute_with_widths(tx, &trace.segment_widths)
             })?;
             segments += added.traces.len();
         }
