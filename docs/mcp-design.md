@@ -1957,6 +1957,13 @@ is an error. For example, with `rows:"AC"` and three columns, `omitted:"A1"`
 in the grid and `no_connect:"C1"` at the top level leave four positions
 for signals. The preview has five pads including C1.
 
+For a ball grid, `grid.paste_mm` is the circular aperture **diameter**.
+For example, copper of 0.20 mm and an aperture of 0.18 mm give a
+native solder paste inset of 0.01 mm per side. The diameter must fit
+the mask opening and produce a whole-nanometer inset. Omitting it
+keeps board-dependent automatic paste reduction. Confirm the finished
+aperture in the paste export against the intended stencil process.
+
 To check a new part before committing any library elements, put an
 independent [`part_validate` reference](#api-75--compare-a-part-with-a-datasheet-reference)
 in the top-level `reference` field of `part_create_preview`. Use the same

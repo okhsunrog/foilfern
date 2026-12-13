@@ -17,6 +17,10 @@ pub struct Grid {
     copper_mm: f64,
     /// Circular NSMD solder mask opening diameter.
     mask_mm: f64,
+    /// Circular stencil aperture diameter. Omit for the board's automatic
+    /// paste reduction. This is a diameter, not an inset per side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) paste_mm: Option<f64>,
     /// Nominal width and height in top view.
     body_mm: [f64; 2],
     /// Absent positions, e.g. "B2:C3,D4". No pad is created at these sites.
@@ -29,6 +33,7 @@ pub(super) struct Layout {
     pub balls: BTreeMap<String, Point>,
     pub copper: Length,
     pub expansion: Length,
+    pub paste_inset: Option<Length>,
     pub half_width: Length,
     pub half_height: Length,
 }
@@ -83,6 +88,13 @@ impl Grid {
                 "Centered grid and mask offsets must fit whole nanometers.",
             ));
         }
+        let paste_inset = self.paste_mm.map(|v| -> ToolResult<Length> {
+            let diameter = dim(v)?;
+            if diameter>mask || (copper-diameter).to_nm()%2!=0 {
+                return Err(ToolError::invalid("Paste diameter must fit the mask opening and result in a whole-nanometer inset."));
+            }
+            Ok((copper-diameter)/2)
+        }).transpose()?;
         let mut balls = BTreeMap::new();
         for (i, row) in self.rows.chars().enumerate() {
             for j in 0..self.columns {
@@ -106,6 +118,7 @@ impl Grid {
             balls,
             copper,
             expansion: (mask - copper) / 2,
+            paste_inset,
             half_width: w / 2,
             half_height: h / 2,
         })

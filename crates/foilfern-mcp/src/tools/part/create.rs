@@ -304,11 +304,15 @@ impl Request {
                 }
             }),
         )?;
-        if spec.grid.is_some() {
+        if let Some(grid) = &spec.grid {
             output.result["ball_count"] = json!(native.mapping.len());
             output.result["assumptions"]["pitch_axes"] =
                 json!("uniform, first row at top, column 1 at left");
-            output.result["assumptions"]["paste"] = json!("automatic");
+            if let Some(aperture) = grid.paste_mm {
+                output.result["paste_diameter_mm"] = json!(aperture);
+            } else {
+                output.result["assumptions"]["paste"] = json!("automatic");
+            }
         } else {
             output.result["assumptions"]["axes"] = json!("top view, center of body, positive Y up");
             if native.window_count != 0 {

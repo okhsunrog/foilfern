@@ -469,7 +469,9 @@ impl Layout {
                         radius,
                         mask: g.expansion,
                         mask_window: None,
-                        paste: MaskConfig::Automatic,
+                        paste: g
+                            .paste_inset
+                            .map_or(MaskConfig::Automatic, MaskConfig::Manual),
                         function: PadFunction::BgaPad,
                         windows: Vec::new(),
                         drill: None,

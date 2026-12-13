@@ -308,6 +308,41 @@ fn create_grid_rejects_bad_ball_maps_and_stale_reviews() {
 }
 
 #[test]
+fn ball_grid_accepts_explicit_stencil_diameters_on_both_sides_of_copper_size() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut spec = grid_spec(base);
+    for bad in [0., -0.2, 0.34, 0.239999] {
+        spec["grid"]["paste_mm"] = json!(bad);
+        let review = call(base, "part_create_preview", spec.clone(), 0);
+        assert_eq!(review["outcome"], "failed", "{review}");
+    }
+    for (name, diameter, inset) in [("TEST-6", 0.22, 0.01), ("TEST-6B", 0.26, -0.01)] {
+        spec["mpn"] = json!(name);
+        spec["grid"]["paste_mm"] = json!(diameter);
+        let review = call(base, "part_create_preview", spec.clone(), 0);
+        let result = &review["result"];
+        assert_eq!(result["paste_diameter_mm"], diameter, "{review}");
+        assert!(result["assumptions"]["paste"].is_null());
+        let installed = call(base, "part_create_apply", result["apply"].clone(), 0);
+        assert_eq!(installed["result"]["installed"], true, "{installed}");
+        let check = call(
+            base,
+            "library_element",
+            json!({"kind":"device","uuid":result["device"]}),
+            0,
+        );
+        let pads = check["result"]["footprints"][0]["pads"].as_array().unwrap();
+        assert_eq!(pads.len(), 6);
+        for pad in pads {
+            assert_eq!(pad["width"], 0.24);
+            assert_eq!(pad["stop_mask"], 0.045);
+            assert_eq!(pad["solder_paste"], inset);
+        }
+    }
+}
+
+#[test]
 fn install_reviewed_devices_in_one_transaction() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();
