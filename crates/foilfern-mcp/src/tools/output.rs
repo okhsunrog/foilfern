@@ -27,7 +27,7 @@ use foilfern_core::project::{
     AssemblyVariantId, BomGenerator, OutputJobEvent, OutputJobRunner, Project,
 };
 use foilfern_core::rule_check::Severity;
-use foilfern_core::types::Point;
+use foilfern_core::types::{Layer, Point};
 use foilfern_editor::routing_validation::drc_objects;
 use foilfern_scene::foilfern_canvas::kurbo::Affine;
 use foilfern_scene::{BoardSide, RenderOptions, RenderSize, SchematicScene};
@@ -146,8 +146,8 @@ pub enum RenderTarget {
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenderArgs {
-    /// "schematic" or "board" (default: "board" if `board` or `side` is
-    /// given, else "schematic").
+    /// "schematic" or "board". Defaults to board when board, side or
+    /// copper_layer is present.
     #[serde(default)]
     pub target: Option<RenderTarget>,
     /// Schematic page name, index or UUID (default: first page).
@@ -159,6 +159,10 @@ pub struct RenderArgs {
     /// View from top (default), bottom (mirrored), or both (visible-layer overlay viewed from top).
     #[serde(default)]
     pub side: Option<SideArg>,
+    /// Show one board copper layer (e.g. top_cu, in1_cu, bot_cu) with
+    /// its pads, vias and drills. The viewing side is independent of the
+    /// selected layer. Incompatible with a schematic or side:both.
+    pub copper_layer: Option<String>,
     /// Image width in pixels (default 1600, max 4096).
     #[serde(default)]
     pub width: Option<u32>,
@@ -505,6 +509,43 @@ pub(super) fn render_dimensions(width: Option<u32>, height: Option<u32>) -> (u32
     )
 }
 
+/// Limit a throwaway render scene to one layer without changing the board.
+/// Hole fills are shared across the stack. A blind or buried via must not
+/// punch through unrelated copper on the selected layer.
+fn isolate_copper(
+    scene: &mut foilfern_scene::BoardScene,
+    board: &foilfern_core::project::board::Board,
+    layer: Layer,
+) {
+    use foilfern_scene::{BoardObject, BoardSceneLayer as S};
+
+    for kind in scene.layers().to_vec() {
+        let visible = match kind {
+            S::Board(l) | S::ThtPads(l) | S::Vias(l) => l == layer,
+            S::HoleFills => true,
+            S::AirWires | S::Holes | S::Zones(_) => false,
+        };
+        scene.set_scene_layer_visible(kind, visible);
+    }
+    let holes = scene
+        .scene()
+        .items()
+        .filter_map(|(id, item)| {
+            if item.layer != S::HoleFills.id() {
+                return None;
+            }
+            let BoardObject::Via(segment, uuid) = scene.object(id)? else {
+                return None;
+            };
+            let via = board.net_segments().get(&segment)?.vias().get(&uuid)?;
+            (!via.is_on_layer(layer)).then_some(id)
+        })
+        .collect::<Vec<_>>();
+    for id in holes {
+        scene.scene_mut().remove(id);
+    }
+}
+
 /// `render`.
 pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
     let p = session.project()?.project();
@@ -513,14 +554,23 @@ pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
         size: RenderSize::Fit { width, height },
         ..RenderOptions::default()
     };
-    let target = args
-        .target
-        .unwrap_or(if args.board.is_some() || args.side.is_some() {
+    let target = args.target.unwrap_or(
+        if args.board.is_some() || args.side.is_some() || args.copper_layer.is_some() {
             RenderTarget::Board
         } else {
             RenderTarget::Schematic
-        });
+        },
+    );
     let region = args.image_region.map(SchematicRegion::points).transpose()?;
+    if args.copper_layer.is_some()
+        && (target != RenderTarget::Board
+            || args.schematic.is_some()
+            || args.side == Some(SideArg::Both))
+    {
+        return Err(ToolError::invalid(
+            "copper_layer requires a board and a single viewing side.",
+        ));
+    }
     if target == RenderTarget::Schematic {
         let (index, _, sheet) = resolve::schematic(p, args.schematic.as_deref())?;
         return render_sheet(p, index, sheet, None, (width, height), region);
@@ -529,6 +579,16 @@ pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
         json!({"index":0,"target":target,"width":width,"height":height,"mime_type":"image/png"});
     let (png, what) = {
         let (index, id, b) = resolve::board(p, args.board.as_deref())?;
+        let copper = args
+            .copper_layer
+            .as_deref()
+            .map(super::board_edit::copper_layer)
+            .transpose()?;
+        if copper.is_some_and(|layer| !b.copper_layers().contains(&layer)) {
+            return Err(ToolError::invalid(
+                "The selected copper layer is not present on this board.",
+            ));
+        }
         let side = match args.side.unwrap_or(SideArg::Top) {
             SideArg::Bottom => BoardSide::Bottom,
             _ => BoardSide::Top,
@@ -553,13 +613,19 @@ pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
             "bottom"
         });
         image["mirrored"] = json!(side == BoardSide::Bottom);
-        image["layer_selection"] = json!("board_visible_layers");
         let mut scene = foilfern_scene::BoardScene::build(
             p,
             id,
             side,
             &foilfern_scene::ColorScheme::BOARD_DARK,
         )?;
+        if let Some(layer) = copper {
+            isolate_copper(&mut scene, b, layer);
+            image["layer_selection"] = json!("single_copper_layer");
+            image["copper_layer"] = json!(layer.id());
+        } else {
+            image["layer_selection"] = json!("board_visible_layers");
+        }
         let (frame, transform) = if let Some((min, max)) = region {
             foilfern_scene::render_board_region_with_transform(&scene, min, max, width, height)?
         } else {
@@ -569,8 +635,11 @@ pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
         (
             frame.to_png()?,
             format!(
-                "board {index} \"{}\" ({})",
+                "board {index} \"{}\" ({}{})",
                 b.name().as_str(),
+                copper
+                    .map(|layer| format!("{}, ", layer.id()))
+                    .unwrap_or_default(),
                 if overlay {
                     "visible-layer overlay viewed from top"
                 } else if side == BoardSide::Top {

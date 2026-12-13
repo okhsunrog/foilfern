@@ -107,7 +107,8 @@ the next task merely because their last paragraph once said "next".
   standalone interactive board and parts list. PNGs from `render` and
   `design_review` include a millimeter-to-pixel transform for overlays.
   `render.image_region` can also frame individual pads and traces in board
-  millimeters, with a shared crop for top and bottom views.
+  millimeters, with a shared crop for top and bottom views. Select a single
+  `copper_layer` to inspect routing without air wires or text labels.
   `design_review.schematics` checks multiple pages in one project snapshot.
   For replay, `design_preview.include_images:false` skips drawing while
   retaining the checks and apply restrictions on the schematic and board.

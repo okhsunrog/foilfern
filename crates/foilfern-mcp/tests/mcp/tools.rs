@@ -39,6 +39,75 @@ fn names(list: &Value, key: &str) -> Vec<String> {
 }
 
 #[test]
+fn render_inspects_one_copper_layer_without_changing_visible_layers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut session, _) = open_project(tmp.path(), "DRC");
+    let revision = session.project().unwrap().project().revision();
+    // At (12.7, 17.4625) checkVias has a buried via from in1 to in2.
+    let request = json!({
+        "board":"checkVias", "width":200, "height":200,
+        "image_region":{"min":{"x":12.2,"y":16.9625},"max":{"x":13.2,"y":17.9625}}
+    });
+    let render = |args: Value| output::render(&session, serde_json::from_value(args).unwrap());
+    let default = render(request.clone()).unwrap();
+    assert_eq!(
+        default.result["images"][0]["layer_selection"],
+        "board_visible_layers"
+    );
+    for (layer, canonical, has_ring) in [
+        ("top", "top_cu", false),
+        ("inner1", "in1_cu", true),
+        ("in2_cu", "in2_cu", true),
+        ("bot_cu", "bot_cu", false),
+    ] {
+        let mut args = request.clone();
+        args["copper_layer"] = json!(layer);
+        let out = render(args).unwrap();
+        let metadata = &out.result["images"][0];
+        assert_eq!(metadata["layer_selection"], "single_copper_layer");
+        assert_eq!(metadata["copper_layer"], canonical);
+        assert_eq!(metadata["view_from"], "top");
+        let image = image::load_from_memory(&out.images[0]).unwrap().to_rgb8();
+        let bg = image.get_pixel(1, 1);
+        assert_eq!(image.get_pixel(100, 100), bg, "center must be unpainted");
+        assert_eq!(image.get_pixel(150, 100) != bg, has_ring, "{layer}");
+        if !has_ring {
+            assert!(image.pixels().all(|p| p == bg), "{layer}");
+        }
+    }
+    for bad in [
+        json!({"copper_layer":"in3_cu","board":"checkVias"}),
+        json!({"copper_layer":"top_names"}),
+        json!({"copper_layer":"top","side":"both"}),
+        json!({"copper_layer":"top","target":"schematic"}),
+        json!({"copper_layer":"top","schematic":"0"}),
+    ] {
+        assert_eq!(render(bad).unwrap_err().kind, ErrorKind::InvalidArgument);
+    }
+    assert_eq!(render(request.clone()).unwrap().images, default.images);
+    assert_eq!(session.project().unwrap().project().revision(), revision);
+
+    // Cover the buried via with solid copper on the top only. Its hidden
+    // drill must not erase the middle of the square in the top view.
+    foilfern_mcp::tools::board_edit::board_polygon_add(
+        &mut session,
+        serde_json::from_value(json!({
+            "board":"checkVias", "layer":"top_cu", "filled":true,
+            "vertices":[{"x":12.3,"y":17.06},{"x":13.1,"y":17.06},
+                        {"x":13.1,"y":17.86},{"x":12.3,"y":17.86}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut args = request;
+    args["copper_layer"] = json!("top_cu");
+    let out = output::render(&session, serde_json::from_value(args).unwrap()).unwrap();
+    let image = image::load_from_memory(&out.images[0]).unwrap().to_rgb8();
+    assert_ne!(image.get_pixel(100, 100), image.get_pixel(1, 1));
+    assert_eq!(image.get_pixel(100, 100), image.get_pixel(150, 100));
+}
+
+#[test]
 fn default_plane_copies_the_native_contour_and_fill_respects_cutouts() {
     use foilfern_mcp::tools::{board_edit, design};
     let tmp = tempfile::tempdir().unwrap();

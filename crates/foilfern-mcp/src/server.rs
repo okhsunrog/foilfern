@@ -89,7 +89,7 @@ Try automatic wiring first. Reserve paths and label coordinates for custom geome
 Use schematic_tidy \
 for checked whole-page relayout and overlap repair with circuit assignments preserved.\n\
 Use no_connects in a design document to mark explicitly unused pins. \
-Use image_region on render for a close-up in sheet or board millimeters. \
+Use image_region on render for a close-up in sheet or board millimeters. Set copper_layer to isolate traces and pads. \
 Use schematic_review to find overlapping annotations and misleading wires on the live sheet and follow its repair action; compare its metrics before and after a layout change. \
 Use design_preview with place_text to find a clear position for one symbol field in a selected area. \
 Before design_apply, review the preview's diff, ERC changes, board impact and schematic \
@@ -1648,7 +1648,8 @@ impl FoilfernMcp {
 
     #[tool(
         description = "Render a schematic page or a board side as PNG. Set image_region for a \
-                       close-up in native sheet or board millimeters, before mirroring. Target defaults to board if board or side is given. \
+                       close-up in native sheet or board millimeters, before mirroring. Board, side or copper_layer selects a board. \
+                       Use copper_layer to inspect a single copper layer without labels or air wires. \
                        images[].mm_to_px maps model millimeters to PNG pixels in SVG matrix order."
     )]
     async fn render(

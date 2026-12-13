@@ -5726,6 +5726,19 @@ async fn stdio_render_distinguishes_layer_overlay_from_bottom_view() {
         images[0], images[1],
         "Bottom has its own mirrored coordinate frame"
     );
+    let isolated = call_ok(
+        &client,
+        "render",
+        json!({
+            "copper_layer":"bottom", "width":320,"height":240
+        }),
+    )
+    .await;
+    let metadata = &isolated["images"][0];
+    assert_eq!(metadata["target"], "board");
+    assert_eq!(metadata["layer_selection"], "single_copper_layer");
+    assert_eq!(metadata["copper_layer"], "bot_cu");
+    assert_eq!(metadata["mirrored"], false);
     client.cancel().await.unwrap();
 }
 

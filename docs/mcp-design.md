@@ -1059,7 +1059,7 @@ Checks and outputs:
 `erc_run`, `drc_run`, `export_fabrication` (Gerber + Excellon),
 `export_bom`, `export_pick_place`, `export_netlist`, `jobs_list`,
 `jobs_run`, `render` (PNG of a schematic page or a board side, as MCP image
-content; the target defaults to the board when `board` or `side` is
+content; the target defaults to the board when `board`, `side` or `copper_layer` is
 given).
 
 `export_bom` defaults to the first board, including its device package and part
@@ -2045,8 +2045,18 @@ selecting the area. The image keeps its aspect ratio and any padding
 contains only the background. The crop does not change board data or the
 scope of checks.
 
+Set `copper_layer:"top_cu"` to show a single copper layer, including pads
+and vias on that layer, without air wires, labels or zone outlines. The
+layer must exist in the stack. The response names its canonical ID in
+`images[0].copper_layer` with `layer_selection:"single_copper_layer"`.
+The viewing direction remains independent. For instance, inspect
+`"bot_cu"` from the top to align its coordinates with a top copper image,
+or set `side:"bottom"` for a mirrored view. A single layer conflicts with
+`side:"both"` and schematic selection. The filter only changes this
+render, uses the current scene's plane fills and does not run DRC.
+
 `render.result.images` identifies each attachment and orientation. Board renders
-use the board's configured visible layers. `side:both` keeps one layer overlay
+use the board's configured visible layers by default. `side:both` keeps one layer overlay
 viewed from top, with `view:layer_overlay` and `side:both`; it does not return two
 physical surface renders. Bottom views explicitly report mirroring. Acquired-part
 preview images show actual mapped pin numbers and package pad names, retain full
