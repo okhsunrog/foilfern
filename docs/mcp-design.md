@@ -913,6 +913,15 @@ and explicit model availability. Source JSON and STEP snapshots are retained for
 offline replay. Unsupported geometry or incomplete mapping fails; an unavailable
 or invalid STEP gives a partial result unless `require_model` is true.
 
+EasyEDA Standard imports preserve visible single-line `T~L` comments as symbol
+graphics. A hidden pin name remains in the electrical data and raises a
+warning with the pin number and source name. A nearby label can differ from
+that name. Check `mapping[].signal_name` and `pad_name` in the preview against
+the manufacturer's pin table, even when the picture looks correct. The
+importer never uses drawing text to change a connection. See the [source
+format](https://docs.easyeda.com/en/DocumentFormat/2-EasyEDA-Schematic-File-Format/)
+and the typography limits in [COMPAT.md](../COMPAT.md).
+
 The returned `add_component` object is executable as `component_add` arguments:
 `{"part":"<device UUID>","selected_part":{"mpn":"STM32F103C8T6","manufacturer":"...","attributes":{"LCSC":"C8734"}}}`.
 Add only optional instance choices such as `designator`, `schematic` and position.

@@ -53,7 +53,16 @@ async fn acquisition_installs_once_replays_offline_and_refuses_changed_sources()
     .unwrap();
     let target = part::target(&session).unwrap();
     let server = MockServer::start().await;
-    mount(&server, source()).await;
+    let mut supplied = source();
+    let shapes = supplied["result"]["dataStr"]["shape"]
+        .as_array_mut()
+        .unwrap();
+    shapes[1] =
+        json!("P~show~0~2~110~100~0~pin2~0^^110~100^^M110,100h-5~#000^^0~110~100~0~B~start");
+    shapes.push(json!(
+        "T~L~100~100~0~#000~~8~~~~comment~OUT~1~middle~caption"
+    ));
+    mount(&server, supplied.clone()).await;
     Mock::given(path("/api/search"))
         .respond_with(
             ResponseTemplate::new(200)
@@ -98,7 +107,15 @@ async fn acquisition_installs_once_replays_offline_and_refuses_changed_sources()
             .iter()
             .all(|png| png.starts_with(b"\x89PNG\r\n\x1a\n"))
     );
-    assert_eq!(preview.result["mapping"].as_array().unwrap().len(), 2);
+    let mapping = preview.result["mapping"].as_array().unwrap();
+    assert_eq!(mapping.len(), 2);
+    assert!(
+        mapping
+            .iter()
+            .any(|m| m["pad_name"] == "2" && m["signal_name"] == "B")
+    );
+    let warns_hidden = |w: &String| w.contains("pin 2") && w.contains("\"B\"");
+    assert!(preview.warnings.iter().any(warns_hidden));
     let mut numbers = preview.result["symbol_pin_numbers"]
         .as_object()
         .unwrap()
@@ -146,6 +163,7 @@ async fn acquisition_installs_once_replays_offline_and_refuses_changed_sources()
     .unwrap();
     let out = part::finish(&session, target.clone(), acquired).unwrap();
     assert_eq!(out.result["reused"], false);
+    assert!(out.warnings.iter().any(warns_hidden));
     assert_eq!(out.result["device"]["pads"].as_array().unwrap().len(), 2);
     assert_eq!(
         out.result["add_component"]["selected_part"]["mpn"],
@@ -204,7 +222,7 @@ async fn acquisition_installs_once_replays_offline_and_refuses_changed_sources()
     .await
     .unwrap_err();
     assert_eq!(invalid.kind, ErrorKind::InvalidArgument);
-    let mut changed = source();
+    let mut changed = supplied;
     changed["result"]["dataStr"]["head"]["c_para"]["Manufacturer Part"] = json!("TEST-CHANGED");
     mount(&server, changed).await;
     let acquired = part::acquire(&target, args(PartCache::Refresh), provider.clone())

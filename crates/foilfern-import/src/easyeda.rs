@@ -17,7 +17,7 @@ use foilfern_core::fileio::{
 };
 use foilfern_core::library::LibraryBaseElement;
 use foilfern_core::library::{
-    cmp::Component,
+    cmp::{CmpSigPinDisplayType, Component},
     dev::{Device, Part},
     pkg::Package,
     sym::Symbol,
@@ -128,8 +128,14 @@ pub fn convert(raw: &Value, lcsc: &str, sha256: &str) -> Result<NativePart, Erro
     let name = format!("{lcsc}_{mpn}");
     let log = MessageLogger::new();
     let mut warnings = Vec::new();
-    let (symbol_text, footprint_text, pin_numbers, pad_numbers) =
-        shapes::convert(raw, &name, &mut warnings)?;
+    let shapes::Output {
+        symbol_text,
+        footprint_text,
+        pin_numbers,
+        pad_numbers,
+        labels,
+        mut hidden_names,
+    } = shapes::convert(raw, &name, lcsc, &mut warnings)?;
     if pin_numbers.is_empty() || pin_numbers != pad_numbers {
         return Err(Error::Source(format!(
             "Pin/pad mapping is incomplete: symbol-only {:?}; footprint-only {:?}.",
@@ -191,6 +197,11 @@ pub fn convert(raw: &Value, lcsc: &str, sha256: &str) -> Result<NativePart, Erro
             .iter()
             .map(|c| Point::new(c.center().x, c.center().y + *c.diameter() / 2)),
     );
+    for label in labels {
+        let at = label.position();
+        positions.push(Point::new(at.x, at.y + *label.height()));
+        symbol.texts_mut().push(label);
+    }
     let top = positions
         .iter()
         .map(|p| p.y)
@@ -233,6 +244,26 @@ pub fn convert(raw: &Value, lcsc: &str, sha256: &str) -> Result<NativePart, Erro
         metadata.source_format = "easyeda_std".into();
         metadata.source_sha256 = Some(sha256.to_owned());
         for pin in &mut metadata.pins {
+            // A vendor drawing may put arbitrary text next to a hidden pin name.
+            // Keep the name and connectivity from P, never infer them from T.
+            if hidden_names.remove(&pin.number) {
+                let item = component
+                    .symbol_variants_mut()
+                    .iter_mut()
+                    .find_map(|v| v.symbol_items_mut().by_uuid_mut(&pin.gate))
+                    .and_then(|gate| gate.pin_signal_map_mut().by_uuid_mut(&pin.pin))
+                    .ok_or_else(|| {
+                        Error::Source(format!(
+                            "No native mapping for hidden pin name {}.",
+                            pin.number
+                        ))
+                    })?;
+                item.set_display_type(CmpSigPinDisplayType::None);
+                warnings.push(format!(
+                    "Source hides the name {:?} on pin {}. Check its electrical function against the datasheet before use.",
+                    pin.name, pin.number
+                ));
+            }
             pin.source_type = match pin.source_type.as_str() {
                 "unspecified" => "0",
                 "input" => "1",
@@ -257,6 +288,11 @@ pub fn convert(raw: &Value, lcsc: &str, sha256: &str) -> Result<NativePart, Erro
         if summary.has_gaps {
             warnings.push(format!("Electrical source metadata is incomplete: {} unspecified pin types, {} reduced/unsupported mappings. Native passive fallback roles do not verify pin intent. No datasheet-required connections were inferred.",summary.unspecified_pins,summary.approximated_pins+summary.unsupported_pins));
         }
+    }
+    if !hidden_names.is_empty() {
+        return Err(Error::Source(format!(
+            "Unresolved hidden pin names: {hidden_names:?}."
+        )));
     }
     let mut device = converter.create_device(
         &source_path,

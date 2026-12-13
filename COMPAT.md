@@ -1021,6 +1021,14 @@ Rendering only; no file is affected.
   tolerance. Imported object UUIDs are reproducible, SHA-256-derived native
   v4-shaped identifiers. Original source JSON and provenance remain attached to
   the device; native file formats and pad/signal references are unchanged.
+  Visible one-line Standard `T~L` comments use locked symbol text with the
+  source anchor and rotation. Unitless and `px` heights use the 10 mil SVG
+  grid, `pt` heights use 96 pixels per 72 points. Native fonts, color and
+  alignment approximate the source typography and baseline. Hidden comments
+  stay in the source snapshot. Unsupported baselines, executable SPICE text
+  and literal text containing native attribute openers are rejected. A hidden
+  pin name affects only its display. The source name, electrical type and
+  mapping are retained independently of nearby drawing labels.
 
 - EAGLE XML (parseagle): numbers are parsed with `str::parse` after
   trimming instead of `QString::toDouble()`/`toInt()`, and XML is read

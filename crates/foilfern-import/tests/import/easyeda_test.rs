@@ -206,8 +206,139 @@ fn native_mapping_preserves_fractional_geometry_and_source_identity() {
 }
 
 #[test]
+fn drawing_labels_do_not_rename_hidden_pins_on_reopen() {
+    use foilfern_core::fileio::{TransactionalDirectory, TransactionalFileSystem};
+    use foilfern_core::library::cmp::{CmpSigPinDisplayType, Component};
+    use foilfern_core::library::electrical_metadata::ElectricalMetadata;
+    use foilfern_core::library::sym::Symbol;
+    use foilfern_core::types::{Alignment, Angle, HAlign, Layer, Point, VAlign};
+    use std::sync::Arc;
+
+    let mut raw = source();
+    let shapes = raw["dataStr"]["shape"].as_array_mut().unwrap();
+    shapes[1] =
+        json!("P~show~4~2~110~100~0~pin2~0^^110~100^^M110,100h-5~#000^^0~110~100~0~VSS~end");
+    shapes.push(json!(
+        "T~L~102~103~0~#000~~10~ ~ ~ ~comment~IO~1~start~label1~0~pinpart"
+    ));
+    shapes.push(json!(
+        "T~L~99~97~90~#00F~~9pt~bold~normal~middle~comment~Node A~1~end~label2"
+    ));
+    shapes.push(json!(
+        "T~L~99~97~~#00F~~12px~~~~comment~Invisible~0~middle~label3"
+    ));
+    let hash = "b".repeat(64);
+    let mut native = easyeda::convert(&raw, "C123", &hash).unwrap();
+    assert!(
+        native
+            .warnings
+            .iter()
+            .any(|w| w.contains("VSS") && w.contains("pin 2"))
+    );
+    assert!(native.warnings.iter().any(|w| w.contains("Drawing labels")));
+    let repeated = easyeda::convert(&raw, "C123", &hash).unwrap();
+    assert_eq!(native.symbol.texts(), repeated.symbol.texts());
+    let temporary = super::helpers::TempDir::new();
+    let library = super::helpers::create_library(&temporary);
+    native.install(&library).unwrap();
+    let reopen = |path: String| {
+        let fs = TransactionalFileSystem::open_ro(&library.path_to(&path)).unwrap();
+        TransactionalDirectory::new(Arc::new(fs), "")
+    };
+    let symbol = Symbol::open(reopen(format!("sym/{}", native.symbol.metadata().uuid()))).unwrap();
+    let component = Component::open(reopen(format!(
+        "cmp/{}",
+        native.component.metadata().uuid()
+    )))
+    .unwrap();
+    let metadata = ElectricalMetadata::read(&component).unwrap().unwrap();
+    let hidden = metadata.pins.iter().find(|p| p.number == "2").unwrap();
+    assert_eq!(hidden.name, "VSS");
+    assert_eq!(hidden.source_type, "4");
+    let signal = component.signals().by_uuid(&hidden.signal).unwrap();
+    assert_eq!(signal.name().as_str(), "VSS");
+    let gate = component
+        .symbol_variants()
+        .get(0)
+        .unwrap()
+        .symbol_items()
+        .by_uuid(&hidden.gate)
+        .unwrap();
+    let map = gate.pin_signal_map();
+    let entry = map.by_uuid(&hidden.pin).unwrap();
+    assert_eq!(entry.display_type(), CmpSigPinDisplayType::None);
+    assert_eq!(entry.signal_uuid(), Some(hidden.signal));
+    assert!(
+        map.iter()
+            .any(|p| p.display_type() == CmpSigPinDisplayType::ComponentSignal)
+    );
+    assert_eq!(symbol.texts().len(), 4);
+    let label = symbol.texts().iter().find(|t| t.text() == "IO").unwrap();
+    assert_eq!(label.layer(), Layer::SYMBOL_OUTLINES);
+    assert!(label.locked());
+    assert_eq!(label.position(), Point::from_mm(0.508, -0.762).unwrap());
+    assert_eq!(label.height().to_nm(), 2_540_000);
+    assert_eq!(label.align(), Alignment::new(HAlign::Left, VAlign::Bottom));
+    let rotated = symbol
+        .texts()
+        .iter()
+        .find(|t| t.text() == "Node A")
+        .unwrap();
+    assert_eq!(rotated.rotation(), Angle::from_deg(-90.0).unwrap());
+    assert_eq!(rotated.height().to_nm(), 3_048_000);
+    assert_eq!(
+        rotated.align(),
+        Alignment::new(HAlign::Right, VAlign::Center)
+    );
+    super::helpers::check_library_with_upstream_cli(&library);
+}
+
+#[test]
+fn literal_comments_reject_ambiguous_text_and_bad_geometry() {
+    let literal = "T~L~99~97~~#00F~~12px~~~~comment~Label~1~middle~label1";
+    let import = |shape: &str| {
+        let mut raw = source();
+        raw["dataStr"]["shape"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(shape));
+        easyeda::convert(&raw, "C123", &"b".repeat(64))
+    };
+    let good = import(literal).unwrap();
+    let native = good
+        .symbol
+        .texts()
+        .iter()
+        .find(|t| t.text() == "Label")
+        .unwrap();
+    assert_eq!(native.height().to_nm(), 3_048_000);
+    assert_eq!(native.align().h, foilfern_core::types::HAlign::Center);
+    for (was, now) in [
+        ("~99~", "~NaN~"),
+        ("12px", "0pt"),
+        ("12px", "-5px"),
+        ("12px", "10em"),
+        ("~1~", "~x~"),
+        ("middle", "near"),
+        ("comment", "spice"),
+        ("Label", "{{NAME}}"),
+        ("Label", "two\nlines"),
+        ("Label", ""),
+        ("~~~~comment", "~~~invalid~comment"),
+    ] {
+        assert!(import(&literal.replace(was, now)).is_err(), "{now}");
+    }
+    assert!(import("T~L~0").is_err());
+}
+
+#[test]
 fn malformed_geometry_and_incomplete_mapping_are_rejected() {
     for (area, index, value) in [
+        (
+            "symbol",
+            0,
+            "P~show~0~1~90.25~100~180~pin1~0^^90.25~100^^M90.25,100h5~#000^^unknown~90~100~0~A~start",
+        ),
         (
             "symbol",
             0,

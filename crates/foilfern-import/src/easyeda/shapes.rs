@@ -1,5 +1,9 @@
 //! Strict EasyEDA primitives to the existing KiCad intermediate representation.
 
+use foilfern_core::geometry::Text;
+use foilfern_core::types::{
+    Alignment, Angle, HAlign, Layer, Length, Point as NativePoint, PositiveLength, VAlign,
+};
 use kurbo::{BezPath, PathEl, Point};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -11,7 +15,14 @@ const UNIT: f64 = 0.254; // EasyEDA's schematic/PCB unit is 10 mil.
 const MAX_POINTS: usize = 100_000;
 const TOLERANCE: f64 = 0.001; // Curved artwork is flattened to 1 µm in the intermediate.
 
-type Output = (String, String, BTreeSet<String>, BTreeSet<String>);
+pub(super) struct Output {
+    pub symbol_text: String,
+    pub footprint_text: String,
+    pub pin_numbers: BTreeSet<String>,
+    pub pad_numbers: BTreeSet<String>,
+    pub labels: Vec<Text>,
+    pub hidden_names: BTreeSet<String>,
+}
 
 fn number(value: &str) -> Result<f64, Error> {
     let value: f64 = value
@@ -184,9 +195,70 @@ fn shapes(data: &Value) -> Result<Vec<&str>, Error> {
         .collect()
 }
 
+// EasyEDA Standard uses SVG units for comment text. Keep it as literal artwork,
+// independent of pins and KiCad text sizing. See the Text and Pin sections of
+// https://docs.easyeda.com/en/DocumentFormat/2-EasyEDA-Schematic-File-Format/.
+fn comment_label(
+    fields: &[&str],
+    origin: Point,
+    ids: &crate::UuidGenerator,
+) -> Result<Option<Text>, Error> {
+    if field(fields, 11)? != "comment" {
+        return Err(Error::Source(
+            "Only literal schematic comments are supported.".into(),
+        ));
+    }
+    match field(fields, 13)? {
+        "0" => return Ok(None),
+        "1" => {}
+        _ => return Err(Error::Source("Invalid comment visibility.".into())),
+    }
+    let body = field(fields, 12)?;
+    if body.trim().is_empty() || body.contains("{{") || body.chars().any(char::is_control) {
+        return Err(Error::Source(
+            "Expected a single literal comment without native placeholders.".into(),
+        ));
+    }
+    let horizontal = match field(fields, 14)? {
+        "start" => HAlign::Left,
+        "middle" => HAlign::Center,
+        "end" => HAlign::Right,
+        _ => return Err(Error::Source("Invalid comment anchor.".into())),
+    };
+    let vertical = match field(fields, 10)?.trim() {
+        "" | "auto" | "alphabetic" | "text-after-edge" => VAlign::Bottom,
+        "middle" | "central" => VAlign::Center,
+        "hanging" | "text-before-edge" => VAlign::Top,
+        _ => return Err(Error::Source("Unsupported comment baseline.".into())),
+    };
+    let size = field(fields, 7)?.trim();
+    let pixels = if let Some(pt) = size.strip_suffix("pt") {
+        number(pt)? * 96.0 / 72.0
+    } else {
+        number(size.strip_suffix("px").unwrap_or(size))?
+    };
+    let at = point(n(fields, 2)?, n(fields, 3)?, origin, true);
+    let angle = field(fields, 4)?.trim();
+    Ok(Some(Text::new(
+        ids.generate(),
+        Layer::SYMBOL_OUTLINES,
+        body,
+        NativePoint::from_mm(at.x, at.y)?,
+        if angle.is_empty() {
+            Angle::DEG0
+        } else {
+            Angle::from_deg(-number(angle)?)?
+        },
+        PositiveLength::new(Length::from_mm(positive(pixels)? * UNIT)?)?,
+        Alignment::new(horizontal, vertical),
+        true,
+    )))
+}
+
 pub(super) fn convert(
     raw: &Value,
     name: &str,
+    lcsc: &str,
     warnings: &mut Vec<String>,
 ) -> Result<Output, Error> {
     let symbol_data = &raw["dataStr"];
@@ -215,6 +287,9 @@ pub(super) fn convert(
     }
     symbol.push_str(&format!("(symbol {}", quote(&format!("{name}_1_1"))?));
     let mut pin_numbers = BTreeSet::new();
+    let mut hidden_names = BTreeSet::new();
+    let mut labels = Vec::new();
+    let label_ids = super::stable_uuids(&format!("{lcsc}/symbol-text"));
     for shape in shapes(symbol_data)? {
         let fields: Vec<_> = shape.split('~').collect();
         match field(&fields, 0)? {
@@ -231,6 +306,17 @@ pub(super) fn convert(
                     return Err(Error::Source(format!(
                         "Empty or duplicate source pin number {number:?}."
                     )));
+                }
+                match field(&name_fields, 0)? {
+                    "0" => {
+                        hidden_names.insert(number.to_owned());
+                    }
+                    "1" => {}
+                    _ => {
+                        return Err(Error::Source(format!(
+                            "Invalid name visibility on pin {number}."
+                        )));
+                    }
                 }
                 let anchor = point(n(&settings, 4)?, n(&settings, 5)?, symbol_origin, true);
                 let paths = svg(field(&path_fields, 0)?, symbol_origin, true)?;
@@ -328,6 +414,11 @@ pub(super) fn convert(
                         n(&fields, 3)? * UNIT,
                         if filled { "outline" } else { "none" }
                     ));
+                }
+            }
+            "T" if field(&fields, 1)? == "L" => {
+                if let Some(label) = comment_label(&fields, symbol_origin, &label_ids)? {
+                    labels.push(label);
                 }
             }
             "T" if matches!(field(&fields, 1)?, "N" | "P") => {} // Native reference/value fields above.
@@ -515,7 +606,17 @@ pub(super) fn convert(
     if omitted_projection > 0 {
         warnings.push(format!("Retained {omitted_projection} source body/lead projection primitives in provenance; they are not fabricated 2D geometry."));
     }
-    Ok((symbol, footprint, pin_numbers, pad_numbers))
+    if !labels.is_empty() {
+        warnings.push("Schematic comments use native fonts, colors and approximate baselines. Drawing labels do not define electrical pin names. Verify the pin table against the datasheet.".into());
+    }
+    Ok(Output {
+        symbol_text: symbol,
+        footprint_text: footprint,
+        pin_numbers,
+        pad_numbers,
+        labels,
+        hidden_names,
+    })
 }
 
 fn line(output: &mut String, a: Point, b: Point, width: f64, layer: &str) {
