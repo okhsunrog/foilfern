@@ -164,7 +164,7 @@ const LABEL_CHAR_WIDTH: Length = Length::new(900_000);
 const LABEL_TEXT_HEIGHT: Length = Length::new(2_000_000);
 /// Room reserved in the direction of each symbol pin for a stub wire
 /// carrying a net label of about 8 characters.
-pub(crate) const PIN_ROOM: Length = Length::new(12_700_000);
+pub const PIN_ROOM: Length = Length::new(12_700_000);
 
 /// Estimated length of a net label with `chars` characters.
 pub(crate) fn net_label_length(chars: usize) -> Length {

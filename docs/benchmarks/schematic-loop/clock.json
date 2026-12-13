@@ -54,8 +54,7 @@
       {
         "component": "X1",
         "pin": "1",
-        "target": "U1.B24",
-        "distance": 25.4
+        "target": "U1.B24"
       },
       {
         "component": "C1",

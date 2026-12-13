@@ -30,6 +30,12 @@ symbol where needed. Each remaining assigned pin gets a labeled stub by
 default, including separate ground stubs. Inspect the result before adding
 any explicit paths. This works without looking up symbol coordinates.
 
+For a chain, list anchors from the IC outward. For example, anchor r1.1 at
+ic.OUT, then anchor c1.1 at r1.1 with `"orientation":"across"`. Put all three
+pins in one automatic wire group. Omit distances so placement can leave room
+for c1 between the IC and r1. To branch from the other end, target r1.2 and
+group the pins on that net instead.
+
 ## Discover once
 
 Read the complete tool catalog before starting. With the local binary, run

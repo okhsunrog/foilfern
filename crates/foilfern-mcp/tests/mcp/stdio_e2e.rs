@@ -5780,6 +5780,28 @@ async fn stdio_design_anchors_place_parts_beside_pins() {
         assert_eq!(placement["distance_mm"], expected, "{placement}");
         assert_eq!(candidate["layout_metrics"]["after"]["defect_count"], 0);
     }
+    // R3 branches back into the R1-R2 gap from R2's facing pin.
+    branch["add_components"]["r3"] = part("R3", json!({"1":"MID"}));
+    branch["anchors"] = json!([
+        {"component":"r2","pin":"1","target":"r1.2"},
+        {"component":"r3","pin":"1","target":"r2.1","orientation":"across"}
+    ]);
+    for (distance, expected) in [(None, 20.32), (Some(25.4), 25.4)] {
+        branch["anchors"][0]["distance"] = json!(distance);
+        let candidate = call_ok(&client, "design_preview", branch.clone()).await;
+        let placements: Vec<_> = candidate["diff"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|change| change["field"] == "anchor_position")
+            .collect();
+        assert_eq!(placements.len(), 2);
+        assert_eq!(placements[0]["distance_mm"], expected, "{placements:?}");
+        assert_eq!(
+            candidate["layout_metrics"]["after"]["defect_count"], 0,
+            "{candidate}"
+        );
+    }
     let preview = call_ok(&client, "design_preview", document.clone()).await;
     let anchor = preview["diff"]
         .as_array()

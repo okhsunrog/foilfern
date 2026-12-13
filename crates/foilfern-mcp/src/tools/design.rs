@@ -16,7 +16,7 @@ use foilfern_core::types::{
 };
 use foilfern_editor::commands::{
     AddComponent, AddLibraryElement, AddNet, AnchorOrientation, AutoPlaceSymbols, BlockDirection,
-    DrawWirePaths, EditComponent, MoveSymbol, PlaceAtPin, PlaceSchematicBlock, Rect,
+    DrawWirePaths, EditComponent, MoveSymbol, PIN_ROOM, PlaceAtPin, PlaceSchematicBlock, Rect,
     SymbolPlacement, SymbolStyle, WireCoordinate, WireGroup, WirePathPoint, WirePathSpec,
     WireWaypoint, assembly_with_population, connect_design_pin, is_populated, new_schematic,
 };
@@ -2024,7 +2024,8 @@ fn place_anchors<'a>(
             None => groups.push((anchor.target.as_str(), vec![anchor])),
         }
     }
-    for (target_ref, members) in groups {
+    let mut groups = groups.into_iter();
+    while let Some((target_ref, members)) = groups.next() {
         let target = placed_pin(tx.project(), page, bindings, target_ref)?;
         let owns = members
             .iter()
@@ -2050,7 +2051,7 @@ fn place_anchors<'a>(
             )));
         }
         let several = members.len() > 1;
-        let style = |anchor: &PinAnchor| {
+        let style = |anchor: &PinAnchor, several: bool| {
             anchor.orientation.unwrap_or(if several {
                 AnchorStyle::Across
             } else {
@@ -2060,7 +2061,7 @@ fn place_anchors<'a>(
         if several
             && members
                 .iter()
-                .any(|anchor| style(anchor) == AnchorStyle::Inline)
+                .any(|anchor| style(anchor, several) == AnchorStyle::Inline)
         {
             return Err(ToolError::invalid(format!(
                 "Several parts anchored at {target_ref} must be placed across; omit orientation or set it to across."
@@ -2124,16 +2125,41 @@ fn place_anchors<'a>(
             let step = grid.to_nm();
             Length::new((room.to_nm() + step - 1).div_euclid(step) * step)
         });
+        // An across part on the facing pin will grow back toward the IC.
+        // Leave its starting offset plus a labeled pin stub in that gap.
+        // A branch from the far pin grows away and needs no extra clearance.
+        let mut clearance = label_room;
+        if branch && style(members[0], several) == AnchorStyle::Inline {
+            for (next_target, children) in groups.as_slice() {
+                let child = children[0];
+                if style(child, children.len() > 1) == AnchorStyle::Across
+                    && placed_pin(p, page, bindings, next_target)?.signal == owns[0].signal
+                {
+                    let offset = units::length(child.distance.unwrap_or(5.08))?;
+                    clearance = Some(
+                        label_room
+                            .map_or(offset, |room| room.max(offset))
+                            .to_nm()
+                            .checked_add(PIN_ROOM.to_nm())
+                            .map(Length::new)
+                            .ok_or_else(|| {
+                                ToolError::invalid("Anchor clearance exceeds the length range.")
+                            })?,
+                    );
+                    break;
+                }
+            }
+        }
         let mut placed_group = BTreeSet::new();
         let mut previous: Option<Length> = None;
         let mut points = Vec::new();
         for (anchor, own) in members.iter().zip(&owns) {
             let requested = units::length(anchor.distance.unwrap_or(5.08))?;
             let distance = match previous {
-                None => label_room.map_or(requested, |room| requested.max(room)),
+                None => clearance.map_or(requested, |room| requested.max(room)),
                 Some(last) => requested.max(last + grid),
             };
-            let orientation = match style(anchor) {
+            let orientation = match style(anchor, several) {
                 AnchorStyle::Inline => AnchorOrientation::Inline,
                 AnchorStyle::Across => AnchorOrientation::Across { side },
             };

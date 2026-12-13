@@ -155,10 +155,10 @@ The suite now includes two more fragments using the same project library.
 Regenerate the baseline for seven cases before comparing with the new suite.
 
 - [Clock](clock.json) connects both nRF52840 oscillator pins to X1 and two
-  load capacitors, with four labeled ground stubs. The request fixes only U1
-  and uses a relative X1 distance of 25.4 mm. At the default distance C1
+  load capacitors, with four labeled ground stubs. The original request fixed only U1
+  and used a relative X1 distance of 25.4 mm. At the default distance C1
   placement collided with U1 in the initial probe. Automatic spacing of
-  chained anchors remains open.
+  chained anchors was still open at this point.
 - [Buck](buck.json) connects AXP2101 LX3 to L4 and joins the output to FB3
   and C23. Only U2 has coordinates. This isolates the output network and
   does not specify a complete power circuit.
@@ -176,5 +176,22 @@ Release reports under `~/tmp_zfs/codex_tmp/foilfern-loop2`:
   built on 3842401 with the field placement change in this commit, dirty
   API 68, SHA-256 `05e5be81a3888d7f92f90b7834613d77278c09902defe8f1366008f93161f353`.
 
-The two new cases are fixed CLI replays. Only the combined decoupling task
+These first two measurements were fixed CLI replays. Only the combined decoupling task
 has a blind trial above.
+
+## Chained anchors (2026-12-13)
+
+The clock input now omits the X1 distance. With the same request and library
+the old binary rejected C1 because it hit U1. In a 2.54 mm sweep, 17.78 mm
+left an XC2 label on a ground pin. The first clean spacing was 20.32 mm.
+The new placement reserves space for the next across anchor on the facing
+pin. The clock now has four bends, 93.98 mm of wire and zero crossings.
+Buck branches from the far pin and remains at 40.64 mm. All seven cases
+passed in both modes.
+
+Release reports under `~/tmp_zfs/codex_tmp/foilfern-loop3`:
+
+- `base` used `before`, identical to the after-labels binary above.
+- `after` (continuous) and `split` used `target/release/foilfern-mcp`,
+  built on 1685fd0 with this placement change, API 68, SHA-256
+  `9af0ece2c23c1a38becc1717a84872498efeda99de781cf0380cb819261b91d2`.
