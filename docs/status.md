@@ -80,6 +80,9 @@ the next task merely because their last paragraph once said "next".
   local nets, anchors and branches for one fixed IC, GND shunts and at most
   one series component. The preview compares up to four placements. See
   [schematic replays](benchmarks/schematic-loop/README.md).
+- **Single-call schematic review (2026-12-13, API 70):** `design_review`
+  returns one sheet’s component identities, connectivity, layout checks and
+  PNG with project ERC. Local `call` can write the PNG separately with `--png`.
 
 - **Small binary-only schematic workflows (2026-11-16, API 63):** automatic
   local wire groups can form three-pin branches, with native junctions and

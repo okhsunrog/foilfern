@@ -226,10 +226,18 @@ pub fn erc_run(session: &mut Session, args: ErcArgs) -> ToolResult<ToolOutput> {
     // Remove approvals of messages which disappeared (upstream
     // `ProjectEditor::runErc()`, not undoable).
     open.editor.update_erc_approvals(&messages)?;
-    let p = open.project();
+    erc_report(open.project(), &messages, args.include_approved)
+}
+
+// Shared read-only reporting. Only erc_run reconciles project approvals.
+pub(super) fn erc_report(
+    p: &Project,
+    messages: &[ErcMessage],
+    include_approved: bool,
+) -> ToolResult<ToolOutput> {
     let mut list = Vec::new();
     let (mut errors, mut warnings, mut hints, mut approved) = (0, 0, 0, 0);
-    for m in &messages {
+    for m in messages {
         let is_approved = p.erc_approvals().contains(m.approval());
         let msg = m.message();
         if is_approved {
@@ -241,7 +249,7 @@ pub fn erc_run(session: &mut Session, args: ErcArgs) -> ToolResult<ToolOutput> {
                 Severity::Hint => hints += 1,
             }
         }
-        if is_approved && !args.include_approved {
+        if is_approved && !include_approved {
             continue;
         }
         list.push(erc_message_json(p, m));

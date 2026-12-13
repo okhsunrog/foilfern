@@ -34,7 +34,7 @@ use crate::tools::board_edit::{
 };
 use crate::tools::circuit::{ComponentGetArgs, NetListArgs};
 use crate::tools::import::LibraryImportArgs;
-use crate::tools::layout::{BoardGetArgs, SchematicGetArgs, SchematicReviewArgs};
+use crate::tools::layout::{BoardGetArgs, DesignReviewArgs, SchematicGetArgs, SchematicReviewArgs};
 use crate::tools::library::{LibraryElementArgs, LibraryInstallArgs, LibrarySearchArgs};
 use crate::tools::mutation::{MutationApplyArgs, MutationSchemaArgs};
 use crate::tools::output::{
@@ -68,7 +68,7 @@ Read librepcb://examples/esp32-c3-devboard for a complete schematic document.\n\
 Workflow: workspace_open/workspace_create -> library_install (e.g. [\"LibrePCB Base\"]) or \
 library_rescan -> library_search (find parts; multi-word queries like \"resistor 0805\" work) -> \
 project_create -> design_preview (one functional group with add_components, block and wire_groups) -> \
-design_apply -> schematic_review (each page) -> erc_run -> \
+design_apply -> design_review (each page, includes project ERC and PNG) -> \
 board_set_outline (width/height mm) -> device_auto_place (or device_place) -> \
 routing_prepare, routing_compare or routing_staged_prepare -> routing_preview -> routing_apply \
 (reviewed builtin; autoroute is direct) -> \
@@ -77,7 +77,7 @@ With existing pours, use routing_staged_prepare with explicit ordinary nets to c
 For local device moves, use routing_placement_start for an allowed region, poll routing_placement_status, then review the checked patch.\n\
 Use block.members for bounded row/column placement of new or bound components; omit initial positions for new members. \
 Set rotation and fields at creation. Keep surrounding parts fixed. \
-For IC support parts start with anchors and connections. Omit position and rotation on anchored parts. \
+For IC support parts first try auto_layout:true with connections alone. For manual topology use anchors. Omit position and rotation on anchored parts. \
 Each anchor identifies a component, its pin and a target such as u1.VDD. \
 Repeat the target for a capacitor bank. Leave assign_only false for labeled stubs on remaining pins. \
 For a shared branch list the net and pins in wire_groups alongside the anchor. \
@@ -799,6 +799,16 @@ impl FoilfernMcp {
         Parameters(args): Parameters<SchematicReviewArgs>,
     ) -> Result<CallToolResult, McpError> {
         self.run(move |s| layout::schematic_review(s, args)).await
+    }
+
+    #[tool(
+        description = "Read-only final check after saving. One call returns component values, device and library UUIDs, positions, connected pin groups and labels, layout metrics, project ERC and a schematic PNG. Local CLI: call design_review @review.json --png Main.png to save the image separately."
+    )]
+    async fn design_review(
+        &self,
+        Parameters(args): Parameters<DesignReviewArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| layout::design_review(s, args)).await
     }
 
     #[tool(description = "Add a schematic page.")]

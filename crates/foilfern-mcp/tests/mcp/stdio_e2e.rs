@@ -878,7 +878,7 @@ async fn stdio_server_info_reports_embedded_build_identity() {
     cmd.current_dir(tmp.path()).env_remove("PATH");
     let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
     let info = call_ok(&client, "server_info", json!({})).await;
-    assert_eq!(info["api_capability_version"], 69);
+    assert_eq!(info["api_capability_version"], 70);
     let build = &info["build"];
     let commit = env!("FOILFERN_SOURCE_COMMIT");
     assert_eq!(
@@ -5875,6 +5875,34 @@ async fn stdio_design_anchors_place_parts_beside_pins() {
     let review = call_ok(&client, "schematic_review", json!({})).await;
     assert_eq!(review["metrics"]["defect_count"], 0);
     assert_eq!(review["annotation_overlaps"], json!([]));
+
+    let report = call(
+        &client,
+        "design_review",
+        json!({"schematic":"Main","width":400,"height":300}),
+    )
+    .await;
+    assert_ne!(report.is_error, Some(true));
+    assert!(matches!(
+        report.content.get(1),
+        Some(ContentBlock::Image(_))
+    ));
+    let envelope = report.structured_content.unwrap();
+    let result = &envelope["result"];
+    assert_eq!(result["metrics"], review["metrics"]);
+    assert_eq!(result["unsaved_changes"], true);
+    assert_eq!(result["components"][0]["device"], device["uuid"]);
+    assert_eq!(
+        result["components"][0]["symbols"][0]["position"],
+        json!({"x":50.8,"y":50.8})
+    );
+    assert_eq!(result["erc"]["scope"], "project");
+    let nets = result["connectivity"].as_array().unwrap();
+    let gnd = nets.iter().find(|net| net["net"] == "GND").unwrap();
+    assert_eq!(gnd["segments"], json!([{"pins":["R2.2"],"labels":1}]));
+    let mid = nets.iter().find(|net| net["net"] == "MID").unwrap();
+    assert_eq!(mid["drawn"], "continuous");
+    assert_eq!(mid["segments"][0]["pins"], json!(["R1.2", "R2.1"]));
 
     // Replay keeps the placement.
     let replay = call_ok(&client, "design_preview", document.clone()).await;

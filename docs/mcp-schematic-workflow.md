@@ -15,6 +15,20 @@ nets are created automatically. This covers GND shunts, banks and one
 series part such as a crystal or an inductor. Each GND pin gets its own
 labeled stub. Inspect the selected preview before applying.
 
+## Verify the saved project in one call
+
+After saving, reopen with the CLI and run this once. Put `{"schematic":"Main"}`
+in `review.json` and choose a new PNG filename.
+
+```sh
+foilfern-mcp --project project call design_review @review.json --png Main.png
+```
+
+Open the PNG directly. Read `response.structuredContent.result` for component
+and device UUIDs, values, positions, connected pin groups, label counts,
+layout metrics, overlaps and project ERC. Use individual tools only for
+missing details. No image decoding or additional render call is needed.
+
 ## Explicit topology
 
 For other circuits, or to override the automatic choice, omit `auto_layout`.
@@ -174,7 +188,7 @@ circuits and interfaces. Inspect each group before adding the next one. The
 
 ## Check, inspect and save
 
-After `design_apply`, run `schematic_review`, `erc_run` and `render`. A clean
+After `design_apply`, save and run `design_review` on each page. A clean
 ERC does not establish readability or datasheet correctness. Confirm the
 rendered circuit follows the requested flow, local components belong together,
 values are legible and wires do not obscure annotations. Correct any findings

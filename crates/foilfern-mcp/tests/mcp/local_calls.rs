@@ -264,3 +264,54 @@ fn local_discovery_matches_the_server_catalog_and_embedded_guides() {
         assert!(!run(&args).status.success(), "{args:?}");
     }
 }
+
+#[test]
+fn design_review_extracts_one_png_without_overwriting_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    let created = batch(
+        &tmp.path().join("setup.json"),
+        json!([
+            {"tool":"project_create","arguments":{"directory":project,"name":"Review","create_board":false}},
+            {"tool":"project_save"}
+        ]),
+        &[],
+    );
+    assert!(created.status.success());
+    let png = tmp.path().join("sheet.png");
+    let args = [
+        "--project",
+        project.to_str().unwrap(),
+        "call",
+        "design_review",
+        r#"{"schematic":"Main","width":320,"height":240}"#,
+        "--png",
+        png.to_str().unwrap(),
+    ];
+    let output = run(&args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response = &records(&output)[0]["response"];
+    assert_eq!(response["content"].as_array().unwrap().len(), 1);
+    let result = &response["structuredContent"]["result"];
+    assert_eq!(result["png_path"], json!(png));
+    assert_eq!(result["unsaved_changes"], false);
+    assert_eq!(result["page"], "Main");
+    let bytes = std::fs::read(&png).unwrap();
+    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(
+        bytes.len(),
+        result["render"]["bytes"].as_u64().unwrap() as usize
+    );
+    std::fs::write(&png, b"keep").unwrap();
+    assert!(!run(&args).status.success());
+    assert_eq!(std::fs::read(&png).unwrap(), b"keep");
+    assert!(
+        !run(&["call", "server_info", "--png", png.to_str().unwrap()])
+            .status
+            .success()
+    );
+}

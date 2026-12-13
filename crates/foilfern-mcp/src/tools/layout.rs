@@ -45,6 +45,20 @@ pub struct SchematicReviewArgs {
     components: Vec<String>,
 }
 
+/// One read-only review of the selected sheet and project ERC.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DesignReviewArgs {
+    /// Schematic page name, index or UUID (default first page).
+    schematic: Option<String>,
+    /// PNG width in pixels (default 1600, clamped to 64..4096).
+    width: Option<u32>,
+    /// PNG height in pixels (default 1200, clamped to 64..4096).
+    height: Option<u32>,
+    /// Optional PNG crop in mm. Checks still cover the whole page.
+    image_region: Option<super::output::SchematicRegion>,
+}
+
 /// Arguments of `board_get`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -256,6 +270,91 @@ pub fn schematic_review(session: &Session, args: SchematicReviewArgs) -> ToolRes
     Ok(output)
 }
 
+/// Review the open revision without changing approvals, annotations or layout.
+pub fn design_review(session: &Session, args: DesignReviewArgs) -> ToolResult<ToolOutput> {
+    use super::output::{self, RenderArgs};
+    let open = session.project()?;
+    let p = open.project();
+    let (_, _, sheet) = resolve::schematic(p, args.schematic.as_deref())?;
+    let mut review = schematic_review(
+        session,
+        SchematicReviewArgs {
+            schematic: args.schematic.clone(),
+            components: Vec::new(),
+        },
+    )?;
+    let mut parts = BTreeMap::new();
+    for symbol in sheet.symbols().values() {
+        let c = p
+            .circuit()
+            .component_instance(symbol.component())
+            .ok_or_else(|| ToolError::not_found("Symbol component not found."))?;
+        let entry = parts
+            .entry(c.name().as_str())
+            .or_insert_with(|| (c, Vec::new()));
+        entry.1.push(json!({"position":views::point(symbol.position()), "rotation":deg(symbol.rotation()), "mirrored":symbol.mirrored(), "gate":symbol.lib_gate()}));
+    }
+    let parts: Vec<_> = parts
+        .into_iter()
+        .map(|(name, (c, symbols))| {
+            json!({
+                "designator": name, "value": c.value(), "library_component": c.lib_component(),
+                "device":c.default_device(), "symbols":symbols,
+            })
+        })
+        .collect();
+    let nets = page_connectivity(p, sheet, None)?;
+    let messages = foilfern_core::project::erc::run_erc(p);
+    let erc = output::erc_report(p, &messages, false)?;
+    let report = &erc.result;
+    let findings: Vec<_> = report["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(10)
+        .map(
+            |m| json!({"severity":m["severity"],"message":m["message"],"schematic":m["schematic"]}),
+        )
+        .collect();
+    review.result["erc"] = json!({
+        "scope":"project", "errors":report["errors"], "warnings":report["warnings"],
+        "hints":report["hints"],"approved":report["approved"],
+        "has_metadata_gaps":report["coverage"]["has_metadata_gaps"],
+        "omitted":report["messages"].as_array().map_or(0,Vec::len) - findings.len(),
+        "messages":findings,
+    });
+    let render = output::render(
+        session,
+        RenderArgs {
+            schematic: args.schematic,
+            width: args.width,
+            height: args.height,
+            image_region: args.image_region,
+            ..Default::default()
+        },
+    )?;
+    review.summary = format!(
+        "{}: {} components, {} assigned nets. {} Project ERC: {} errors, {} warnings, {} hints.",
+        sheet.name().as_str(),
+        parts.len(),
+        nets.len(),
+        review.summary,
+        report["errors"],
+        report["warnings"],
+        report["hints"]
+    );
+    review.result["page"] = json!(sheet.name().as_str());
+    review.result["unsaved_changes"] = json!(open.has_unsaved_changes());
+    review.result["components"] = json!(parts);
+    review.result["connectivity"] = json!(nets);
+    review.result["render"] = render.result;
+    review.images = render.images;
+    if erc.outcome == crate::outcome::Outcome::Partial {
+        review = review.partial();
+    }
+    Ok(review.warnings(erc.warnings))
+}
+
 /// Measures a page for previews: the full metrics and a compact summary.
 pub(super) fn page_metrics(
     project: &Project,
@@ -294,13 +393,22 @@ pub(super) fn connectivity_json(
     schematic: &Schematic,
     components: &BTreeSet<ComponentInstanceId>,
 ) -> ToolResult<Vec<Value>> {
+    page_connectivity(project, schematic, Some(components))
+}
+
+// Full reviews also include single-pin stubs, especially isolated ground pins.
+fn page_connectivity(
+    project: &Project,
+    schematic: &Schematic,
+    components: Option<&BTreeSet<ComponentInstanceId>>,
+) -> ToolResult<Vec<Value>> {
     use foilfern_core::project::NetSignalId;
     let mut nets: BTreeMap<NetSignalId, Vec<(String, Option<NetSegmentId>)>> = BTreeMap::new();
     let mut touched = BTreeSet::new();
     for symbol in schematic.symbols().values() {
         for pin in symbol.pins(project.view())? {
             let Some(net) = pin.net() else { continue };
-            if components.contains(&symbol.component()) {
+            if components.is_none_or(|set| set.contains(&symbol.component())) {
                 touched.insert(net);
             }
             nets.entry(net).or_default().push((
@@ -312,7 +420,7 @@ pub(super) fn connectivity_json(
     let mut result = Vec::new();
     for net in touched {
         let pins = &nets[&net];
-        if pins.len() < 2 {
+        if components.is_some() && pins.len() < 2 {
             continue;
         }
         let mut segments: BTreeMap<NetSegmentId, Vec<&str>> = BTreeMap::new();

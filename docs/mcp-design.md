@@ -202,7 +202,7 @@ is no longer an accurate inventory. New operations should reuse domain services
 and batch inputs where appropriate rather than add aliases for existing behavior.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `62`, including categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `70`, including single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1874,3 +1874,25 @@ Before scoring a newly wired candidate, the planner can slide overlapping
 net labels along lines of the same segment. It limits this repair to newly
 drawn segments, keeps wire geometry fixed, and reports the segment and label
 IDs in a `label_position` diff entry. Explicit layout requests skip this step.
+
+API 70 adds read-only `design_review`. Pass `schematic` (name, index or
+UUID, default first sheet) and optional `width`, `height` or `image_region`
+as for schematic rendering. A crop only affects the PNG. The tool checks the
+current revision in memory. Inspect `unsaved_changes` or reopen the saved
+project to check what persisted.
+
+- The result extends the full-page `schematic_review` payload with `page`,
+  `components` (values, library component UUIDs, default device UUIDs and
+  symbol poses) and `connectivity`. The latter lists pins by drawn segment,
+  label counts and unwired pins, including single-pin nets. A continuous
+  segment here covers only the selected sheet.
+- `erc` covers the project. It includes unapproved error, warning and hint
+  counts, approved count, metadata gaps, up to ten unapproved messages in
+  severity order and the omitted count. Incomplete metadata and partial
+  layout reviews propagate warnings and partial status. Unlike `erc_run`,
+  this check leaves the approval list unchanged. A complete response means
+  the check ran. Inspect the counts and limitations before accepting a design.
+- `render` contains image metadata. The MCP response includes a PNG image
+  block. Local `call design_review` and `call render` accept `--png FILE` to
+  create a new file, remove the inline image and return `result.png_path`.
+  An existing path fails without overwriting it. Batch results stay inline.

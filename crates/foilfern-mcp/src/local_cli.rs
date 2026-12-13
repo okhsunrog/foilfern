@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 
+use base64::Engine;
 use clap::Subcommand;
 use foilfern_mcp::{FoilfernMcp, local::LocalRunner};
 use serde::Deserialize;
@@ -24,6 +25,9 @@ pub enum Command {
         tool: String,
         #[arg(default_value = "{}")]
         json: String,
+        /// Write the image from design_review or render to a new file instead of printing base64.
+        #[arg(long, value_name = "FILE")]
+        png: Option<String>,
     },
     /// Execute a JSON array of {tool, arguments} calls in one session.
     Batch {
@@ -60,7 +64,7 @@ fn prepare(command: Command) -> Result<(Vec<Call>, bool), String> {
         Command::Tools { .. } | Command::Guide { .. } => {
             Err("Discovery commands do not execute tools.".into())
         }
-        Command::Call { tool, json } => {
+        Command::Call { tool, json, .. } => {
             let text = if json == "-" {
                 input("-")?
             } else if let Some(path) = json.strip_prefix('@') {
@@ -136,6 +140,26 @@ async fn invoke(runner: &LocalRunner, tool: &str, arguments: Map<String, Value>)
     }
 }
 
+fn extract_png(response: &mut Value, path: &str) -> Result<(), String> {
+    let blocks = response["content"]
+        .as_array_mut()
+        .ok_or("Missing MCP content")?;
+    let index = blocks
+        .iter()
+        .position(|v| v["type"] == "image" && v["mimeType"] == "image/png")
+        .ok_or("No PNG in the tool response")?;
+    let data = blocks[index]["data"].as_str().ok_or("Missing PNG data")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|e| e.to_string())?;
+    std::fs::File::create_new(path)
+        .and_then(|mut file| file.write_all(&bytes))
+        .map_err(|e| format!("cannot create PNG {path}: {e}"))?;
+    blocks.remove(index);
+    response["structuredContent"]["result"]["png_path"] = json!(path);
+    Ok(())
+}
+
 pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Result<bool, String> {
     match &command {
         Command::Tools { name } => {
@@ -166,6 +190,19 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
         }
         _ => {}
     }
+    let png = match &command {
+        Command::Call {
+            tool,
+            png: Some(path),
+            ..
+        } => {
+            if !matches!(tool.as_str(), "design_review" | "render") {
+                return Err("--png requires call design_review or call render".into());
+            }
+            Some(path.clone())
+        }
+        _ => None,
+    };
     // Parse the entire batch before executing its first operation.
     let (calls, continue_on_error) = tokio::task::spawn_blocking(move || prepare(command))
         .await
@@ -176,7 +213,7 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
         let mut success = true;
         for (index, call) in calls.into_iter().enumerate() {
             let mut arguments = Value::Object(call.arguments);
-            let response = match references(&mut arguments, &history) {
+            let mut response = match references(&mut arguments, &history) {
                 Ok(()) => {
                     // references only replaces nested values; the root started as an object.
                     let arguments = arguments.as_object().cloned()
@@ -185,6 +222,9 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
                 }
                 Err(error) => json!({"isError":true,"error":{"message":error}}),
             };
+            if let Some(path) = &png && response["isError"] != true {
+                extract_png(&mut response, path)?;
+            }
             emit(index, &call.tool, &response)?;
             let failed = response["isError"] == true;
             history.push(response);
