@@ -220,6 +220,38 @@ fn batch_stops_or_continues_and_validates_before_execution() {
 }
 
 #[test]
+fn long_help_includes_a_parseable_schematic_workflow() {
+    let output = run(&["--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    let example = help
+        .split("\n\n")
+        .find(|paragraph| paragraph.trim_start().starts_with('{'))
+        .unwrap();
+    serde_json::from_str::<foilfern_mcp::tools::design::DesignDocument>(example).unwrap();
+    let commands: Vec<_> = help
+        .lines()
+        .filter_map(|line| {
+            line.trim_start()
+                .strip_prefix("foilfern-mcp --project project call ")
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            "design_preview @design.json --patch layout.ffpatch --png draft.png",
+            "design_apply @apply.json --patch layout.ffpatch --save &&",
+            "design_review @review.json --png saved.png",
+        ]
+    );
+    assert!(
+        !String::from_utf8(run(&["-h"]).stdout)
+            .unwrap()
+            .contains("add_components")
+    );
+}
+
+#[test]
 fn local_discovery_matches_the_server_catalog_and_embedded_guides() {
     use foilfern_mcp::{FoilfernMcp, Session};
 

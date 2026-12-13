@@ -9,9 +9,36 @@ use foilfern_mcp::{McpState, Session, StandaloneHost};
 
 mod local_cli;
 
+const SCHEMATIC_HELP: &str = r#"Schematic quick start (existing sheet and library parts)
+  For an IC and nearby parts, write design.json like this. Replace the UUID
+  placeholders and use physical pad numbers as keys in connections.
+
+  {"version":1,"schematic":"Main","auto_layout":true,"add_components":{
+    "ic":{"designator":"U1","value":"IC","device":"<device UUID>",
+      "library_component":"<component UUID>","position":{"x":50.8,"y":50.8},
+      "connections":{"5":"VCC","8":"GND"}},
+    "cap":{"designator":"C1","value":"100n","device":"<device UUID>",
+      "library_component":"<component UUID>","connections":{"1":"VCC","2":"GND"}}
+  }}
+
+  Set only the IC position in mm. Auto layout creates nets, places support
+  parts and wires local signals with separate labeled GND stubs.
+  Use new output filenames outside the project. Set apply.json to {} and
+  review.json to {"schematic":"Main"}.
+
+  foilfern-mcp --project project call design_preview @design.json --patch layout.ffpatch --png draft.png
+
+  Inspect draft.png and response.structuredContent.result before saving.
+  Apply only your own trusted patch, then check the reopened sheet and PNG.
+
+  foilfern-mcp --project project call design_apply @apply.json --patch layout.ffpatch --save &&
+  foilfern-mcp --project project call design_review @review.json --png saved.png
+
+  More workflows: guide schematic. Full schema: tools design_preview."#;
+
 /// Foilfern tool server and local calls for LibrePCB-compatible projects and libraries.
 #[derive(Debug, Clone, Parser)]
-#[command(name = "foilfern-mcp", version, about)]
+#[command(name = "foilfern-mcp", version, about, after_long_help = SCHEMATIC_HELP)]
 struct Args {
     /// Workspace directory to open (created if it does not exist).
     #[arg(long, global = true)]
