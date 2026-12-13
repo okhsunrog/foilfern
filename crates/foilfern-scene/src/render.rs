@@ -236,6 +236,41 @@ pub fn render_schematic_region_with_transform(
     width: u32,
     height: u32,
 ) -> Result<(RgbaImage, Affine)> {
+    render_region(
+        scene.scene(),
+        false,
+        scene.background(),
+        (min, max),
+        (width, height),
+    )
+}
+
+/// Render a region in unmirrored board millimeters. The image and affine
+/// transform both reflect the selected side. Outside the requested rectangle
+/// the image contains only the board scene's background.
+pub fn render_board_region_with_transform(
+    scene: &BoardScene,
+    min: Point,
+    max: Point,
+    width: u32,
+    height: u32,
+) -> Result<(RgbaImage, Affine)> {
+    render_region(
+        scene.scene(),
+        scene.side() == BoardSide::Bottom,
+        scene.background(),
+        (min, max),
+        (width, height),
+    )
+}
+
+fn render_region(
+    scene: &Scene,
+    mirrored: bool,
+    background: Color,
+    (min, max): (Point, Point),
+    (width, height): (u32, u32),
+) -> Result<(RgbaImage, Affine)> {
     let bounds = Rect::new(min.x.to_mm(), min.y.to_mm(), max.x.to_mm(), max.y.to_mm());
     if bounds.width() <= 0. || bounds.height() <= 0. {
         return Err(Error::InvalidRegion);
@@ -245,9 +280,8 @@ pub fn render_schematic_region_with_transform(
         margin: 0.,
         background: None,
     };
-    let background = scene.background();
     let (mut image, view) =
-        render_scene_with_view(scene.scene(), Some(bounds), false, background, &options)?;
+        render_scene_with_view(scene, Some(bounds), mirrored, background, &options)?;
     let scale = view.scale();
     let x0 = (f64::from(width) - bounds.width() * scale) / 2.;
     let y0 = (f64::from(height) - bounds.height() * scale) / 2.;

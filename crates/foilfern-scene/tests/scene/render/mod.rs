@@ -243,8 +243,8 @@ fn mm_to_px_matches_drawn_centers_in_fitted_cropped_and_mirrored_images() {
         kurbo::{Affine, Circle, Point as P},
     };
     use foilfern_scene::{
-        render_board_scene_with_transform, render_schematic_region_with_transform,
-        render_schematic_scene_with_transform,
+        render_board_region_with_transform, render_board_scene_with_transform,
+        render_schematic_region_with_transform, render_schematic_scene_with_transform,
     };
     let markers = [
         (P::new(1.13, 9.84), [252, 50, 0]),
@@ -327,5 +327,42 @@ fn mm_to_px_matches_drawn_centers_in_fitted_cropped_and_mirrored_images() {
             render_board_scene_with_transform(&mut scene, &options).unwrap(),
             side == BoardSide::Bottom,
         );
+        check(
+            render_board_region_with_transform(
+                &scene,
+                Point::from_nm(-1_000_000, 1_000_000),
+                Point::from_nm(22_000_000, 12_000_000),
+                405,
+                353,
+            )
+            .unwrap(),
+            side == BoardSide::Bottom,
+        );
+        // The second marker falls in a letterbox bar, first horizontally
+        // and then vertically. Drawing over the full frame would leak it.
+        for (min, max, width, height) in [
+            (
+                Point::from_nm(0, 1_000_000),
+                Point::from_nm(14_000_000, 12_000_000),
+                560,
+                220,
+            ),
+            (
+                Point::from_nm(-1_000_000, 7_000_000),
+                Point::from_nm(22_000_000, 12_000_000),
+                460,
+                360,
+            ),
+        ] {
+            let (image, _) =
+                render_board_region_with_transform(&scene, min, max, width, height).unwrap();
+            let (colors, _) = image.data.as_chunks::<4>();
+            assert!(colors.iter().any(|p| p[..3] == markers[0].1));
+            assert!(!colors.iter().any(|p| p[..3] == markers[1].1));
+            assert!(matches!(
+                render_board_region_with_transform(&scene, max, min, width, height),
+                Err(foilfern_scene::Error::InvalidRegion),
+            ));
+        }
     }
 }

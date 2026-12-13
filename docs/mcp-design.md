@@ -251,8 +251,8 @@ Set `image_region` to `{"min":{"x":20,"y":-10},"max":{"x":60,"y":10}}`
 to request the same pair cropped to a rectangle in native sheet millimeters
 with positive Y up. Both axes must have positive extent. The output fits the
 region without stretching and fills any padding with the page background.
-The read-only `render` tool accepts the same `image_region` on a schematic
-target. It returns one image of the live sheet with the requested frame.
+The read-only `render` tool accepts the same `image_region` on schematic
+and board targets. It returns one image of the live model with the requested frame.
 
 The server captures the source under the session lock, then plans, checks and
 renders on the detached model. One design preview may run per server state.
@@ -2036,6 +2036,14 @@ Deferred insertion of tool definitions into a model's context is a client/host
 concern, as described in the official client best practices; no server tool
 profiles or session-based tool activation are provided. Schema or response
 reductions require a separate agreed change.
+
+For a close-up of a footprint, use the pad positions from `board_get` and
+give `render` a rectangle in board millimeters, for example
+`{"board":"0","side":"top","image_region":{"min":{"x":14,"y":8},"max":{"x":24,"y":14}}}`.
+Keep the same rectangle for `bottom` or `both`. Mirroring happens after
+selecting the area. The image keeps its aspect ratio and any padding
+contains only the background. The crop does not change board data or the
+scope of checks.
 
 `render.result.images` identifies each attachment and orientation. Board renders
 use the board's configured visible layers. `side:both` keeps one layer overlay

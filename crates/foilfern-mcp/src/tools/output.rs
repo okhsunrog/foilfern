@@ -165,16 +165,17 @@ pub struct RenderArgs {
     /// Image height in pixels (default 1200, max 4096).
     #[serde(default)]
     pub height: Option<u32>,
-    /// Crop to a rectangle in sheet millimeters, for schematic renders.
+    /// Crop to a rectangle in native sheet or board millimeters. Use the
+    /// same coordinates on both sides of the board.
     pub image_region: Option<SchematicRegion>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SchematicRegion {
-    /// Bottom-left corner in sheet millimeters.
+    /// Bottom-left corner in model millimeters, before mirroring.
     min: PointMm,
-    /// Top-right corner in sheet millimeters.
+    /// Top-right corner in model millimeters, before mirroring.
     max: PointMm,
 }
 
@@ -184,7 +185,7 @@ impl SchematicRegion {
         let max = self.max.to_point()?;
         if min.x >= max.x || min.y >= max.y {
             return Err(ToolError::invalid(
-                "The schematic region needs positive width and height.",
+                "The image region needs positive width and height.",
             ));
         }
         Ok((min, max))
@@ -520,11 +521,6 @@ pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
             RenderTarget::Schematic
         });
     let region = args.image_region.map(SchematicRegion::points).transpose()?;
-    if region.is_some() && target == RenderTarget::Board {
-        return Err(ToolError::invalid(
-            "image_region requires a schematic target.",
-        ));
-    }
     if target == RenderTarget::Schematic {
         let (index, _, sheet) = resolve::schematic(p, args.schematic.as_deref())?;
         return render_sheet(p, index, sheet, None, (width, height), region);
@@ -564,8 +560,11 @@ pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
             side,
             &foilfern_scene::ColorScheme::BOARD_DARK,
         )?;
-        let (frame, transform) =
-            foilfern_scene::render_board_scene_with_transform(&mut scene, &options)?;
+        let (frame, transform) = if let Some((min, max)) = region {
+            foilfern_scene::render_board_region_with_transform(&scene, min, max, width, height)?
+        } else {
+            foilfern_scene::render_board_scene_with_transform(&mut scene, &options)?
+        };
         image["mm_to_px"] = json!(transform.as_coeffs());
         (
             frame.to_png()?,

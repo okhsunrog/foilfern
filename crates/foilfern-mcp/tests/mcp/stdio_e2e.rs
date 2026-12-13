@@ -3164,7 +3164,7 @@ async fn stdio_design_preview_reports_resolved_erc_without_changing_approvals() 
     let invalid = call(
         &client,
         "render",
-        json!({"target":"board", "image_region":preview["image_region"]}),
+        json!({"target":"board", "image_region":{"min":{"x":1,"y":0},"max":{"x":1,"y":10}}}),
     )
     .await;
     assert_eq!(invalid.is_error, Some(true));
@@ -5692,6 +5692,31 @@ async fn stdio_render_distinguishes_layer_overlay_from_bottom_view() {
             .collect::<Vec<_>>();
         assert_eq!(pngs.len(), 1);
         images.push(pngs[0].data.clone());
+
+        let region = json!({"min":{"x":5.0,"y":-2.0},"max":{"x":25.0,"y":8.0}});
+        let crop = call(
+            &client,
+            "render",
+            json!({
+                "side": side, "image_region":region, "width":640, "height":480
+            }),
+        )
+        .await;
+        let cropped = &crop.structured_content.as_ref().unwrap()["result"];
+        assert_eq!(cropped["image_region"], region);
+        assert_eq!(cropped["images"][0]["side"], side);
+        assert_eq!(cropped["images"][0]["target"], "board");
+        // The same native rectangle maps to a centered 640 x 320 px viewport.
+        assert_eq!(
+            cropped["images"][0]["mm_to_px"],
+            if side == "bottom" {
+                json!([-32.0, 0.0, 0.0, -32.0, 800.0, 336.0])
+            } else {
+                json!([32.0, 0.0, 0.0, -32.0, -160.0, 336.0])
+            }
+        );
+        let clipped_png = crop.content.iter().find_map(|c| c.as_image()).unwrap();
+        assert_ne!(clipped_png.data, pngs[0].data);
     }
     assert_eq!(
         images[0], images[2],
