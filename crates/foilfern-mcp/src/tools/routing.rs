@@ -77,6 +77,9 @@ pub struct RoutingPrepareArgs {
     /// Net names or UUIDs to route first and protect from lower priority nets.
     #[serde(default)]
     pub critical_nets: Vec<String>,
+    /// Net names/UUIDs whose plane outlines grid routes and vias must avoid on all layers.
+    #[serde(default)]
+    pub avoid_plane_nets: Vec<String>,
     #[serde(default)]
     /// Reject if the current live revision differs.
     pub expected_revision: Option<u64>,
@@ -320,7 +323,7 @@ fn candidate_id(id: &str) -> ToolResult<Uuid> {
     })
 }
 
-fn critical_nets(project: &Project, keys: &[String]) -> ToolResult<Vec<NetRef>> {
+fn net_refs(project: &Project, keys: &[String]) -> ToolResult<Vec<NetRef>> {
     keys.iter()
         .map(|key| crate::resolve::net(project, key).map(|(id, _)| NetRef::Id(id)))
         .collect()
@@ -353,7 +356,8 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
     command.neck_down = args.neck_down.map(PadNeckDownArgs::command).transpose()?;
     command.pad_escape = args.pad_escape;
     command.congestion_history = args.congestion_history;
-    command.critical_nets = critical_nets(project, &args.critical_nets)?;
+    command.critical_nets = net_refs(project, &args.critical_nets)?;
+    command.avoid_plane_nets = net_refs(project, &args.avoid_plane_nets)?;
     Ok(command)
 }
 
@@ -880,6 +884,9 @@ pub struct RoutingDiagnoseArgs {
     /// Include exact-checked local pad exits in the access report.
     #[serde(default)]
     pub pad_escape: bool,
+    /// Project these nets' plane outlines onto all layers when probing access.
+    #[serde(default)]
+    pub avoid_plane_nets: Vec<String>,
     /// Carry obstacle-aware retry into suggested regional routing requests.
     #[serde(default)]
     pub detour_search: bool,
@@ -927,6 +934,7 @@ pub fn routing_diagnose(session: &Session, args: RoutingDiagnoseArgs) -> ToolRes
     )?;
     options.via_cost = via_cost(args.via_cost)?;
     options.pad_escape = args.pad_escape;
+    options.avoid_plane_nets = net_refs(p, &args.avoid_plane_nets)?;
     options.detour_search = args.detour_search;
     let extracted = extract_problem(p, board, &options, Some(&[net].into_iter().collect()))?;
     let problem = &extracted.problem;
@@ -1151,6 +1159,9 @@ pub struct RoutingEditRouteArgs {
     /// Net names or UUIDs to route first and protect from lower priority nets.
     #[serde(default)]
     pub critical_nets: Vec<String>,
+    /// Net names/UUIDs whose plane outlines grid routes and vias must avoid on all layers.
+    #[serde(default)]
+    pub avoid_plane_nets: Vec<String>,
 }
 
 impl RoutingEditRouteArgs {
@@ -1178,7 +1189,8 @@ impl RoutingEditRouteArgs {
         command.neck_down = self.neck_down.map(PadNeckDownArgs::command).transpose()?;
         command.pad_escape = self.pad_escape;
         command.congestion_history = self.congestion_history;
-        command.critical_nets = critical_nets(project, &self.critical_nets)?;
+        command.critical_nets = net_refs(project, &self.critical_nets)?;
+        command.avoid_plane_nets = net_refs(project, &self.avoid_plane_nets)?;
         Ok(command)
     }
 }

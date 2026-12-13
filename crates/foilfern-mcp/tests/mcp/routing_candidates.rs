@@ -232,6 +232,97 @@ fn pad_apertures_refuse_unselected_shared_pads_and_invalid_offsets() {
 }
 
 #[test]
+fn avoided_plane_outlines_protect_other_layers_and_explain_detours() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let options = json!({"nets":["A"],"layers":["top"],"avoid_plane_nets":["B"]});
+    let before = board_value(&session);
+    for net in ["B", "Unknown"] {
+        let result = routing::routing_prepare(
+            &mut session,
+            args(json!({"nets":["A"],"avoid_plane_nets":[net]})),
+        );
+        assert!(result.is_err(), "{net}");
+    }
+    assert_eq!(board_value(&session), before);
+    let mut request = json!({
+        "planes":[{"net":"B","layer":"bottom","connect_style":"solid",
+            "outline":[{"x":8,"y":6},{"x":12,"y":6},{"x":12,"y":14},{"x":8,"y":14}]}],
+        "vias":[{"label":"feed","net":"B","position":{"x":10,"y":12.5}}],
+        "traces":[{"layer":"top","from":"R1.2","to":{"via":"feed"},"width":0.25}],
+        "route":options
+    });
+    let job = routing::prepare_copper_job(&session, args(request.clone())).unwrap();
+    let staged = routing::finish_prepare(&mut session, routing::run_job(job).unwrap())
+        .unwrap()
+        .result;
+    assert_eq!(staged["route"]["routing"]["routed"], 1, "{staged:#}");
+    // Also route on an already saved outline. Search and diagnostics must
+    // agree on the object being protected, independent of the current fill.
+    request.as_object_mut().unwrap().remove("route");
+    let job = routing::prepare_copper_job(&session, args(request)).unwrap();
+    let base = routing::finish_prepare(&mut session, routing::run_job(job).unwrap())
+        .unwrap()
+        .result;
+    assert_eq!(base["validation"]["acceptable"], true, "{base:#}");
+    routing::routing_apply(&mut session, args(json!({"candidate":base["candidate"]}))).unwrap();
+    let plane = &base["copper"]["planes"][0]["uuid"];
+    let report = routing::routing_diagnose(
+        &session,
+        args(json!({"net":"A","probe_length":4.0,"avoid_plane_nets":["B"]})),
+    )
+    .unwrap()
+    .result;
+    assert!(
+        report["endpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|endpoint| {
+                endpoint["straight_probes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|probe| {
+                        let object = &probe["blocker"]["object"];
+                        object["kind"] == "plane" && &object["uuid"] == plane
+                    })
+            }),
+        "{report:#}"
+    );
+    let direct =
+        routing::routing_prepare(&mut session, args(json!({"nets":["A"],"layers":["top"]})))
+            .unwrap()
+            .result;
+    let protected = routing::routing_prepare(&mut session, args(options))
+        .unwrap()
+        .result;
+    assert_eq!(protected["validation"]["acceptable"], true, "{protected:#}");
+    assert_eq!(protected["routing"]["routed"], 1);
+    assert!(
+        protected["routing"]["traces"].as_u64().unwrap()
+            > direct["routing"]["traces"].as_u64().unwrap()
+    );
+    routing::routing_apply(
+        &mut session,
+        args(json!({"candidate":protected["candidate"]})),
+    )
+    .unwrap();
+    let after = foilfern_mcp::tools::layout::board_get(&session, Default::default())
+        .unwrap()
+        .result;
+    assert!(
+        after["traces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["net"] == "A")
+            .flat_map(|t| [&t["from"], &t["to"]])
+            .any(|end| !(6.0..=14.0).contains(&end["position"]["y"].as_f64().unwrap()))
+    );
+}
+
+#[test]
 fn planned_planes_use_the_final_fill_and_commit_with_other_copper() {
     let temp = tempfile::tempdir().unwrap();
     let mut session = board_session(temp.path());

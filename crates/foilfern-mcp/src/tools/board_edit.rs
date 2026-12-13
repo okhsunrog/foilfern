@@ -1491,6 +1491,7 @@ pub(crate) fn builtin_command(
         congestion_history: false,
         order: None,
         critical_nets: Vec::new(),
+        avoid_plane_nets: Vec::new(),
         region: None,
     })
 }

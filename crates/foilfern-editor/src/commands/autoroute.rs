@@ -17,8 +17,8 @@
 //! - obstacles: pads without net (and the pad shapes on further layers),
 //!   traces, vias without net, copper polygons, circles and stroke texts,
 //!   and "no copper" keepout zones; holes and via/pad drills as holes;
-//! - planes are no obstacles: they are filled around the new copper when
-//!   they are rebuilt, and they connect their own net through the air wires;
+//! - planes normally refill around new copper. An explicit avoidance list
+//!   projects selected plane outlines onto every layer for this search;
 //! - rules: the board's DRC settings (clearances, minimum widths, drills),
 //!   the design rules (default trace width, via drill and annular ring) and
 //!   the net classes, plus a small safety margin on all clearances
@@ -139,6 +139,10 @@ pub struct Autoroute {
     /// Nets routed first and protected from rip-up by other nets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub critical_nets: Vec<NetRef>,
+    /// Keep grid routes and vias out of the projected outlines of these
+    /// nets' planes on all layers, including the space below switch nodes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avoid_plane_nets: Vec<NetRef>,
     /// Limits new copper to a rectangular region.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<RoutingBounds>,
@@ -627,6 +631,7 @@ pub enum RoutingObjectKind {
     Circle,
     StrokeText,
     Zone,
+    Plane,
 }
 
 /// Identity of routing geometry in the board or its placed footprint.
@@ -951,6 +956,42 @@ impl Builder<'_> {
         self.obstacle_objects.push(object);
     }
 
+    /// Reserve whole outlines, including voids in the current fill. Rebuilding
+    /// a plane can move those voids, and other layers can couple to it.
+    fn avoid_planes(&mut self, project: &Project, board: &Board, nets: &[NetRef]) -> Result<()> {
+        let wanted = nets
+            .iter()
+            .map(|net| resolve::required_net(project, net))
+            .collect::<Result<BTreeSet<_>>>()?;
+        let mut found = BTreeSet::new();
+        for plane in board.planes().values() {
+            let Some(net) = plane.net().filter(|id| wanted.contains(id)) else {
+                continue;
+            };
+            let points = polygon_points(plane.outline());
+            if points.len() < 3 {
+                return Err(Error::InvalidArgument(format!(
+                    "Cannot avoid plane {} with an incomplete outline.",
+                    plane.uuid()
+                )));
+            }
+            let mut obstacle = Obstacle::keepout(Shape::Polygon(points), LayerScope::All);
+            obstacle.clearance = self.clearance(*plane.min_clearance_to_copper());
+            self.add_obstacle(
+                obstacle,
+                RoutingObject::new(RoutingObjectKind::Plane, plane.uuid(), None),
+            );
+            found.insert(net);
+        }
+        if let Some(net) = wanted.difference(&found).next() {
+            return Err(Error::InvalidArgument(format!(
+                "No plane to avoid on this board for net '{}'.",
+                resolve::net_name(project, Some(*net))
+            )));
+        }
+        Ok(())
+    }
+
     fn add_hole(&mut self, shapes: Vec<Shape>, plated: bool, object: RoutingObject) {
         for shape in shapes {
             self.problem.add_hole(Hole { shape, plated });
@@ -1218,6 +1259,9 @@ fn extract_with_branches(
         copper_layers: &copper_layers,
     };
     builder.problem.region = region;
+    if !options.avoid_plane_nets.is_empty() {
+        builder.avoid_planes(p, b, &options.avoid_plane_nets)?;
+    }
 
     // Board items.
     for polygon in &data.polygons {

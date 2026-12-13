@@ -1485,6 +1485,34 @@ Candidate validation reports new DRC warnings by identity as well as errors.
 Review warnings such as undersized drills before applying; warnings alone
 do not block a candidate.
 
+#### Keep signal routes away from power planes
+
+`avoid_plane_nets` takes net names or UUIDs. The builtin grid search treats
+every plane outline of those nets as a keepout for new traces and through
+vias on **all** copper layers. For example, an internal signal can detour
+around a switching node on the top layer. The clearance includes the
+plane's own copper clearance. The search uses the entire outline, including
+voids in the present fill. It rejects a selected net without a plane on the
+target board. Selecting a board-wide reference plane can block all routes.
+
+```json
+{
+  "nets": ["SDA", "SCL"],
+  "layers": ["top_cu", "in2_cu"],
+  "avoid_plane_nets": ["SW1", "SW2"],
+  "pad_escape": true,
+  "grid_pitch": 0.125
+}
+```
+
+The option applies to `routing_prepare`, comparisons, staged routing and the
+`route` continuation of copper or placement edits. In `routing_diagnose`,
+a straight probe blocked by an avoided plane reports its UUID with
+`object.kind` set to `plane`. The setting is local to the search. It leaves
+existing copper, explicit edits and board rules unchanged. Omit the list
+for normal refill around new routes. Check the finished fills and return
+paths after routing.
+
 #### Widen a path after a narrow escape
 
 Each explicit trace may specify `segment_widths` in mm, ordered from

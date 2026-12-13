@@ -521,6 +521,7 @@ pub(super) fn suggest(
                 "via_size":options.via_size.map(|value| value.to_mm()),
                 "via_cost":options.via_cost.map(|value| value.to_mm()),
                 "pad_escape":options.pad_escape,
+                "avoid_plane_nets":options.avoid_plane_nets,
                 "search_evidence":true,
                 "detour_search": options.detour_search,
             },
