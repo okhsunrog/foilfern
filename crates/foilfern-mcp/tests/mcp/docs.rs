@@ -816,6 +816,80 @@ fn land_rows_preserve_split_pad_stencil_and_review_after_installation() {
 }
 
 #[test]
+fn joined_terminal_is_one_custom_pad_with_separate_paste_and_exact_outline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut spec = leaded_spec(base);
+    spec["footprint"]["join"] = json!(["EP"]);
+    spec["footprint"]["lands"][2] = json!({
+        "pads":"EP,EP","at_mm":[0.,-0.1],"radius_mm":0,"step_mm":[1,0],"size_mm":[0.4,0.6],
+        "mask_margin_mm":0.04,"paste":0.01
+    });
+    // The part is rotated by +90 degrees into drawing axes. Supply the
+    // independently dimensioned rectangles in a different order.
+    spec["reference"]["land_pattern"]["pads"]["EP"] =
+        json!([[0.1, 1, 0.6, 0.4], [-1, 0.5, 1.6, 1.6], [0.1, 0, 0.6, 0.4]]);
+    for (path, bad) in [
+        ("/footprint/join", json!(["EP", "EP"])),
+        ("/footprint/join", json!(["1"])),
+        ("/footprint/join", json!(["OTHER"])),
+        ("/footprint/lands/2/at_mm", json!([0, -0.100001])),
+        ("/footprint/lands/2/paste", json!("auto")),
+        ("/footprint/lands/2/radius_mm", json!(0.02)),
+        ("/footprint/lands/2/mask_margin_mm", json!(0.05)),
+    ] {
+        let mut wrong = spec.clone();
+        *wrong.pointer_mut(path).unwrap() = bad;
+        let ans = call(base, "part_create_preview", wrong, 0);
+        assert_eq!(ans["outcome"], "failed", "{path}: {ans}");
+    }
+    let mut wrong = spec.clone();
+    // The bounding box is unchanged. Moving a tab must still block install.
+    wrong["reference"]["land_pattern"]["pads"]["EP"][0][1] = json!(1.001);
+    let bad = call(base, "part_create_preview", wrong, 0);
+    assert_eq!(
+        bad["result"]["validation"]["differences"][0]["kind"], "joined_copper",
+        "{bad}"
+    );
+    assert!(bad["result"]["apply"].is_null());
+    let review = call(base, "part_create_preview", spec.clone(), 0);
+    let r = &review["result"];
+    assert_eq!(r["physical_pad_count"], 4, "{review}");
+    assert_eq!(r["stencil_window_count"], 6);
+    assert_eq!(r["validation"]["status"], "matches_reference", "{review}");
+    let applied = call(base, "part_create_apply", r["apply"].clone(), 0);
+    assert_eq!(applied["result"]["installed"], true, "{applied}");
+    let opened = call(
+        base,
+        "library_element",
+        json!({"uuid":r["device"],"kind":"device"}),
+        0,
+    );
+    let fp = &opened["result"]["footprints"][0];
+    let pad = &fp["pads"][3];
+    assert_eq!(pad["name"], "EP");
+    assert_eq!(pad["shape"], "custom");
+    assert_eq!(pad["position"], json!({"x":0.5,"y":1.0}));
+    assert_eq!(pad["custom_outline"].as_array().unwrap().len(), 12);
+    assert_eq!(pad["solder_paste"], "off");
+    assert_eq!(fp["mask_polygons"].as_array().unwrap().len(), 6);
+    let check = call(
+        base,
+        "part_validate",
+        json!({
+            "device":r["device"],"directory":spec["directory"],"reference":spec["reference"]
+        }),
+        0,
+    );
+    assert_eq!(check["result"]["status"], "matches_reference", "{check}");
+    assert_eq!(check["result"]["copper"]["sites"], 4);
+    assert_eq!(
+        check["result"]["copper"]["exact_joined_outlines"],
+        json!(["EP"])
+    );
+}
+
+#[test]
 fn leaded_creation_rejects_bad_rows_or_apertures_and_blocks_mismatches() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();

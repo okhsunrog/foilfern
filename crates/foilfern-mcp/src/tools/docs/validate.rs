@@ -334,7 +334,7 @@ impl Snapshot {
         result["differences"] = json!(differences);
         result["unchecked"] = json!(unchecked);
         result["scope"] = json!(
-            "Pad-to-signal names and specified top SMT copper centers and sizes only. No verification of transcription, variant choice, symbol artwork, electrical intent, pad shape, mask, paste or 3D model."
+            "Pad-to-signal names, specified top SMT copper centers and sizes, and any listed exact joined outlines. No verification of transcription, variant choice, symbol artwork, electrical intent, other pad shapes, mask, paste or 3D model."
         );
         if self.editable
             && matched == self.pins.len()

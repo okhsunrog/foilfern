@@ -3352,6 +3352,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
+ "clipper",
  "env_logger",
  "foilfern-core",
  "foilfern-editor",

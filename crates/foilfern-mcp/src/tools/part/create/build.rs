@@ -300,11 +300,15 @@ pub(super) fn build(
                 ids.generate(),
                 site.position,
                 Angle::DEG0,
-                PadShape::RoundedRect,
+                if site.outline.is_some() {
+                    PadShape::Custom
+                } else {
+                    PadShape::RoundedRect
+                },
                 site.size[0],
                 site.size[1],
                 site.radius,
-                Path::default(),
+                site.outline.clone().unwrap_or_default(),
                 MaskConfig::Manual(site.mask),
                 site.paste,
                 width(0)?,
@@ -327,7 +331,7 @@ pub(super) fn build(
                 ));
                 mask_count += 1;
             }
-            let single_window = if site.windows.len() == 1 {
+            let single_window = if site.windows.len() == 1 && site.outline.is_none() {
                 Some(aperture_id(
                     footprint.uuid(),
                     copper.uuid(),

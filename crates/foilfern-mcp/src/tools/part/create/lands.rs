@@ -24,6 +24,11 @@ pub(super) struct Footprint {
     marker_mm: Option<[f64; 2]>,
     /// Top lands. Repeat a number at different locations for a split package pad.
     lands: Vec<Row>,
+    /// Names of continuous terminals made of edge-touching rectangles.
+    /// Each becomes one custom SMT pad anchored at its first rectangle.
+    /// Use a common mask margin and explicit paste settings for these rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    join: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -94,6 +99,7 @@ pub(super) struct Layout {
 
 pub(super) struct Site {
     pub position: Point,
+    pub outline: Option<Path>,
     pub size: [PositiveLength; 2],
     pub radius: UnsignedLimitedRatio,
     pub mask: Length,
@@ -240,6 +246,7 @@ impl Row {
         };
         Ok(Site {
             position,
+            outline: None,
             size: dims,
             radius: ratio(corner, minor)?,
             mask,
@@ -285,6 +292,56 @@ fn expand(group: &str) -> ToolResult<Vec<String>> {
         }
     }
     Ok(pads)
+}
+
+fn join_lands(sites: &mut Vec<Site>, remaining: &mut usize) -> ToolResult<()> {
+    let Some(first) = sites.first() else {
+        return Err(invalid("Missing lands to join."));
+    };
+    let mut windows = Vec::new();
+    let mut rects = Vec::new();
+    for site in sites.iter() {
+        if site.drill.is_some()
+            || site.radius.to_normalized() != 0.
+            || site.mask_window.is_some()
+            || site.mask != first.mask
+            || site.mask.to_nm() < 0
+        {
+            return Err(invalid(
+                "Join only rectangular SMT lands with the same non-negative mask_margin_mm.",
+            ));
+        }
+        let [w, h] = site.size.map(|d| d.to_nm());
+        rects.push([site.position.x.to_nm(), site.position.y.to_nm(), w, h]);
+        match site.paste {
+            MaskConfig::Automatic => {
+                return Err(invalid("Use explicit paste settings for each joined land."));
+            }
+            MaskConfig::Off => windows.extend_from_slice(&site.windows),
+            MaskConfig::Manual(inset) => {
+                if inset.to_nm() < 0 || *remaining == 0 {
+                    return Err(invalid(
+                        "Joined lands need non-negative paste insets, up to 4096 apertures per footprint.",
+                    ));
+                }
+                *remaining -= 1;
+                let [width, height] = site.size.map(|d| PositiveLength::new(*d - inset - inset));
+                windows.push(
+                    Path::centered_rect(width?, height?, UnsignedLength::ZERO)
+                        .translated(site.position),
+                );
+            }
+        }
+    }
+    let polygon = crate::tools::joined_copper::outline(&rects)?;
+    let mut outline = foilfern_core::utils::clipper_helpers::path_from_clipper(&polygon);
+    outline.open();
+    let local = outline.translated(-first.position);
+    sites.truncate(1);
+    sites[0].outline = Some(local);
+    sites[0].paste = MaskConfig::Off;
+    sites[0].windows = windows;
+    Ok(())
 }
 
 impl Footprint {
@@ -353,6 +410,12 @@ impl Footprint {
                 center += step;
             }
         }
+        for name in self.join.iter().flatten() {
+            let sites = pads
+                .get_mut(name)
+                .ok_or_else(|| ToolError::invalid(format!("Unknown joined pad {name}.")))?;
+            join_lands(sites, &mut remaining)?;
+        }
         let assembly = if drills == 0 {
             AssemblyType::Smt
         } else if drills == count {
@@ -401,6 +464,7 @@ impl Layout {
                     name,
                     vec![Site {
                         position,
+                        outline: None,
                         size: [diameter; 2],
                         radius,
                         mask: g.expansion,

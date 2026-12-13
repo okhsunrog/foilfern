@@ -10,6 +10,7 @@ pub mod design_rules;
 pub mod docs;
 pub mod ground_reference;
 pub mod import;
+mod joined_copper;
 pub mod layout;
 pub mod library;
 pub mod library_edit;

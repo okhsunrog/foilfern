@@ -9,6 +9,7 @@ use crate::{
     units::{length, mm},
 };
 use foilfern_core::geometry::{ComponentSide, PadShape};
+use foilfern_core::types::Point;
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +28,7 @@ pub(super) struct Pattern {
     tolerance_mm: f64,
     /// Pad number to [center x, center y, copper width, copper height] in drawing axes, mm.
     /// For a split pad supply a list of rectangles, one per physical site.
+    /// A single custom SMT pad is checked against their exact joined outline.
     pads: BTreeMap<String, Sites>,
 }
 
@@ -45,21 +47,22 @@ pub(super) enum CopperIssue {
     UnsupportedGeometry,
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct Geometry {
     rect: [f64; 4],
     turns: i32,
+    /// Custom copper in native footprint axes, in nanometers.
+    outline: Option<Vec<Point>>,
 }
 
 impl Geometry {
-    fn in_drawing(self, turns: i32) -> [f64; 4] {
+    fn in_drawing(&self, turns: i32) -> [f64; 4] {
         let [x, y, w, h] = self.rect;
         let (x, y) = rotate(x, y, turns);
         let (w, h) = dimensions(w, h, turns + self.turns);
         [x, y, w, h]
     }
 
-    fn in_native(self, expected: [f64; 4], turns: i32) -> Value {
+    fn in_native(&self, expected: [f64; 4], turns: i32) -> Value {
         let [x, y, w, h] = expected;
         let (x, y) = rotate(x, y, -turns);
         let (width, height) = dimensions(w, h, turns + self.turns);
@@ -88,14 +91,34 @@ impl Geometry {
         {
             let p = item.pad();
             let angle = p.rotation().to_micro_deg();
-            if p.shape() == PadShape::Custom
-                || p.is_tht()
-                || p.component_side() != ComponentSide::Top
-                || angle % 90_000_000 != 0
-            {
+            if p.is_tht() || p.component_side() != ComponentSide::Top || angle % 90_000_000 != 0 {
                 return Err(CopperIssue::UnsupportedGeometry);
             }
+            let outline = if p.shape() == PadShape::Custom {
+                let mut vertices = p.custom_shape_outline().vertices();
+                if vertices.len() > 8193
+                    || vertices.len() < 3
+                    || vertices
+                        .iter()
+                        .any(|v| v.angle.to_micro_deg() != 0 || !bounded(v.pos))
+                    || !bounded(p.position())
+                {
+                    return Err(CopperIssue::UnsupportedGeometry);
+                }
+                if p.custom_shape_outline().is_closed() {
+                    vertices = &vertices[..vertices.len() - 1];
+                }
+                Some(
+                    vertices
+                        .iter()
+                        .map(|v| v.pos.rotated(p.rotation(), Point::ORIGIN) + p.position())
+                        .collect(),
+                )
+            } else {
+                None
+            };
             sites.push(Self {
+                outline,
                 rect: [
                     mm(p.position().x),
                     mm(p.position().y),
@@ -111,6 +134,48 @@ impl Geometry {
             Ok(sites)
         }
     }
+}
+
+fn bounded(p: Point) -> bool {
+    [p.x, p.y]
+        .iter()
+        .all(|v| v.to_nm().unsigned_abs() <= 2_000_000_000)
+}
+
+/// Require the full boundary, up to starting vertex and winding direction.
+/// A custom pad's stored width and height do not describe its copper.
+fn outline_matches(points: &[Point], turns: i32, reference: &[[i64; 4]]) -> bool {
+    let Ok(boundary) = crate::tools::joined_copper::outline(reference) else {
+        return false;
+    };
+    if points.len() != boundary.len() || points.is_empty() {
+        return false;
+    }
+    let actual: Vec<_> = points
+        .iter()
+        .map(|p| {
+            let (x, y) = (p.x.to_nm(), p.y.to_nm());
+            let (x, y) = match turns.rem_euclid(4) {
+                0 => (x, y),
+                1 => (-y, x),
+                2 => (-x, -y),
+                _ => (y, -x),
+            };
+            clipper::IntPoint::new(x, y)
+        })
+        .collect();
+    let Some(offset) = boundary.iter().position(|v| *v == actual[0]) else {
+        return false;
+    };
+    let n = boundary.len();
+    actual
+        .iter()
+        .enumerate()
+        .all(|(i, p)| *p == boundary[(offset + i) % n])
+        || actual
+            .iter()
+            .enumerate()
+            .all(|(i, p)| *p == boundary[(offset + n - i) % n])
 }
 
 impl Pattern {
@@ -215,6 +280,7 @@ impl Snapshot {
         let mut patch = BTreeMap::new();
         let mut checked_pads = 0;
         let mut checked_sites = 0;
+        let mut joined = Vec::new();
         let Some(pattern) = &r.land_pattern else {
             unchecked.push(json!({"kind":"no_land_pattern"}));
             return Ok((0, patch));
@@ -249,13 +315,39 @@ impl Snapshot {
                 }
                 Ok(measured) => measured,
             };
+            if measured.iter().any(|g| g.outline.is_some()) {
+                if let (
+                    [
+                        Geometry {
+                            outline: Some(vertices),
+                            ..
+                        },
+                    ],
+                    Sites::Split(expected),
+                ) = (measured.as_slice(), sites)
+                {
+                    if !outline_matches(vertices, turns, &reference) {
+                        let xy: Vec<_> = vertices
+                            .iter()
+                            .map(|p| rotate(mm(p.x), mm(p.y), turns))
+                            .collect();
+                        differences.push(json!({"pad":name,"kind":"joined_copper","actual_outline":xy,"expected":expected,"page":pattern.page}));
+                    }
+                    joined.push(name);
+                    checked_pads += 1;
+                    checked_sites += 1;
+                } else {
+                    unchecked.push(json!({"pad":name,"kind":CopperIssue::UnsupportedGeometry}));
+                }
+                continue;
+            }
             match sites {
                 Sites::Single(_) if measured.len() != 1 => {
                     unchecked.push(json!({"pad":name,"kind":CopperIssue::MultiplePhysicalPads,"sites":measured.len()}));
                     continue;
                 }
                 Sites::Single(expected) => {
-                    let geometry = measured[0];
+                    let geometry = &measured[0];
                     let actual = geometry.in_drawing(turns);
                     let mut fields = Vec::new();
                     let mut proposed = actual;
@@ -288,6 +380,9 @@ impl Snapshot {
         result["copper"] = json!({"checked":checked_pads,"sites":checked_sites,"rotation_deg":pattern.rotation_deg,
             "document":doc.source.id,"sha256":doc.sha256,"pdf":doc.source.pdf(),"revision":doc.source.revision,
             "page":pattern.page,"tolerance_mm":pattern.tolerance_mm});
+        if !joined.is_empty() {
+            result["copper"]["exact_joined_outlines"] = json!(joined);
+        }
         Ok((checked_pads, patch))
     }
 }
@@ -298,10 +393,12 @@ mod tests {
     #[test]
     fn compare_split_lands_in_drawing_axes_requires_one_distinct_site_per_rectangle() {
         let a = Geometry {
+            outline: None,
             rect: [1., 2., 0.4, 0.8],
             turns: 1,
         };
         let b = Geometry {
+            outline: None,
             rect: [1., 3., 0.4, 0.8],
             turns: 0,
         };

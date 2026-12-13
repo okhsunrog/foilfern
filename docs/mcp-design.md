@@ -2033,6 +2033,26 @@ Rectangular bounds of distinct pads must be disjoint. Sites of one pad
 may touch. `marker_mm` draws a 0.30 mm diameter dot. The courtyard extends
 0.25 mm past the combined body and copper bounds on both sides.
 
+For a single continuous terminal with integral fingers, add
+`"join":["EP"]` inside `footprint`. Use the same pad identifier on the
+body and the fingers. The first rectangle supplies the routing anchor
+and pad function. All its rectangles must form one outline without
+holes, overlaps or corner-only connections. Use square corners, the
+same nonnegative mask margin and explicit paste settings. Numeric
+insets must be nonnegative. The generator keeps each stencil aperture
+as a separate polygon. The resulting custom SMT pad has one anchor
+for air wires and routing. Separate sites still get separate anchors
+when omitted from `join`.
+
+Inspect `custom_outline` in `library_element`. Vertices are in pad-local
+millimeters, with the origin at the routing anchor. For `part_validate`,
+supply the rectangles from the drawing as a list in the pad reference.
+A single custom pad must match their entire boundary exactly, including
+the positions of the fingers. No coordinate tolerance is applied to
+that boundary. See `copper.exact_joined_outlines`. Ordinary split pads
+retain their one-to-one site comparison and tolerance. Confirm the
+separate mask and stencil output before fabrication.
+
 - A positive `mask_margin_mm` expands each edge. A positive numeric
   `paste` shrinks each edge. Use `0` for a 1:1 aperture, `"auto"` for
   board settings, or `"off"` to disable paste. A centered plated drill

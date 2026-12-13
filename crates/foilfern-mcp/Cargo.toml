@@ -27,6 +27,7 @@ alphanumeric-sort = "1.5.8"
 axum = { version = "0.8.9", optional = true }
 base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive"] }
+clipper = { version = "0.1.0", path = "../clipper" }
 env_logger = "0.11.11"
 foilfern-core = { version = "0.1.0", path = "../foilfern-core" }
 foilfern-editor = { version = "0.1.0", path = "../foilfern-editor" }

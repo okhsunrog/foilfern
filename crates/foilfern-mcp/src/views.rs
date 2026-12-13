@@ -95,7 +95,7 @@ pub fn pad_geometry(pad: &Pad, position: Point, rotation: Angle) -> Value {
         })
         .collect();
     let drill = pad.holes().iter().next().map(|h| mm(h.diameter()));
-    json!({
+    let mut details = json!({
         "position": point(position),
         "rotation": angle(rotation),
         "shape": pad.shape().to_str(),
@@ -110,7 +110,12 @@ pub fn pad_geometry(pad: &Pad, position: Point, rotation: Angle) -> Value {
         "solder_paste": mask(pad.solder_paste_config()),
         "drill": drill,
         "holes": holes,
-    })
+    });
+    if pad.shape() == foilfern_core::geometry::PadShape::Custom {
+        // The native outline is local to the pad, before rotation or mirroring.
+        details["custom_outline"] = path(pad.custom_shape_outline());
+    }
+    details
 }
 
 /// Natural, case-insensitive string order ("R2" < "R10"), like the
