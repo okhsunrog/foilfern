@@ -320,3 +320,12 @@ In `before-label` (same binary as the blind tests), 13 of 16 passed.
 Clock at 180 and 270 degrees had a label touching another wire. Buck at
 180 degrees had a label on the inductor artwork. All three still passed
 electrical connectivity and segment checks.
+
+The follow-up release binary at `target/release/foilfern-mcp` (9ac7522
+plus the label slide change, API 69, SHA-256
+`8948a80181de2d1155a762856d593d7997aeaa6d4ef6f55f2b2ea20adc8d9f10`)
+passed all 16 cases twice (`after-label` and `repeat`). Each of the three
+failing rotations now records a single label move in the selected diff.
+The two saved blind preview requests were replayed on this binary in
+`final-clock` and `final-buck` with unchanged lengths and zero crossings.
+The blind session times above belong to the earlier build.

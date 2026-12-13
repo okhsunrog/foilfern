@@ -36,6 +36,7 @@ use crate::editor::{Command, Transaction};
 use crate::error::{Error, Result};
 
 mod readability;
+pub use readability::slide_new_labels;
 
 /// Placement grid of the symbols.
 const GRID: Length = Length::new(2_540_000);

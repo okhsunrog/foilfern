@@ -1204,6 +1204,10 @@ fn prepare_one(
                     "before":views::point(before),"after":views::point(after)}));
                 }
             }
+            let existing_segments = if doc.auto_layout && !created.is_empty() {
+                Some(tx.project().schematic(page).ok_or_else(|| ToolError::not_found("Schematic not found."))?
+                    .net_segments().keys().copied().collect())
+            } else { None };
             place_anchors(
                 tx,
                 page,
@@ -1234,6 +1238,12 @@ fn prepare_one(
                 if command.segments_to_replace(tx.project())?.is_some() {
                     tx.run(command)?;
                     added.push(change);
+                }
+            }
+            if let Some(existing) = existing_segments {
+                checkpoint(Stage::Check)?;
+                for (segment, label) in foilfern_editor::commands::slide_new_labels(tx, page, &existing)? {
+                    added.push(json!({"field":"label_position","segment":segment,"label":label}));
                 }
             }
             if !explicit.is_empty() {

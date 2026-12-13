@@ -1869,3 +1869,8 @@ page defects, annotation overlaps, crossings, total wire length in micrometers,
 bends and off-grid junctions plus labels. The first equal candidate wins.
 The regular diff and review findings describe the winner. Review it before
 apply, since a best available placement can still have defects.
+
+Before scoring a newly wired candidate, the planner can slide overlapping
+net labels along lines of the same segment. It limits this repair to newly
+drawn segments, keeps wire geometry fixed, and reports the segment and label
+IDs in a `label_position` diff entry. Explicit layout requests skip this step.

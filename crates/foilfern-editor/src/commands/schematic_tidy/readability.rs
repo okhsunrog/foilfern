@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foilfern_core::geometry::NetLineAnchor;
 use foilfern_core::project::{
-    Mutation, NetSegmentRef, SchematicId, SchematicMutation, SymbolArtwork, SymbolId, SymbolRef,
+    Mutation, NetSegmentId, NetSegmentRef, SchematicId, SchematicMutation, SymbolArtwork, SymbolId,
+    SymbolRef,
 };
 use foilfern_core::types::{Length, Point, Uuid};
 use foilfern_scene::foilfern_canvas::{SelectionMode, convert};
@@ -35,7 +36,7 @@ pub(super) fn polish(tx: &mut Transaction<'_>, page: SchematicId) -> Result<Vec<
                         move_field(tx, page, &scene, symbol, text)?
                     }
                     Annotation::NetLabel(segment, label) => {
-                        move_label(tx, page, &scene, segment, label)?
+                        move_label(tx, page, &scene, segment, label, true)?
                             || super::super::wiring::repair_label_stub(tx, page, segment)?
                     }
                     Annotation::Wire(segment, _) => {
@@ -159,12 +160,46 @@ fn move_field(
     Ok(false)
 }
 
+/// Slide colliding labels on newly drawn wires only. Never change the wire
+/// geometry, existing labels, fields, or symbol artwork during local placement.
+pub fn slide_new_labels(
+    tx: &mut Transaction<'_>,
+    page: SchematicId,
+    existing: &BTreeSet<NetSegmentId>,
+) -> Result<Vec<(NetSegmentId, Uuid)>> {
+    let mut scene = SchematicScene::build(tx.project(), page, &ColorScheme::SCHEMATIC_LIGHT)?;
+    let mut moved = Vec::new();
+    let mut attempted = BTreeSet::new();
+    loop {
+        let target = annotation_overlaps(&scene, None)
+            .into_iter()
+            .flat_map(|conflict| [conflict.first, conflict.second])
+            .find_map(|annotation| match annotation {
+                Annotation::NetLabel(segment, label)
+                    if !existing.contains(&segment) && attempted.insert((segment, label)) =>
+                {
+                    Some((segment, label))
+                }
+                _ => None,
+            });
+        let Some((segment, label)) = target else {
+            break;
+        };
+        if move_label(tx, page, &scene, segment, label, false)? {
+            moved.push((segment, label));
+            scene = SchematicScene::build(tx.project(), page, &ColorScheme::SCHEMATIC_LIGHT)?;
+        }
+    }
+    Ok(moved)
+}
+
 fn move_label(
     tx: &mut Transaction<'_>,
     page: SchematicId,
     scene: &SchematicScene,
     segment: foilfern_core::project::NetSegmentId,
     uuid: Uuid,
+    extend_stub: bool,
 ) -> Result<bool> {
     let sheet = tx
         .project()
@@ -232,6 +267,9 @@ fn move_label(
                 return Ok(true);
             }
         }
+    }
+    if !extend_stub {
+        return Ok(false);
     }
     // Lengthen a terminal stub when its original line offers no free label
     // position. Pin anchors and the segment's connected membership stay fixed.
