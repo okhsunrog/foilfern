@@ -7,6 +7,7 @@ from pathlib import Path
 
 from loop import audit, batch, scenarios
 from measure import measure
+from power import power_stage
 
 
 def session_metrics(lines):
@@ -67,6 +68,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("requests", nargs="*", type=Path)
     tasks = scenarios(True)
+    tasks["power"] = power_stage()
     parser.add_argument("--task", choices=tasks, default="combined")
     parser.add_argument("--events", type=Path, help="Single-turn CLI JSONL event log")
     args = parser.parse_args()

@@ -7,6 +7,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 
 from loop import scenarios
+from power import power_stage
 
 
 def prompt(parts):
@@ -32,6 +33,7 @@ def prompt(parts):
 
 def main():
     tasks = scenarios(True)
+    tasks["power"] = power_stage()
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("library", type=Path)

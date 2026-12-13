@@ -8,6 +8,8 @@ import subprocess
 from copy import deepcopy
 from pathlib import Path
 
+from power import power_stage
+
 CASES = {
     "dec1": ("C5",),
     "dec5": ("C9",),
@@ -371,7 +373,14 @@ def main():
         action="store_true",
         help="Run preview, apply and review in separate processes and compare PNGs.",
     )
+    parser.add_argument(
+        "--power",
+        action="store_true",
+        help="Include the 15-part PMIC exercise with --auto-layout.",
+    )
     args = parser.parse_args()
+    if args.power and not args.auto_layout:
+        parser.error("--power requires --auto-layout")
     if args.rotations and not args.auto_layout:
         parser.error("--rotations requires --auto-layout")
     if args.auto_layout or args.connections_only:
@@ -398,6 +407,8 @@ def main():
         "cases": {},
     }
     tasks = scenarios(args.continuous)
+    if args.power:
+        tasks["power"] = power_stage()
     if args.rotations:
         tasks = with_rotations(tasks)
     for name, (doc, target) in tasks.items():

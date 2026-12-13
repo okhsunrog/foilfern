@@ -13,10 +13,23 @@ from loop import (
     with_rotations,
 )
 from measure import measure
+from power import power_stage
 from prepare import prompt
 
 
 class ReplayTests(unittest.TestCase):
+    def test_power_stage(self):
+        doc, nets = power_stage()
+        self.assertEqual(len(doc["add_components"]), 15)
+        self.assertEqual(len(nets), 15)
+        self.assertEqual(len(nets["GND"]), 10)
+        self.assertEqual(measure(doc)["positions"], 1)
+        buck, expected_nets = scenarios(True)["buck"]
+        for name in ("C23", "L4"):
+            self.assertEqual(doc["add_components"][name], buck["add_components"][name])
+        for net in ("BUCK3", "LX3"):
+            self.assertEqual(nets[net], expected_nets[net])
+
     def test_completed_shell_calls(self):
         events = [
             '{"type":"item.started","item":{"type":"command_execution"}}',
