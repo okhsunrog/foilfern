@@ -833,39 +833,38 @@ impl<'a> OutputJobRunner<'a> {
         uuid: Uuid,
         job: &InteractiveHtmlBomOutputJob,
     ) -> OutputJobResult<()> {
-        let boards = self.boards(&job.boards)?;
-        let variants = self.assembly_variants(&job.assembly_variants)?;
-        for board in boards {
-            // Rebuild planes to be sure no outdated planes are exported!
-            self.rebuild_outdated_planes(board)?;
-
-            let project = &*self.project;
-            let b = required_board(project, board)?;
-            for av in &variants {
-                let variant = required_variant(project, *av)?;
-                let lookup = ProjectAttributeLookup::for_board(project, b, Some(variant));
-                let fp = self
-                    .writer
-                    .begin_writing_file(&uuid, &output_path(&lookup, &job.output_path))?;
-                let suffix = fp.suffix().to_lowercase();
-                if !matches!(suffix.as_str(), "html" | "htm" | "xhtml") {
-                    return Err(OutputJobError::UnsupportedInteractiveBomFormat(
-                        fp.suffix().to_owned(),
-                    ));
-                }
-                let mut generator = BoardInteractiveHtmlBomGenerator::new(project, board, *av)?;
-                generator.set_custom_attributes(job.custom_attributes.clone());
-                generator.set_component_order(job.component_order.clone());
-                let mut ibom = generator.generate(self.info.creation_date)?;
-                ibom.set_view_config(job.view_mode, job.highlight_pin1, job.dark_mode);
-                ibom.set_board_rotation(job.board_rotation, job.offset_back_rotation);
-                ibom.set_show_silkscreen(job.show_silkscreen);
-                ibom.set_show_fabrication(job.show_fabrication);
-                ibom.set_show_pads(job.show_pads);
-                ibom.set_check_boxes(job.check_boxes.clone());
-                let html = ibom.generate_html()?;
-                file_utils::write_file(&fp, html.as_bytes())?;
+        let mut rebuilt = BTreeSet::new();
+        for destination in plan_interactive_bom_job(self.project, job)? {
+            let board = destination.board;
+            if rebuilt.insert(board) {
+                self.rebuild_outdated_planes(board)?;
             }
+            let project = &*self.project;
+            let fp = self
+                .writer
+                .begin_writing_file(&uuid, &destination.output_path)?;
+            let suffix = fp.suffix().to_lowercase();
+            if !matches!(suffix.as_str(), "html" | "htm" | "xhtml") {
+                return Err(OutputJobError::UnsupportedInteractiveBomFormat(
+                    fp.suffix().to_owned(),
+                ));
+            }
+            let mut generator = BoardInteractiveHtmlBomGenerator::new(
+                project,
+                board,
+                destination.assembly_variant,
+            )?;
+            generator.set_custom_attributes(job.custom_attributes.clone());
+            generator.set_component_order(job.component_order.clone());
+            let mut ibom = generator.generate(self.info.creation_date)?;
+            ibom.set_view_config(job.view_mode, job.highlight_pin1, job.dark_mode);
+            ibom.set_board_rotation(job.board_rotation, job.offset_back_rotation);
+            ibom.set_show_silkscreen(job.show_silkscreen);
+            ibom.set_show_fabrication(job.show_fabrication);
+            ibom.set_show_pads(job.show_pads);
+            ibom.set_check_boxes(job.check_boxes.clone());
+            let html = ibom.generate_html()?;
+            file_utils::write_file(&fp, html.as_bytes())?;
         }
         Ok(())
     }
@@ -1023,18 +1022,7 @@ impl<'a> OutputJobRunner<'a> {
         &self,
         set: &ObjectSet<AssemblyVariantId>,
     ) -> OutputJobResult<Vec<AssemblyVariantId>> {
-        let all = variant_ids(self.project);
-        Ok(match set {
-            ObjectSet::All => all.collect(),
-            ObjectSet::Default => all.take(1).collect(),
-            ObjectSet::Custom(uuids) => {
-                let result: Vec<AssemblyVariantId> = all.filter(|v| uuids.contains(v)).collect();
-                if let Some(missing) = uuids.iter().find(|u| !result.contains(u)) {
-                    return Err(OutputJobError::AssemblyVariantNotFound(missing.0));
-                }
-                result
-            }
-        })
+        select_assembly_variants(self.project, set)
     }
 
     /// Upstream `getAssemblyVariants(ObjectSet<std::optional<Uuid>>,
@@ -1209,6 +1197,55 @@ fn select_boards(project: &Project, set: &ObjectSet<BoardId>) -> OutputJobResult
             result
         }
     })
+}
+
+fn select_assembly_variants(
+    project: &Project,
+    set: &ObjectSet<AssemblyVariantId>,
+) -> OutputJobResult<Vec<AssemblyVariantId>> {
+    let all = variant_ids(project);
+    Ok(match set {
+        ObjectSet::All => all.collect(),
+        ObjectSet::Default => all.take(1).collect(),
+        ObjectSet::Custom(uuids) => {
+            let result: Vec<AssemblyVariantId> = all.filter(|v| uuids.contains(v)).collect();
+            if let Some(missing) = uuids.iter().find(|u| !result.contains(u)) {
+                return Err(OutputJobError::AssemblyVariantNotFound(missing.0));
+            }
+            result
+        }
+    })
+}
+
+/// One interactive BOM always refers to a specific assembly variant.
+#[derive(Debug, Clone)]
+pub struct InteractiveBomDestination {
+    pub board: BoardId,
+    pub assembly_variant: AssemblyVariantId,
+    pub output_path: String,
+}
+
+/// Resolve board and variant placeholders without rebuilding copper or generating HTML.
+pub fn plan_interactive_bom_job(
+    project: &Project,
+    job: &InteractiveHtmlBomOutputJob,
+) -> OutputJobResult<Vec<InteractiveBomDestination>> {
+    let boards = select_boards(project, &job.boards)?;
+    let variants = select_assembly_variants(project, &job.assembly_variants)?;
+    let mut files = Vec::new();
+    for board in boards {
+        let b = required_board(project, board)?;
+        for &assembly_variant in &variants {
+            let variant = required_variant(project, assembly_variant)?;
+            let lookup = ProjectAttributeLookup::for_board(project, b, Some(variant));
+            files.push(InteractiveBomDestination {
+                board,
+                assembly_variant,
+                output_path: output_path(&lookup, &job.output_path),
+            });
+        }
+    }
+    Ok(files)
 }
 
 #[derive(Debug, Clone)]

@@ -238,10 +238,17 @@ Output path review (F9, API 61) exposes exact numbered image, merged PDF and STE
 paths before writing, with page and board/variant/view identity. Configuration
 returns the plan directly; listing/explicit dry-run can review a different output
 directory. Review is read-only and guarded exports reject stale revisions. Native
-job types outside STEP/graphics explicitly report incomplete planning while
+job types outside STEP, graphics and interactive BOM explicitly report incomplete planning while
 retaining their existing execution paths. The
 [resource-limited release replay](benchmarks/render-output-review/REPORT.md)
 records pin-preview images, filename matching, byte costs and CPU limits.
+
+API 77 adds view selection for new board graphics, visibility of schematic
+and assembly value layers, and interactive HTML BOM creation. The viewer
+can include custom attribute columns. Board and variant selection, path
+substitution and conflict review use the same file plan as the HTML writer.
+Existing graphics pages survive updates. An incompatible view request fails
+before modifying the job.
 
 Routing checks now report category-consistent native finding deltas (API 62),
 including missing connections separately from other errors. Explicit DRC status

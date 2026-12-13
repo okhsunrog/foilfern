@@ -2,7 +2,9 @@
 use crate::error::{ToolError, ToolResult};
 use foilfern_core::fileio::FilePath;
 use foilfern_core::job::{OutputJob, OutputJobKind};
-use foilfern_core::project::{GraphicsPageContent, Project, plan_graphics_job, plan_step_job};
+use foilfern_core::project::{
+    GraphicsPageContent, Project, plan_graphics_job, plan_interactive_bom_job, plan_step_job,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -34,6 +36,10 @@ fn resolved(project: &Project, job: &OutputJob, directory: &FilePath) -> ToolRes
             }).collect::<Vec<_>>();
             names.into_iter().enumerate().map(|(index,path)| json!({"path":FilePath::new(&path).map_or(path.clone(), |file| file.to_native()),"pages":if pdf {pages.clone()} else {vec![pages[index].clone()]}})).collect::<Vec<_>>()
         }
+        OutputJobKind::InteractiveHtmlBom(settings) => plan_interactive_bom_job(project, settings).map_err(|error| ToolError::invalid(error.to_string()))?.into_iter().map(|file| {
+            json!({"path":directory.path_to(&file.output_path).to_native(),"kind":"interactive_bom","board":file.board,
+                "board_name":project.board(file.board).map(|b|b.name().as_str()),"assembly_variant":file.assembly_variant,"pages":[]})
+        }).collect(),
         OutputJobKind::Board3D(settings) => plan_step_job(project, settings).map_err(|error| ToolError::invalid(error.to_string()))?.into_iter().map(|file| {
             json!({"path":directory.path_to(&file.output_path).to_native(),"kind":"step","board":file.board,
                 "board_name":project.board(file.board).map(|b|b.name().as_str()),"assembly_variant":file.assembly_variant,"pages":[]})

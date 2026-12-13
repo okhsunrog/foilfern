@@ -195,6 +195,21 @@ async fn stdio_configures_native_jobs_and_exports_a_fresh_project() {
     assert_eq!(files.len(), 1);
     assert!(files[0]["path"].as_str().unwrap().ends_with("bottom.png"));
     assert_eq!(files[0]["pages"][0]["view_from"], "bottom");
+    let html = json!({"preset":"interactive_bom","name":"Board parts","board":"0",
+        "output_path":"parts_{{BOARD}}_{{VARIANT}}.html","custom_attributes":["MANUFACTURER"],
+        "show_fabrication":false});
+    let bom = call_ok(&client, "jobs_configure", html.clone()).await;
+    let plan = &bom["job"]["output_plan"];
+    assert_eq!(plan["complete"], true);
+    assert_eq!(plan["output_count"], 1);
+    let file = &plan["files"][0];
+    assert_eq!(file["kind"], "interactive_bom");
+    assert!(file["board"].is_string() && file["assembly_variant"].is_string());
+    assert!(!file["path"].as_str().unwrap().contains("{{"));
+    assert_eq!(
+        call_ok(&client, "jobs_configure", html).await["changed"],
+        false
+    );
     let before = call_ok(&client, "jobs_list", json!({"include_settings":true})).await;
     for invalid in [
         json!({"job":"Board image","side":"top","name":"Truncated"}),
@@ -203,6 +218,12 @@ async fn stdio_configures_native_jobs_and_exports_a_fresh_project() {
         json!({"job":"Bottom","include_values":true}),
         json!({"job":uuid,"side":"top"}),
         json!({"preset":"schematic_pdf","side":"top"}),
+        json!({"job":"Board parts","output_path":"invalid.png"}),
+        json!({"job":"Board parts","custom_attributes":["MPN","MPN"]}),
+        json!({"job":"Board parts","custom_attributes":["bad key"]}),
+        json!({"job":"Board parts","side":"bottom"}),
+        json!({"job":"Board image","show_fabrication":false}),
+        json!({"job":"Board parts","preset":"step"}),
     ] {
         assert_eq!(
             call(&client, "jobs_configure", invalid).await.is_error,
@@ -219,7 +240,13 @@ async fn stdio_configures_native_jobs_and_exports_a_fresh_project() {
         json!({"output_dir":tmp.path().join("exports")}),
     )
     .await;
+    assert_eq!(files["output_plan_matches"], true);
     let files = files["files"].as_array().unwrap();
+    assert!(files.iter().any(|file| {
+        let path = Path::new(file.as_str().unwrap());
+        path.extension().is_some_and(|ext| ext == "html")
+            && std::fs::read_to_string(path).unwrap().contains("<script")
+    }));
     assert!(files.iter().any(|file| {
         let path = Path::new(file.as_str().unwrap());
         path.extension().is_some_and(|ext| ext == "step")
@@ -5418,6 +5445,13 @@ async fn stdio_output_plans_match_numbered_files_and_do_not_write() {
     assert_eq!(plan["files"][1]["pages"][0]["mirrored"], true);
     call_ok(&client,"jobs_configure",json!({"preset":"step","name":"Reviewed mechanical","output_path":"model_{{BOARD}}_{{VARIANT}}.step","board":"0"})).await;
     let pdf = call_ok(&client,"jobs_configure",json!({"preset":"board_assembly_pdf","name":"Reviewed PDF","output_path":"assembly.pdf","board":"0"})).await;
+    let html = call_ok(&client,"jobs_configure",json!({"preset":"interactive_bom","name":"Reviewed BOM","output_path":"parts_{{BOARD}}_{{VARIANT}}.html","board":"1"})).await;
+    let parts = &html["job"]["output_plan"]["files"];
+    assert!(!parts.as_array().unwrap().is_empty());
+    assert_ne!(
+        parts[0]["board"],
+        pdf["job"]["output_plan"]["files"][0]["pages"][0]["board"]
+    );
     assert_eq!(pdf["job"]["output_plan"]["output_count"], 1);
     assert_eq!(
         pdf["job"]["output_plan"]["files"][0]["pages"]
@@ -5434,7 +5468,12 @@ async fn stdio_output_plans_match_numbered_files_and_do_not_write() {
         .unwrap();
     let history = call_ok(&client, "history", json!({})).await;
     let board = call_ok(&client, "board_get", json!({})).await;
-    let jobs = json!(["Reviewed image", "Reviewed mechanical", "Reviewed PDF"]);
+    let jobs = json!([
+        "Reviewed image",
+        "Reviewed mechanical",
+        "Reviewed PDF",
+        "Reviewed BOM"
+    ]);
     let dry = call_ok(
         &client,
         "jobs_run",
@@ -5444,7 +5483,10 @@ async fn stdio_output_plans_match_numbered_files_and_do_not_write() {
     assert_eq!(dry["dry_run"], true);
     assert_eq!(dry["output_plan"]["complete"], true);
     assert_eq!(dry["output_plan"]["writes"], false);
-    assert_eq!(dry["output_plan"]["output_count"], 4);
+    assert_eq!(
+        dry["output_plan"]["output_count"],
+        4 + parts.as_array().unwrap().len()
+    );
     assert_eq!(dry["output_plan"]["conflicts"], json!([]));
     assert!(
         !directory.exists(),

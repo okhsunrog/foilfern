@@ -124,7 +124,7 @@ The desktop app starts the server in-process ("watch the agent",
 
 ## Tool conventions
 
-STEP and graphics entries in `jobs_configure`/`jobs_list` include `output_plan`
+STEP, interactive BOM and graphics entries in `jobs_configure`/`jobs_list` include `output_plan`
 with exact paths, output count and page/board/assembly-variant/view identities.
 `output_path` remains the native template. Image pages acquire numbered suffixes
 when there is more than one page; PDFs keep one filename with multiple page
@@ -1774,14 +1774,27 @@ or multiple outer contours and asks for explicit vertices. Native cutouts stay
 separate and are subtracted by the ordinary plane fill. The editor's interactive
 automatic drawing gesture still uses the upstream enclosing rectangle.
 
-`jobs_configure` creates or updates native output jobs using `step`,
+`jobs_configure` creates or updates native output jobs using `step`, `interactive_bom`,
 `schematic_pdf`, `board_assembly_pdf` or `board_rendering_png` presets. New jobs
 require a preset; provide a stable `name` for replay. Omit `job` to upsert by
 that name, or use an existing exact name/UUID to update or rename it. Existing
 UUIDs, forward-compatible options, job order and unspecified settings stay
 intact. A supplied preset asserts the existing content type instead of resetting
 custom settings. `output_path` supports native placeholders and validates the
-exporter's extension; `board` selects one board for STEP or board graphics.
+exporter's extension. `board` selects one board for STEP, interactive BOM
+or board graphics.
+
+The `interactive_bom` preset creates a standalone HTML board and parts
+viewer for each selected board and assembly variant. The native defaults are
+the first board and all variants. Use an output template such as
+`review/{{BOARD}}_{{VARIANT}}.html` to keep them distinct. The same core
+selection and substitution code handles previews and generation.
+`custom_attributes` adds ordered attribute columns to the value/MPN and
+package fields (for example `["MANUFACTURER"]`). Supply `[]` to clear them.
+`show_fabrication:false` initially hides fabrication drawings in the viewer.
+View controls affect only the initial presentation. They do not change the
+assembly variant, the project's BOM data or the board artwork.
+
 For a single-sided placement review, use for example
 `{"name":"Placement","preset":"board_assembly_pdf","side":"top","include_values":false,"output_path":"placement.pdf"}`.
 `side` chooses the views of a new assembly or rendering job (`top`, `bottom`,

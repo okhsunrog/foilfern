@@ -2,8 +2,8 @@
 
 use foilfern_core::export::GraphicsExportSettings;
 use foilfern_core::job::{
-    Board3DOutputJob, GraphicsContentType, GraphicsOutputJob, ObjectSet, OutputJob, OutputJobKind,
-    OutputJobList,
+    Board3DOutputJob, GraphicsContentType, GraphicsOutputJob, InteractiveHtmlBomOutputJob,
+    ObjectSet, OutputJob, OutputJobKind, OutputJobList,
 };
 use foilfern_core::project::{Mutation, Project};
 use foilfern_core::types::ElementName;
@@ -21,6 +21,7 @@ use crate::{resolve, tools::write::write};
 #[serde(rename_all = "snake_case")]
 pub enum JobPreset {
     Step,
+    InteractiveBom,
     SchematicPdf,
     BoardAssemblyPdf,
     BoardRenderingPng,
@@ -30,6 +31,7 @@ impl JobPreset {
     fn create(self) -> OutputJob {
         match self {
             Self::Step => OutputJob::new_default::<Board3DOutputJob>(),
+            Self::InteractiveBom => OutputJob::new_default::<InteractiveHtmlBomOutputJob>(),
             Self::SchematicPdf => GraphicsOutputJob::schematic_pdf(),
             Self::BoardAssemblyPdf => GraphicsOutputJob::board_assembly_pdf(),
             Self::BoardRenderingPng => {
@@ -45,13 +47,14 @@ impl JobPreset {
 
     fn matches(self, job: &OutputJob) -> bool {
         match (self, job.kind()) {
-            (Self::Step, OutputJobKind::Board3D(_)) => true,
+            (Self::Step, OutputJobKind::Board3D(_))
+            | (Self::InteractiveBom, OutputJobKind::InteractiveHtmlBom(_)) => true,
             (preset, OutputJobKind::Graphics(graphics)) => {
                 let expected = match preset {
                     Self::SchematicPdf => GraphicsContentType::Schematic,
                     Self::BoardAssemblyPdf => GraphicsContentType::Board,
                     Self::BoardRenderingPng => GraphicsContentType::BoardRendering,
-                    Self::Step => return false,
+                    Self::Step | Self::InteractiveBom => return false,
                 };
                 !graphics.content.is_empty()
                     && graphics
@@ -95,6 +98,11 @@ pub struct JobsConfigureArgs {
     /// Show or hide value layers on schematic or assembly drawings. Name
     /// fields (even those displaying a signal or value) stay visible.
     pub include_values: Option<bool>,
+    /// Interactive BOM only. Ordered extra device attribute columns.
+    /// Omit to keep existing columns, supply [] to clear them.
+    pub custom_attributes: Option<Vec<String>>,
+    /// Interactive BOM only. Initially show the fabrication drawing.
+    pub show_fabrication: Option<bool>,
     pub expected_revision: Option<u64>,
 }
 
@@ -210,6 +218,7 @@ pub(super) fn resolve_job<'a>(project: &'a Project, key: &str) -> ToolResult<&'a
 fn output_path(job: &OutputJob) -> Option<&str> {
     match job.kind() {
         OutputJobKind::Board3D(settings) => Some(&settings.output_path),
+        OutputJobKind::InteractiveHtmlBom(settings) => Some(&settings.output_path),
         OutputJobKind::Graphics(settings) => Some(&settings.output_path),
         _ => None,
     }
@@ -325,6 +334,9 @@ pub fn configure(session: &mut Session, args: JobsConfigureArgs) -> ToolResult<T
             .to_ascii_lowercase();
         let valid = match job.kind() {
             OutputJobKind::Board3D(_) => ["step", "stp"].contains(&extension.as_str()),
+            OutputJobKind::InteractiveHtmlBom(_) => {
+                ["html", "htm", "xhtml"].contains(&extension.as_str())
+            }
             OutputJobKind::Graphics(_) => {
                 ["pdf", "svg", "png", "jpg", "jpeg", "bmp"].contains(&extension.as_str())
             }
@@ -337,10 +349,11 @@ pub fn configure(session: &mut Session, args: JobsConfigureArgs) -> ToolResult<T
         }
         match job.kind_mut() {
             OutputJobKind::Board3D(settings) => settings.output_path = path.clone(),
+            OutputJobKind::InteractiveHtmlBom(settings) => settings.output_path = path.clone(),
             OutputJobKind::Graphics(settings) => settings.output_path = path.clone(),
             _ => {
                 return Err(ToolError::invalid(
-                    "Output-path editing is supported for STEP and graphics jobs.",
+                    "Output-path editing is supported for STEP, interactive BOM and graphics jobs.",
                 ));
             }
         }
@@ -349,6 +362,9 @@ pub fn configure(session: &mut Session, args: JobsConfigureArgs) -> ToolResult<T
         let (_, id, _) = resolve::board(project, Some(key))?;
         match job.kind_mut() {
             OutputJobKind::Board3D(settings) => settings.boards = ObjectSet::custom([id]),
+            OutputJobKind::InteractiveHtmlBom(settings) => {
+                settings.boards = ObjectSet::custom([id])
+            }
             OutputJobKind::Graphics(settings) => {
                 if settings
                     .content
@@ -365,12 +381,32 @@ pub fn configure(session: &mut Session, args: JobsConfigureArgs) -> ToolResult<T
             }
             _ => {
                 return Err(ToolError::invalid(
-                    "Board selection is supported for STEP and board graphics jobs.",
+                    "Board selection is supported for STEP, interactive BOM and board graphics jobs.",
                 ));
             }
         }
     }
     graphics_options(&mut job, existing.is_none(), args.side, args.include_values)?;
+    if args.custom_attributes.is_some() || args.show_fabrication.is_some() {
+        let OutputJobKind::InteractiveHtmlBom(settings) = job.kind_mut() else {
+            return Err(ToolError::invalid(
+                "custom_attributes and show_fabrication require an interactive BOM job.",
+            ));
+        };
+        if let Some(keys) = args.custom_attributes {
+            let mut seen = std::collections::BTreeSet::new();
+            for key in &keys {
+                foilfern_core::attribute::AttributeKey::new(key)?;
+                if !seen.insert(key) {
+                    return Err(ToolError::invalid("Duplicate interactive BOM column."));
+                }
+            }
+            settings.custom_attributes = keys;
+        }
+        if let Some(visible) = args.show_fabrication {
+            settings.show_fabrication = visible;
+        }
+    }
     let changed = existing != Some(&job);
     let jobs: OutputJobList = project
         .output_jobs()

@@ -1617,7 +1617,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Create or update a native STEP or graphics output job. Omit job to upsert by name; new jobs require a preset. Preserves existing UUIDs and settings. Returns resolved STEP/graphics filenames and pages; run with jobs_run."
+        description = "Create or update a native STEP, interactive HTML BOM or graphics job. Omit job to upsert by name. New jobs require a preset. Preserves UUIDs and unspecified settings. Returns resolved files, board/variant selections and pages. Run with jobs_run."
     )]
     async fn jobs_configure(
         &self,
