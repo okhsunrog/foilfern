@@ -150,16 +150,15 @@ impl LegendObstacles {
                 let transform = d.transform();
                 for polygon in &d.polygons {
                     if transform.map(&polygon.layer) == layer {
-                        add_area(&mut geometry, &transform.map(&polygon.path))?;
+                        geometry.add_device_outline(&transform.map(&polygon.path));
                     }
                 }
                 for circle in &d.circles {
                     if transform.map(&circle.layer) == layer {
-                        add_area(
-                            &mut geometry,
+                        geometry.add_device_outline(
                             &Path::circle(circle.diameter)
                                 .translated(transform.map(&circle.center)),
-                        )?;
+                        );
                     }
                 }
                 geometry.take_region()
@@ -261,3 +260,23 @@ impl LegendObstacles {
 }
 
 pub mod initial;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use foilfern_core::types::Point;
+
+    #[test]
+    fn initial_legend_uses_four_vertex_courtyards_but_requires_closed_board_areas() {
+        let mut path = Path::rect(Point::ORIGIN, Point::from_mm(2.8, 1.3).unwrap());
+        let mut geometry = generator();
+        geometry.add_device_outline(&path);
+        let closed = geometry.take_region().unwrap();
+        assert!(!closed.is_empty());
+        assert!(path.open());
+        geometry.add_device_outline(&path);
+        assert_eq!(geometry.take_region().unwrap(), closed);
+        add_area(&mut geometry, &path).unwrap();
+        assert!(geometry.take_region().unwrap().is_empty());
+    }
+}

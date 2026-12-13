@@ -307,6 +307,14 @@ impl GeometryGenerator {
         Ok(())
     }
 
+    /// Adds a package outline or courtyard. Like `getDeviceOutlinePaths()`,
+    /// interpret the vertices as a closed area even when the first point is
+    /// not repeated. The last edge closes after arc flattening.
+    pub fn add_device_outline(&mut self, path: &Path) {
+        let outline = clipper_helpers::path_to_clipper(path, self.max_arc_tolerance);
+        self.push_operand(&[outline], NonZero);
+    }
+
     /// Adds the area of a polygon (outline stroke and, if filled and
     /// closed, its area), expanded by `offset`.
     pub fn add_polygon(
