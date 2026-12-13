@@ -5,14 +5,14 @@ use std::sync::{Arc, Weak};
 
 use foilfern_core::attribute::{Attribute, AttributeKey, AttributeList, AttributeType};
 use foilfern_core::geometry::Text;
-use foilfern_core::library::dev::{Part, PartList};
+use foilfern_core::library::dev::PartList;
 use foilfern_core::project::schematic::SchematicSymbol;
 use foilfern_core::project::{
     ComponentInstanceId, ComponentSignalRef, LibraryElementKind, Mutation, NetSegmentRef,
     NetSignalId, Project, SchematicId, SchematicMutation, SymbolId, SymbolRef,
 };
 use foilfern_core::types::{
-    Alignment, Angle, ElementName, Layer, Length, Point, PositiveLength, SimpleString, Uuid,
+    Alignment, Angle, ElementName, Layer, Length, Point, PositiveLength, Uuid,
 };
 use foilfern_editor::commands::{
     AddComponent, AddLibraryElement, AddNet, AnchorOrientation, AutoPlaceSymbols, BlockDirection,
@@ -36,9 +36,12 @@ mod auto_layout;
 mod board_layout;
 mod erc;
 mod no_connect;
+mod parts;
 mod text_placement;
 mod topology;
 mod work;
+pub(crate) use parts::part_baseline;
+use parts::{DesignPart, ManagedPart};
 pub use work::CancelArgs;
 pub(crate) use work::{Stage, WorkQueue};
 
@@ -53,20 +56,21 @@ pub struct ManagedValue {
 
 // Unlike an ordinary optional field, an omitted key is never a request to
 // remove a value (or to assume there was none).
-fn explicit_string<'de, D: serde::Deserializer<'de>>(
+fn required_nullable<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<String>, D::Error> {
+) -> Result<Option<T>, D::Error> {
     Option::deserialize(deserializer)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("required" = ["expected", "set"]))]
 struct ManagedAttribute {
     /// Existing raw attribute value, or explicit null if absent.
-    #[serde(deserialize_with = "explicit_string")]
+    #[serde(deserialize_with = "required_nullable")]
     expected: Option<String>,
     /// New raw value, or explicit null to remove. Empty strings are values.
-    #[serde(deserialize_with = "explicit_string")]
+    #[serde(deserialize_with = "required_nullable")]
     set: Option<String>,
 }
 
@@ -103,9 +107,12 @@ pub struct ExistingComponent {
     /// New values use string attributes. Updates preserve existing types and units.
     #[serde(default)]
     attributes: BTreeMap<String, ManagedAttribute>,
+    /// Guarded orderable part on the existing device. Copy part_baseline
+    /// from component_get or detailed component_list, then supply set.
+    part: Option<ManagedPart>,
     /// Managed do-not-populate state: true removes the component from every
     /// assembly variant, false populates its selected device in all of them.
-    /// Omission preserves the current assembly options.
+    /// Omission preserves the current assembly variants.
     do_not_populate: Option<ManagedFlag>,
     /// Managed position of its single symbol on this sheet.
     /// Omission preserves manual placement.
@@ -346,18 +353,6 @@ struct NewComponent {
     do_not_populate: bool,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct DesignPart {
-    /// Exact manufacturer part number (non-empty).
-    mpn: String,
-    #[serde(default)]
-    manufacturer: String,
-    /// Native part attributes, e.g. {"LCSC":"C12345"}.
-    #[serde(default)]
-    attributes: BTreeMap<String, String>,
-}
-
 fn design_attributes(values: &BTreeMap<String, String>) -> ToolResult<AttributeList> {
     let mut result = AttributeList::new();
     for (key, value) in values {
@@ -438,19 +433,6 @@ fn edit_attributes(
         }
     }
     Ok((&list != current).then_some(list))
-}
-
-impl DesignPart {
-    fn to_part(&self) -> ToolResult<Part> {
-        if self.mpn.trim().is_empty() {
-            return Err(ToolError::invalid("part.mpn must not be empty."));
-        }
-        Ok(Part::new(
-            SimpleString::new(&self.mpn)?,
-            SimpleString::new(&self.manufacturer)?,
-            design_attributes(&self.attributes)?,
-        ))
-    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -955,6 +937,9 @@ fn prepare_one(
                 diff.push(json!({"component":key,"uuid":id,"field":"do_not_populate","before":current,"after":flag.set}));
                 edit.assembly_options = assembly_with_population(p, component, !flag.set)?;
             }
+        }
+        if let Some(part) = &spec.part {
+            part.plan(key, component, &mut edit, &mut diff)?;
         }
         if edit.name.is_some()
             || edit.value.is_some()

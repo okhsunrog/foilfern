@@ -156,6 +156,9 @@ pub fn component_detail(p: &Project, id: ComponentInstanceId) -> ToolResult<(Str
     v["selected_device"] = json!(c.default_device());
     v["attributes"] = views::attributes(c.attributes());
     v["assembly_options"] = json!(c.assembly_options());
+    if let Ok(baseline) = super::design::part_baseline(c.assembly_options()) {
+        v["part_baseline"] = json!(baseline);
+    }
     v["do_not_populate"] = json!(!foilfern_editor::commands::is_populated(c));
     v["symbol_variant"] = json!({
         "uuid": c.lib_variant(),

@@ -95,7 +95,10 @@ the next task merely because their last paragraph once said "next".
   symbol templates, separate paste apertures and a single transaction for
   multiple reviewed parts. Ordered batch reads cover library elements,
   project components and [saved part checks](mcp-design.md#replay-saved-part-checks-together).
-  Guarded attributes feed repeatable native BOMs. Placement packs reference labels and reports
+  Guarded changes to instance attributes and individual orderable parts
+  feed repeatable native BOMs. Read `part_baseline` for several components
+  in one call and use `design_preview` to review their new selections.
+  Placement packs reference labels and reports
   rejected poses with named obstacles. Existing labels can move together
   under one final geometry check per side. Output jobs can produce a
   standalone interactive board and parts list.

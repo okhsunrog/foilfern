@@ -786,7 +786,7 @@ impl FoilfernMcp {
     // --- Circuit & schematic ---------------------------------------------------
 
     #[tool(
-        description = "List components in designator order, optionally by designator/UUID. Compact by default. Use include_details for full component_get records in one snapshot."
+        description = "List components in designator order, optionally by designator/UUID. Compact by default. Use include_details for full component_get records in one snapshot, including part_baseline for eligible orderable part edits."
     )]
     async fn component_list(
         &self,
@@ -798,7 +798,7 @@ impl FoilfernMcp {
 
     #[tool(
         description = "Details of a component: signals with nets (pin names for connect), \
-                       placed symbols with pin positions, devices with pad positions."
+                       placed symbols with pin positions, devices with pad positions. Copy part_baseline into design_preview components.<key>.part and add set to change an eligible orderable part."
     )]
     async fn component_get(
         &self,

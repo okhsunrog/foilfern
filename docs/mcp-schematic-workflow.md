@@ -146,6 +146,13 @@ net and repairing every annotation. Use stable document keys throughout.
   `filter_r`, use `filter_r.1`; its designator `R1` is a separate field.
   To edit an existing part, first bind a key under `components`, for example
   `"filter_r":{"designator":"R1"}`.
+- To assign orderable parts to existing instances, read `component_list`
+  with `include_details:true` once. For each device with a `part_baseline`,
+  copy that object into `components.<key>.part` and add a full `set` object
+  with the reviewed MPN, manufacturer and string attributes. Preview the
+  complete change together. Use explicit `"set":null` to remove a selection.
+  Keep the original `expected` and device UUID when replaying. Check the
+  native BOM and confirm the same request produces an empty diff after save.
 - Put name and value styling in `add_components.<key>.fields` during creation.
   `offset` is relative to the final symbol origin in sheet axes. `rotation`
   is an absolute text angle. For a vertical passive, horizontal fields to

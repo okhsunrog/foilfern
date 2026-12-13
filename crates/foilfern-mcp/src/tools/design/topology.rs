@@ -82,12 +82,13 @@ pub(super) fn rename_nets(
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("required" = ["expected", "set"]))]
 pub(super) struct ManagedNet {
     /// Baseline net name, or null for an unconnected pin.
-    #[serde(deserialize_with = "super::explicit_string")]
+    #[serde(deserialize_with = "super::required_nullable")]
     expected: Option<String>,
     /// Desired net name, or null to disconnect.
-    #[serde(deserialize_with = "super::explicit_string")]
+    #[serde(deserialize_with = "super::required_nullable")]
     set: Option<String>,
 }
 

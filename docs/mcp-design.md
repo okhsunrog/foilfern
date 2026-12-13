@@ -300,6 +300,49 @@ part attributes stay intact. Read current values from `component_get` or
 `component_list` with `include_details:true`. Specify plain initial strings
 under `add_components.<key>.attributes` when creating new instances.
 
+Use `components.<key>.part` to change the orderable part of an existing
+instance while keeping the device and its footprint. Get all baselines in
+one `component_list` call with `include_details:true`. Copy the
+`part_baseline` object from each record, add `set`, and preview the edits
+together. A single assignment looks like this.
+
+```json
+{
+  "version": 1,
+  "schematic": "Main",
+  "components": {
+    "pullup": {
+      "designator": "R1",
+      "part": {
+        "device": "<selected device UUID>",
+        "expected": null,
+        "set": {"mpn": "P-10K", "manufacturer": "Example", "attributes": {"SKU": "A1"}}
+      }
+    }
+  }
+}
+```
+
+Both `expected` and `set` describe the whole selection. They require a
+nonempty MPN for a part, with manufacturer defaulting to an empty string
+and string attributes to an empty map. An explicit `null` means no selected
+part. To clear a selection, copy the new baseline and supply `"set":null`.
+Omitting `part` preserves it. The device UUID must match even on replay.
+If the desired selection is already present, the diff is empty. A different
+current selection must match the complete baseline, including attributes.
+
+`component_get` and detailed `component_list` provide `part_baseline` only
+when the instance has exactly one assembly option and zero or one part
+that can round-trip through this format. Multiple options, multiple parts,
+an existing blank MPN, typed part attributes and duplicate or reserved keys
+block this edit. The original `assembly_options` remain available for review.
+The operation preserves device attributes, assembly variants and other
+instances sharing the library device. An explicit `do_not_populate` edit in
+the same document still applies. The selected part is local to the instance.
+For selection restricted to native library entries use
+`component_update.selected_part`. Verify part identity, ratings and package
+separately before treating a free-form MPN as a purchasing decision.
+
 Component-level placement fields require a single symbol on the selected
 sheet. To edit individual gates, use `components.<key>.symbols` keyed by
 placed symbol UUID from `schematic_get` or `component_get`. Each entry accepts

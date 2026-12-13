@@ -6132,6 +6132,176 @@ async fn stdio_design_manages_instance_attributes_together() {
 }
 
 #[tokio::test]
+async fn stdio_design_replaces_instance_parts_and_preserves_assembly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--workspace").arg(tmp.path().join("ws"));
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call_ok(&client, "server_info", json!({})).await;
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    call_ok(&client, "library_rescan", json!({})).await;
+    let project = call_ok(&client, "project_create", json!({"name":"Parts"})).await;
+    let search = call_ok(
+        &client,
+        "library_search",
+        json!({"query":"R-0805","kind":"device"}),
+    )
+    .await;
+    let device = &search["elements"][0]["uuid"];
+    let old = json!({"mpn":"M-0","manufacturer":"Test","attributes":{"SKU":"A"}});
+    let new = json!({"mpn":"M-1","manufacturer":"Test","attributes":{"SKU":"B","BIN":"C"}});
+    let create = json!({"version":1,"schematic":"Main","add_components":{
+        "a":{"designator":"R1","value":"1k","device":device,"position":{"x":0,"y":0}},
+        "b":{"designator":"R2","value":"1k","device":device,"part":old,
+             "position":{"x":30.48,"y":0},"do_not_populate":true}
+    }});
+    let preview = call_ok(&client, "design_preview", create.clone()).await;
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":preview["preview"]}),
+    )
+    .await;
+    let read = json!({"components":["R1","R2"],"include_details":true});
+    let before = call_ok(&client, "component_list", read.clone()).await;
+    let first = &before["components"][0];
+    let second = &before["components"][1];
+    assert_eq!(
+        first["part_baseline"],
+        json!({"device":device,"expected":null})
+    );
+    assert_eq!(
+        second["part_baseline"],
+        json!({"device":device,"expected":old})
+    );
+    assert_eq!(second["do_not_populate"], true);
+    let managed = |c: &Value, set: &Value| {
+        let mut baseline = c["part_baseline"].clone();
+        baseline["set"] = set.clone();
+        baseline
+    };
+    let document = json!({"version":1,"schematic":"Main","components":{
+        "a":{"uuid":first["uuid"],"part":managed(first, &new),
+            "attributes":{"SPEC":{"expected":null,"set":"1%"}},"do_not_populate":{"expected":false,"set":true}},
+        "b":{"designator":"R2","part":managed(second, &new)}
+    }});
+    let preview = call_ok(&client, "design_preview", document.clone()).await;
+    let changes: Vec<_> = preview["diff"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["field"] == "part")
+        .collect();
+    assert_eq!(changes.len(), 2);
+    assert!(changes[0]["before"].is_null());
+    assert_eq!(changes[1]["before"], old);
+    assert!(
+        changes
+            .iter()
+            .all(|d| d["after"] == new && d["device"] == *device)
+    );
+    assert_eq!(
+        call_ok(&client, "component_list", read.clone()).await,
+        before
+    );
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":preview["preview"]}),
+    )
+    .await;
+    let after = call_ok(&client, "component_list", read.clone()).await;
+    for (i, c) in after["components"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(c["part_baseline"], json!({"device":device,"expected":new}));
+        assert_eq!(c["assembly_options"][0]["parts"][0]["mpn"], "M-1");
+        assert_eq!(c["assembly_options"][0]["assembly_variants"], json!([]));
+        assert_eq!(
+            c["assembly_options"][0]["attributes"],
+            before["components"][i]["assembly_options"][0]["attributes"]
+        );
+        assert_eq!(c["signals"], before["components"][i]["signals"]);
+        assert_eq!(c["uuid"], before["components"][i]["uuid"]);
+    }
+    assert_eq!(
+        call_ok(&client, "design_preview", document.clone()).await["diff"],
+        json!([])
+    );
+    call_ok(&client, "undo", json!({})).await;
+    assert_eq!(
+        call_ok(&client, "component_list", read.clone()).await,
+        before
+    );
+    call_ok(&client, "redo", json!({})).await;
+    assert_eq!(
+        call_ok(&client, "component_list", read.clone()).await,
+        after
+    );
+    // Initial constraints still guard the selection on creation replay.
+    assert_eq!(
+        call(&client, "design_preview", create).await.is_error,
+        Some(true)
+    );
+
+    let remove = json!({"version":1,"schematic":"Main","components":{
+        "a":{"designator":"R1","part":managed(&after["components"][0],&Value::Null)},
+        "b":{"designator":"R2","part":managed(&after["components"][1],&Value::Null),
+            "do_not_populate":{"expected":true,"set":false}}
+    }});
+    let mut wrong_attributes = new.clone();
+    wrong_attributes["attributes"]["SKU"] = json!("changed");
+    for invalid in [
+        json!({"device":device,"expected":null,"set":old}),
+        json!({"device":device,"expected":wrong_attributes,"set":old}),
+        json!({"device":device,"expected":new,"set":{"mpn":""}}),
+        json!({"device":device,"expected":new,"set":{"mpn":"M","attributes":{"FOILFERN_DESIGN_KEY":"fake"}}}),
+        json!({"device":"04c3a6dd-70fa-44af-9d8e-6ee754f40a91","expected":new,"set":new}),
+    ] {
+        let mut bad = remove.clone();
+        bad["components"]["b"]["part"] = invalid;
+        assert_eq!(
+            call(&client, "design_preview", bad).await.is_error,
+            Some(true)
+        );
+        assert_eq!(
+            call_ok(&client, "component_list", read.clone()).await,
+            after
+        );
+    }
+    call_ok(&client, "project_save", json!({})).await;
+    call_ok(&client, "project_close", json!({})).await;
+    call_ok(&client, "project_open", json!({"path":project["path"]})).await;
+    assert_eq!(
+        call_ok(&client, "design_preview", document).await["diff"],
+        json!([])
+    );
+    assert_eq!(
+        call_ok(&client, "component_get", json!({"component":"R1"})).await["part_baseline"],
+        after["components"][0]["part_baseline"]
+    );
+    let preview = call_ok(&client, "design_preview", remove.clone()).await;
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":preview["preview"]}),
+    )
+    .await;
+    let cleared = call_ok(&client, "component_list", read).await;
+    for c in cleared["components"].as_array().unwrap() {
+        assert_eq!(c["part_baseline"], json!({"device":device,"expected":null}));
+        assert_eq!(c["assembly_options"][0]["parts"], json!([]));
+    }
+    assert_eq!(cleared["components"][0]["do_not_populate"], true);
+    assert_eq!(cleared["components"][1]["do_not_populate"], false);
+    assert_eq!(
+        call_ok(&client, "design_preview", remove).await["diff"],
+        json!([])
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn stdio_design_and_update_manage_do_not_populate() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
