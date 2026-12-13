@@ -315,3 +315,116 @@ fn design_review_extracts_one_png_without_overwriting_files() {
             .success()
     );
 }
+
+#[test]
+fn saved_patch_replays_reviewed_geometry_without_workspace_and_rejects_stale_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    let (ws, project, patch, png) = (
+        path("ws"),
+        path("project"),
+        path("layout.ffpatch"),
+        path("preview.png"),
+    );
+    let info = run(&["--workspace", &ws, "call", "server_info"]);
+    let info = &records(&info)[0]["response"]["structuredContent"]["result"];
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    let output = batch(
+        &dir.path().join("setup.json"),
+        json!([
+            {"tool":"library_rescan"},
+            {"tool":"library_search","arguments":{"kind":"device","query":"R-0805"}},
+            {"tool":"project_create","arguments":{"directory":project,"name":"Patch","create_board":false}},
+            {"tool":"project_save"}
+        ]),
+        &["--workspace", &ws],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let dev = &records(&output)[1]["response"]["structuredContent"]["result"]["elements"][0];
+    let doc=json!({"version":1,"schematic":"Main","auto_layout":true,
+        "add_components":{
+            "r1":{"device":dev["uuid"],"designator":"R1","value":"1k","position":{"x":50.8,"y":50.8},"connections":{"2":"MID"}},
+            "r2":{"device":dev["uuid"],"designator":"R2","value":"2k","connections":{"1":"MID","2":"GND"}}
+        }
+    }).to_string();
+    let preview = run(&[
+        "--workspace",
+        &ws,
+        "--project",
+        &project,
+        "call",
+        "design_preview",
+        &doc,
+        "--patch",
+        &patch,
+        "--png",
+        &png,
+    ]);
+    assert!(
+        preview.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&preview.stderr),
+        String::from_utf8_lossy(&preview.stdout)
+    );
+    let preview = &records(&preview)[0]["response"]["structuredContent"]["result"];
+    assert_eq!(preview["patch_path"], patch);
+    let apply = || {
+        run(&[
+            "--project",
+            &project,
+            "call",
+            "design_apply",
+            "--patch",
+            &patch,
+            "--save",
+        ])
+    };
+    let original = std::fs::read(&patch).unwrap();
+    let mut broken = original.clone();
+    *broken.last_mut().unwrap() ^= 1;
+    std::fs::write(&patch, broken).unwrap();
+    let bad = apply();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("checksum"));
+    std::fs::write(&patch, original).unwrap();
+    let metadata = Path::new(&project).join("project/metadata.lp");
+    let base = std::fs::read(&metadata).unwrap();
+    let mut changed = base.clone();
+    changed.push(b'\n');
+    std::fs::write(&metadata, &changed).unwrap();
+    let stale = apply();
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("Stale design patch"));
+    assert_eq!(std::fs::read(&metadata).unwrap(), changed);
+    std::fs::write(&metadata, base).unwrap();
+    let applied = apply();
+    assert!(
+        applied.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&applied.stderr),
+        String::from_utf8_lossy(&applied.stdout)
+    );
+    assert_eq!(records(&applied)[0]["tool"], "design_apply");
+    assert!(!apply().status.success());
+    let saved = path("saved.png");
+    let report = run(&[
+        "--project",
+        &project,
+        "call",
+        "design_review",
+        "--png",
+        &saved,
+    ]);
+    assert!(report.status.success());
+    assert_eq!(std::fs::read(png).unwrap(), std::fs::read(saved).unwrap());
+    assert_eq!(
+        records(&report)[0]["response"]["structuredContent"]["result"]["components"][0]["device"],
+        dev["uuid"]
+    );
+}

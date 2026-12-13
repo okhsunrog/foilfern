@@ -109,12 +109,11 @@ short design note agreed with the owner.
 9. **Electrical checks beyond structural ERC.** Bypass capacitors per supply
    pin, pull-ups on open-drain signals, LED current limiting, and explicitly
    intended single-pin nets without spurious warnings.
-10. **State across CLI processes.** Each CLI call reopens the project, so
-    previews must be recomputed, `undo`/`redo` report nothing to undo and the
-    revision restarts at 0 (DeepSeek and Qwen feedback). Preferred direction:
-    a history journal of inverse mutations stored beside the project plus
-    saved preview patches applied with a revision check, rather than a
-    resident session daemon. Needs a design note.
+10. **State across CLI processes.** [Saved design patches](mcp-design.md)
+    now carry reviewed operations between CLI calls. Apply verifies project
+    identity and content before replay. Revision counters and undo history
+    remain local to the session. A persistent journal of inverse operations
+    still needs a design note.
 11. **Repository hygiene.** Remove merged local branches and worktrees.
 
 ## Delivery order

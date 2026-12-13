@@ -412,6 +412,31 @@ preview, and applying an empty diff leaves the revision and history intact.
 Use `design_discard` with that ID to release a completed preview while keeping
 the revision and undo history. A new completed preview replaces the previous
 one. `design_preview_cancel` acts on an active job UUID.
+
+For local CLI processes, use the [saved patch workflow](mcp-schematic-workflow.md#keep-the-reviewed-layout-between-cli-calls).
+This is a CLI option only. The MCP schemas and the lifetime of preview IDs
+are unchanged. `call design_preview --patch FILE` creates a new file with the
+reviewed operations, added library files, schematic requirements and board
+review state. The first PNG can be extracted with `--png FILE` (the after
+image for paired comparisons). Additional images remain inline.
+`call design_apply --patch FILE --save` takes no preview ID. It restores the
+operations for normal atomic apply and save without rerunning placement.
+Use the same binary for both calls. Only load patches you trust. The version
+header and SHA-256 checksum detect format errors and accidental corruption
+but do not authenticate the producer.
+
+Both calls require a clean, saved project. A fresh process has no useful
+prior revision number. Instead, compare project UUID and SHA-256 over
+length-prefixed relative paths and contents of the project file, format
+marker and the trees under `project`, `circuit`, `schematics`, `boards`,
+`library` and `resources`. Store the patch and images outside those inputs.
+The CLI checks this fingerprint before and after planning, and again on
+reopen. An edit that leaves these bytes unchanged does not invalidate a
+patch. Lock files at the root and generated output do not participate.
+The usual project lock protects editing. The patch does not persist undo
+history. A stale patch requires a new preview.
+
+
 Use `add_nets` to create any missing named nets before adding parts. Existing
 nets retain their UUIDs and classes. Use
 [`add_components`](examples/esp32-c3-add-decoupler.json) to add parts to the

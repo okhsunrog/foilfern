@@ -1,5 +1,7 @@
 //! CLI execution of tools through the shared registry, with JSON-lines results.
 
+mod patch;
+
 use std::io::{Read, Write};
 
 use base64::Engine;
@@ -25,7 +27,10 @@ pub enum Command {
         tool: String,
         #[arg(default_value = "{}")]
         json: String,
-        /// Write the image from design_review or render to a new file instead of printing base64.
+        /// Save design_preview to a new trusted local file or load it for design_apply --save.
+        #[arg(long, value_name = "FILE")]
+        patch: Option<String>,
+        /// Write the first PNG from design_preview, design_review or render to a new file.
         #[arg(long, value_name = "FILE")]
         png: Option<String>,
     },
@@ -190,14 +195,29 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
         }
         _ => {}
     }
+    let patch_file = match &command {
+        Command::Call {
+            tool,
+            patch: Some(path),
+            ..
+        } => {
+            match tool.as_str() {
+                "design_preview" if !save => (),
+                "design_apply" if save => (),
+                _ => return Err("--patch requires call design_preview without --save or call design_apply with --save".into()),
+            }
+            Some(path.clone())
+        }
+        _ => None,
+    };
     let png = match &command {
         Command::Call {
             tool,
             png: Some(path),
             ..
         } => {
-            if !matches!(tool.as_str(), "design_review" | "render") {
-                return Err("--png requires call design_review or call render".into());
+            if !matches!(tool.as_str(), "design_preview" | "design_review" | "render") {
+                return Err("--png requires call design_preview, design_review or render".into());
             }
             Some(path.clone())
         }
@@ -209,10 +229,18 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
         .map_err(|e| e.to_string())??;
     let runner = LocalRunner::new(server);
     let result = async {
+        let source = patch_file.as_ref().map(|_| patch::source(&runner)).transpose()?;
+        let patch = patch_file.as_deref().zip(source);
         let mut history = Vec::new();
         let mut success = true;
         for (index, call) in calls.into_iter().enumerate() {
             let mut arguments = Value::Object(call.arguments);
+            if let Some((path, expected)) = patch && call.tool == "design_apply" {
+                if arguments != json!({}) {
+                    return Err("Omit apply arguments when loading --patch.".into());
+                }
+                arguments = json!({"preview":patch::restore(&runner, path, expected)?});
+            }
             let mut response = match references(&mut arguments, &history) {
                 Ok(()) => {
                     // references only replaces nested values; the root started as an object.
@@ -224,6 +252,12 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
             };
             if let Some(path) = &png && response["isError"] != true {
                 extract_png(&mut response, path)?;
+            }
+            if let Some((path, expected)) = patch && response["isError"] != true {
+                if call.tool == "design_preview" {
+                    patch::save(&runner, path, expected)?;
+                }
+                response["structuredContent"]["result"]["patch_path"] = json!(path);
             }
             emit(index, &call.tool, &response)?;
             let failed = response["isError"] == true;

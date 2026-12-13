@@ -11,6 +11,9 @@ use crate::board_requirements::RoutingGuard;
 use crate::commands::{EditComponent, MoveSymbol, WireGroup};
 use crate::{Error, Operation, ProjectEditor, Result, Transaction};
 
+mod patch;
+pub use patch::DesignPatch;
+
 /// A resolved change to an existing design.
 pub enum DesignEdit {
     Component(EditComponent),
@@ -52,7 +55,7 @@ pub struct DesignPreview {
     board_review: Option<BoardReview>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct BoardReview {
     board: BoardId,
     before: BoardRequirements,

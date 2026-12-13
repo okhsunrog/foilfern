@@ -15,6 +15,21 @@ nets are created automatically. This covers GND shunts, banks and one
 series part such as a crystal or an inductor. Each GND pin gets its own
 labeled stub. Inspect the selected preview before applying.
 
+## Keep the reviewed layout between CLI calls
+
+Use one preview. Save its exact operations and PNG to new files outside
+the project. Inspect the result, then apply the same patch without another
+preview. The apply request takes an empty JSON object.
+
+```sh
+foilfern-mcp --project project call design_preview @design.json --patch layout.ffpatch --png draft.png
+foilfern-mcp --project project call design_apply '{}' --patch layout.ffpatch --save
+```
+
+Only apply trusted local patches. If project inputs changed, preview again
+using new filenames. The CLI checks the source content and patch integrity.
+Use a normal session preview ID instead when connected through MCP.
+
 ## Verify the saved project in one call
 
 After saving, reopen with the CLI and run this once. Put `{"schematic":"Main"}`
@@ -216,8 +231,9 @@ blocks explicitly.
 
 ## Local CLI sessions
 
-Each `call` or `batch` starts a fresh session. Keep `design_preview` and
-`design_apply` in one batch, using the preview result reference:
+Each `call` or `batch` starts a fresh session. Use `--patch` above for human
+or visual review between calls. For unattended work you can also keep
+`design_preview` and `design_apply` in one batch using a result reference:
 
 ```json
 [
