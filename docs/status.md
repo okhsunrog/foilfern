@@ -88,6 +88,12 @@ the next task merely because their last paragraph once said "next".
   individual series parts, align their labels with vertical branches and
   ignore temporary positions of parts awaiting placement. See the
   [bounded search](mcp-design.md) and [PMIC replays](benchmarks/schematic-loop/README.md).
+- **Component acquisition and editing (2026-12-13, API 73):**
+  [Batch acquisition](mcp-design.md#api-73--exact-acquisition-in-batches)
+  prepares exact supplier, official KiCad and installed devices for placement.
+  Local library previews support signal roles, required connections, SMT pad
+  geometry and mask/paste apertures. Applying a reviewed edit leaves existing
+  project copies unchanged. Check source evidence and manufacturing outputs.
 - **Saved CLI previews (2026-12-13):** [Use `--patch`](mcp-schematic-workflow.md#keep-the-reviewed-layout-between-cli-calls)
   to apply an inspected layout in a fresh process with a project content check.
 - **Single-call schematic review (2026-12-13, API 70):** `design_review`

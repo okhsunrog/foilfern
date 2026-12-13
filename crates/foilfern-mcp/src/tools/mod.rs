@@ -11,6 +11,7 @@ pub mod ground_reference;
 pub mod import;
 pub mod layout;
 pub mod library;
+pub mod library_edit;
 pub mod mutation;
 pub mod output;
 pub mod part;

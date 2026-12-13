@@ -638,6 +638,28 @@ impl FoilfernMcp {
     }
 
     #[tool(
+        description = "Preview signal roles/required flags and SMT footprint pad edits on a local workspace device UUID before placing it. Units mm, degrees, pad-local sizes. Lists shared devices and embedded copies. Does not edit existing projects. Pass result.apply unchanged to library_edit_apply after review."
+    )]
+    async fn library_edit_preview(
+        &self,
+        Parameters(args): Parameters<crate::tools::library_edit::Edit>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| crate::tools::library_edit::preview(s, args))
+            .await
+    }
+
+    #[tool(
+        description = "Apply reviewed library_edit_preview result.apply to the same local library. Rechecks the digest and writes component and package together. Affects shared library elements, not existing project copies. No project undo."
+    )]
+    async fn library_edit_apply(
+        &self,
+        Parameters(args): Parameters<crate::tools::library_edit::Apply>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| crate::tools::library_edit::apply(s, args))
+            .await
+    }
+
+    #[tool(
         description = "Search library elements (components, devices, packages, symbols) by \
                        keyword or part number in the workspace libraries and the project \
                        library: whole-string matches first, then elements containing all words \

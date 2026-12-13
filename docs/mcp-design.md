@@ -1974,3 +1974,45 @@ but is partial. Ambiguous selections and failures are excluded from
 `design_preview` (only ready rows with a designator, keyed by that designator).
 A stable designator key identifies the same instance on replay. The batch
 itself never places parts or edits the project.
+
+### Review and edit an imported local device (API 73)
+
+Use `library_edit_preview` before embedding the device. Example of the input
+shape with illustrative pad-local dimensions, in mm:
+
+```json
+{"device":"<workspace device UUID>",
+ "signals":{"VIN":{"role":"power","required":true}},
+ "pads":{"9":{"width":2.95,"height":4.90,"rotation":90,
+              "stop_mask":{"width":2.71,"height":3.40},
+              "solder_paste":{"width":2.71,"height":3.40}}}}
+```
+
+Only local workspace devices with a component and package in that same
+library are editable. Inspect `changes` and `affected_devices`. Existing
+project copies remain unchanged, including those of the open project
+(`embedded_copy_unchanged`). Apply the exact returned `apply` object with
+`library_edit_apply`. It includes a digest of the request, library path,
+native files and sharing context, checked again under write locks.
+No changes means no apply object. Applying saves both elements in one
+library transaction outside project undo. Library edits remain visible
+on subsequent supplier replay. For embedded copies use the desktop
+project library updater separately. Close the project before using
+`library_element` to inspect the workspace if a project copy shadows it.
+
+Use exact signal names and unique package pad numbers. Multiple footprints
+require `footprint` UUID for pad edits. Sizes precede rotation. Positions
+are in the footprint frame. Only standard non-custom SMT pad geometries
+are supported. `corner_radius_ratio` is in [0,1]. Roles use native tokens
+`passive`, `power`, `input`, `output`, `inout`, `opendrain`. Imported
+source evidence stays intact, so native changes may produce modified
+electrical metadata.
+
+Pad geometry reports `stop_mask` and `solder_paste` as `auto` (board
+rules), `off` or a signed per-side offset in mm. A centered rectangular
+opening sets the corresponding pad option to off and adds a filled native
+mask or paste polygon in pad axes. Footprint `mask_polygons` and the
+preview report the resulting paths in footprint axes. Repeat explicit
+windows when moving or rotating their pad. Returning to a scalar mode
+removes only the managed polygon. Other artwork is preserved and may also
+contribute to the final openings. Check the actual manufacturing outputs.

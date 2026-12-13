@@ -682,3 +682,133 @@ async fn batch_acquisition_deduplicates_and_keeps_failures_visible() {
     assert_eq!(apply["outcome"], "complete", "{preview} {apply}");
     runner.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn local_edits_are_reviewed_atomic_and_persist_across_supplier_replay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runner = seeded_runner(tmp.path()).await;
+    let request = json!({"lcsc":"C123","cache":"offline"});
+    let imported = invoke(&runner, "part_import", request.clone()).await;
+    let device = &imported["result"]["device"]["uuid"];
+    let patch = json!({"device":device,"signals":{"A":{"role":"power","required":true}},
+        "pads":{"1":{"width":2.5,"height":3.5,"rotation":90,"position":{"x":1.0,"y":0.0},
+            "stop_mask":{"width":2.0,"height":3.0},"solder_paste":{"width":1.0,"height":2.0}},
+            "2":{"solder_paste":-0.01}}});
+    let preview = invoke(&runner, "library_edit_preview", patch.clone()).await;
+    assert_eq!(preview["outcome"], "complete", "{preview}");
+    assert_eq!(preview["result"]["changes"].as_array().unwrap().len(), 3);
+    let unchanged = invoke(&runner, "library_element", json!({"uuid":device})).await;
+    assert_eq!(
+        unchanged["result"]["footprints"],
+        imported["result"]["device"]["footprints"]
+    );
+    let mut invalid = patch.clone();
+    invalid["pads"]["2"]["width"] = json!(-1);
+    let bad = invoke(&runner, "library_edit_preview", invalid).await;
+    assert_eq!(bad["outcome"], "failed");
+    let apply = &preview["result"]["apply"];
+    let mut tampered = apply.clone();
+    tampered["edit"]["pads"]["1"]["width"] = json!(9);
+    assert_eq!(
+        invoke(&runner, "library_edit_apply", tampered).await["error"]["kind"],
+        "conflict"
+    );
+    let saved = invoke(&runner, "library_edit_apply", apply.clone()).await;
+    assert_eq!(saved["result"]["applied"], true, "{saved}");
+    assert_eq!(
+        invoke(&runner, "library_edit_apply", apply.clone()).await["error"]["kind"],
+        "conflict"
+    );
+    let reopened = invoke(&runner, "part_import", request).await;
+    assert_eq!(reopened["result"]["reused"], true, "{reopened}");
+    let sig = &reopened["result"]["component"]["signals"][0];
+    assert_eq!(sig["role"], "power");
+    assert_eq!(sig["required"], true);
+    let footprint = &reopened["result"]["device"]["footprints"][0];
+    let pad = &footprint["pads"][0];
+    assert_eq!(pad["width"], 2.5);
+    assert_eq!(pad["height"], 3.5);
+    assert_eq!(pad["stop_mask"], "off");
+    assert_eq!(pad["solder_paste"], "off");
+    assert_eq!(footprint["pads"][1]["solder_paste"], -0.01);
+    let windows = footprint["mask_polygons"].as_array().unwrap();
+    assert_eq!(windows.len(), 2);
+    let mask = windows
+        .iter()
+        .find(|p| p["layer"] == "top_stop_mask")
+        .unwrap();
+    assert_eq!(mask["path"][0]["x"], -0.5);
+    assert_eq!(mask["path"][0]["y"], -1.0);
+    let repeat = invoke(&runner, "library_edit_preview", patch).await;
+    assert_eq!(repeat["result"]["changes"], json!([]), "{repeat}");
+    let preview = invoke(
+        &runner,
+        "library_edit_preview",
+        json!({"device":device,"pads":{"1":{"stop_mask":"auto","solder_paste":"off"}}}),
+    )
+    .await;
+    let undo = invoke(
+        &runner,
+        "library_edit_apply",
+        preview["result"]["apply"].clone(),
+    )
+    .await;
+    assert_eq!(undo["result"]["applied"], true);
+    let read = invoke(&runner, "library_element", json!({"uuid":device})).await;
+    assert_eq!(read["result"]["footprints"][0]["mask_polygons"], json!([]));
+    runner.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn workspace_edits_leave_embedded_copies_untouched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runner = seeded_runner(tmp.path()).await;
+    let imported = invoke(
+        &runner,
+        "part_import",
+        json!({"lcsc":"C123","cache":"offline"}),
+    )
+    .await;
+    let request =
+        json!({"device":imported["result"]["device"]["uuid"],"signals":{"A":{"required":true}}});
+    let before = invoke(&runner, "library_edit_preview", request.clone()).await;
+    invoke(&runner, "project_create", json!({"name":"Embedded"})).await;
+    let added = invoke(
+        &runner,
+        "component_add",
+        imported["result"]["add_component"].clone(),
+    )
+    .await;
+    let designator = &added["result"]["designator"];
+    assert_eq!(
+        invoke(
+            &runner,
+            "library_edit_apply",
+            before["result"]["apply"].clone()
+        )
+        .await["error"]["kind"],
+        "conflict"
+    );
+    let reviewed = invoke(&runner, "library_edit_preview", request).await;
+    assert_eq!(reviewed["result"]["embedded_copy_unchanged"], true);
+    let saved = invoke(
+        &runner,
+        "library_edit_apply",
+        reviewed["result"]["apply"].clone(),
+    )
+    .await;
+    assert_eq!(saved["result"]["applied"], true);
+    let project = invoke(&runner, "component_get", json!({"component":designator})).await;
+    assert_eq!(project["result"]["signals"][0]["required"], false);
+    let replay = invoke(
+        &runner,
+        "part_import",
+        json!({"lcsc":"C123","cache":"offline"}),
+    )
+    .await;
+    assert_eq!(
+        replay["result"]["component"]["signals"][0]["required"],
+        true
+    );
+    runner.close().await.unwrap();
+}

@@ -1,0 +1,268 @@
+//! Reviewable edits of local native library elements. One transaction spans
+//! the library directory, with element locks for desktop editor coexistence.
+//! The digest binds the reviewed patch to the files, identities and sharing
+//! observed at preview time. No pending state is kept in the MCP session.
+
+use foilfern_core::{
+    fileio::{
+        DirectoryLock, FilePath, FileSystem, RestoreMode, TransactionalDirectory,
+        TransactionalFileSystem,
+    },
+    library::{LibraryBaseElement, cmp::Component, dev::Device, pkg::Package},
+    types::{SignalRole, Uuid},
+    workspace::ElementKind,
+};
+use foilfern_editor::library_editor::{ElementCommand, commands::EditComponentSignal};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use crate::{ErrorKind, Session, ToolError, ToolOutput, ToolResult, resolve::required_uuid};
+
+mod pads;
+
+/// Exact changes to the workspace library. Omitted fields are preserved.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    /// Local library device UUID, e.g. parts_acquire.parts[i].device.
+    device: String,
+    /// Signal name to electrical intent.
+    #[serde(default)]
+    signals: BTreeMap<String, SignalEdit>,
+    /// Footprint UUID. Required for pad edits on multi-footprint packages.
+    footprint: Option<String>,
+    /// Unique physical pad number to geometry in the native footprint frame.
+    #[serde(default)]
+    pads: BTreeMap<String, pads::PadEdit>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SignalEdit {
+    /// passive, power, input, output, inout or opendrain.
+    role: Option<String>,
+    /// Whether this signal must be connected.
+    required: Option<bool>,
+}
+
+/// Pass the preview's apply object verbatim.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Apply {
+    edit: Edit,
+    digest: String,
+}
+
+/// Compute the diff without acquiring a write lock or saving any files.
+pub fn preview(session: &Session, edit: Edit) -> ToolResult<ToolOutput> {
+    run(session, edit, None)
+}
+
+/// Reopen and verify the preconditions under the write lock.
+pub fn apply(session: &Session, args: Apply) -> ToolResult<ToolOutput> {
+    run(session, args.edit, Some(args.digest))
+}
+
+fn conflict(message: &str) -> ToolError {
+    ToolError::new(ErrorKind::Conflict, message)
+}
+
+// A local index entry cannot redirect writes through symlinks or outside
+// the workspace. Only standard, current-format native directories qualify.
+fn checked_path(path: &FilePath) -> ToolResult<()> {
+    if path.as_path().canonicalize().ok().as_deref() != Some(path.as_path()) {
+        return Err(conflict(
+            "Expected an existing local path without symbolic links.",
+        ));
+    }
+    Ok(())
+}
+
+struct LocalLibrary {
+    root: FilePath,
+    fs: Arc<TransactionalFileSystem>,
+    locks: Vec<DirectoryLock>,
+    digest: Sha256,
+}
+
+impl LocalLibrary {
+    fn load<E: LibraryBaseElement>(&mut self, uuid: Uuid) -> ToolResult<E> {
+        let sub = format!("{}/{uuid}", E::SHORT_ELEMENT_NAME);
+        let path = self.root.path_to(&sub);
+        checked_path(&path)?;
+        if self.fs.is_writable() {
+            let mut lock = DirectoryLock::new(&path);
+            lock.try_lock(None)?;
+            self.locks.push(lock);
+        }
+        if path.path_to(".backup").is_existing_dir() || path.path_to(".autosave").is_existing_dir()
+        {
+            return Err(conflict(
+                "Resolve pending element recovery data before editing.",
+            ));
+        }
+        let dir = TransactionalDirectory::new(self.fs.clone(), &sub);
+        for name in [
+            format!(".librepcb-{}", E::SHORT_ELEMENT_NAME),
+            format!("{}.lp", E::LONG_ELEMENT_NAME),
+        ] {
+            checked_path(&path.path_to(&name))?;
+            self.digest.update(Sha256::digest(dir.read(&name)?));
+        }
+        E::open(dir).map_err(Into::into)
+    }
+}
+
+fn run(session: &Session, edit: Edit, expected: Option<String>) -> ToolResult<ToolOutput> {
+    let ws = session.workspace()?;
+    let db = ws.library_db();
+    let id = required_uuid(&edit.device, "device")?;
+    let path = db
+        .latest(ElementKind::Device, id)?
+        .ok_or_else(|| ToolError::not_found("No installed device with this UUID."))?;
+    let root = path
+        .parent_dir()
+        .and_then(|dir| dir.parent_dir())
+        .ok_or_else(|| ToolError::invalid("Invalid device directory."))?;
+    if root.parent_dir().as_ref() != Some(&ws.local_libraries_path())
+        || !root.file_name().ends_with(".lplib")
+        || path != root.path_to(&format!("dev/{id}"))
+    {
+        return Err(ToolError::invalid(
+            "Only devices from a local workspace library can be edited.",
+        ));
+    }
+    checked_path(&root)?;
+    checked_path(&root.path_to("library.lp"))?;
+    if root.path_to(".backup").is_existing_dir() {
+        return Err(conflict("Resolve library recovery data before editing."));
+    }
+    let fs = Arc::new(TransactionalFileSystem::open(
+        &root,
+        expected.is_some(),
+        RestoreMode::Abort,
+        None,
+    )?);
+    let mut local = LocalLibrary {
+        root,
+        fs,
+        locks: Vec::new(),
+        digest: Sha256::new(),
+    };
+    let dev = local.load::<Device>(id)?;
+    let cmp = dev.component_uuid();
+    let pkg = dev.package_uuid();
+    let mut component = local.load::<Component>(cmp)?;
+    let mut package = local.load::<Package>(pkg)?;
+    if !local.fs.check_for_modifications()?.is_empty() {
+        return Err(conflict("Migrate the library before editing."));
+    }
+    let mut shared = BTreeSet::new();
+    if !edit.signals.is_empty() {
+        shared.extend(db.component_devices(cmp)?);
+    }
+    if !edit.pads.is_empty() {
+        shared.extend(db.package_devices(pkg)?);
+    }
+    let embedded = session.project.as_ref().is_some_and(|p| {
+        let lib = p.project().library();
+        (!edit.signals.is_empty() && lib.component(&cmp).is_some())
+            || (!edit.pads.is_empty() && lib.package(&pkg).is_some())
+    });
+    local.digest.update(serde_json::to_vec(&(
+        local.root.to_native(),
+        &edit,
+        &shared,
+        embedded,
+    ))?);
+    let digest: String = local
+        .digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if expected.as_ref().is_some_and(|token| *token != digest) {
+        return Err(conflict(
+            "Library, sharing or requested changes differ from preview. Preview again.",
+        ));
+    }
+    let mut changes = Vec::new();
+    for (name, patch) in &edit.signals {
+        let signal = component
+            .signals()
+            .iter()
+            .find(|s| s.name().as_str() == name)
+            .ok_or_else(|| ToolError::not_found(format!("Unknown signal {name}.")))?;
+        let role = patch
+            .role
+            .as_deref()
+            .map(str::parse::<SignalRole>)
+            .transpose()?
+            .unwrap_or(signal.role());
+        let required = patch.required.unwrap_or(signal.is_required());
+        if (role, required) != (signal.role(), signal.is_required()) {
+            changes.push(json!({"signal":name,"before":{"role":signal.role().to_str(),"required":signal.is_required()},
+                "after":{"role":role.to_str(),"required":required}}));
+            EditComponentSignal {
+                role: Some(role),
+                required: Some(required),
+                ..EditComponentSignal::new(signal.uuid())
+            }
+            .execute(&mut component)?;
+        }
+    }
+    let signal_count = changes.len();
+    pads::edit(
+        &mut package,
+        edit.footprint.as_deref(),
+        &edit.pads,
+        &mut changes,
+    )?;
+    let count = changes.len();
+    let mut result = json!({"device":id,"component":cmp,"package":pkg,"changes":changes,
+        "affected_devices":shared,"embedded_copy_unchanged":embedded,"applied":false});
+    if expected.is_some() && count > 0 {
+        if signal_count > 0 {
+            component.save()?;
+        }
+        if count > signal_count {
+            package.save()?;
+        }
+        local.fs.save()?;
+        result["applied"] = json!(true);
+    } else if expected.is_none() && count > 0 {
+        result["apply"] = json!({"digest":digest,"edit":edit});
+    }
+    let mut out = ToolOutput::new(
+        format!(
+            "{} {count} local library changes. Existing project copies are unchanged.",
+            if expected.is_some() {
+                "Applied"
+            } else {
+                "Previewed"
+            }
+        ),
+        result,
+    )?;
+    if expected.is_some()
+        && count > 0
+        && let Err(err) = super::library::rescan(ws)
+    {
+        out = out.partial().warn(format!(
+            "Files saved, index refresh failed: {err}. Run library_rescan."
+        ));
+    }
+    if embedded {
+        out=out.warn("The open project contains an independent copy. Use the project library updater to propagate edits.");
+    }
+    if shared.len() > 1 {
+        out = out.warn("Shared library elements: inspect affected_devices before applying.");
+    }
+    Ok(out)
+}

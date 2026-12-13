@@ -106,6 +106,8 @@ pub fn pad_geometry(pad: &Pad, position: Point, rotation: Angle) -> Value {
         "tht": pad.is_tht(),
         "side": if pad.is_tht() { "tht" } else { pad.component_side().to_str() },
         "function": pad.function().to_str(),
+        "stop_mask": mask(pad.stop_mask_config()),
+        "solder_paste": mask(pad.solder_paste_config()),
         "drill": drill,
         "holes": holes,
     })
@@ -115,4 +117,13 @@ pub fn pad_geometry(pad: &Pad, position: Point, rotation: Angle) -> Value {
 /// upstream `Toolbox::sortNumeric()`.
 pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     alphanumeric_sort::compare_str(a.to_lowercase(), b.to_lowercase())
+}
+
+fn mask(config: foilfern_core::types::MaskConfig) -> Value {
+    use foilfern_core::types::MaskConfig;
+    match config {
+        MaskConfig::Automatic => json!("auto"),
+        MaskConfig::Off => json!("off"),
+        MaskConfig::Manual(offset) => json!(mm(offset)),
+    }
 }

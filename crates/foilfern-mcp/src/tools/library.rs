@@ -1012,6 +1012,11 @@ fn footprints(pkg: &Package) -> Value {
                 json!({
                     "uuid": fp.uuid(),
                     "name": fp.names().default_value().as_str(),
+                    "mask_polygons": fp.polygons().iter()
+                        .filter(|p| p.layer().is_stop_mask() || p.layer().is_solder_paste())
+                        .map(|p| json!({"uuid":p.uuid(),"layer":p.layer().id(),
+                            "filled":p.is_filled(),"line_width":mm(p.line_width()),"path":views::path(p.path())}))
+                        .collect::<Vec<_>>(),
                     "models": fp.models(),
                     "model_position": {"x":mm(fp.model_position().0),"y":mm(fp.model_position().1),"z":mm(fp.model_position().2)},
                     "model_rotation": {"x":deg(fp.model_rotation().0),"y":deg(fp.model_rotation().1),"z":deg(fp.model_rotation().2)},
