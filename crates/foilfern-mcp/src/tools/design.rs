@@ -228,6 +228,8 @@ struct PinAnchor {
 #[serde(rename_all = "lowercase")]
 enum AnchorStyle {
     #[serde(skip)]
+    Series,
+    #[serde(skip)]
     Row,
     Inline,
     Across,
@@ -577,17 +579,17 @@ pub(crate) fn prepare(
             checkpoint,
         );
     }
-    let plans = auto_layout::infer(&mut doc)?;
+    let mut plans = auto_layout::infer(&mut doc)?.peekable();
     let mut best: Option<PreparedPreview> = None;
     let mut evidence = Vec::new();
     let mut selected = 0;
     let mut error = None;
     let mut snapshot = Some(snapshot);
-    let count = plans.len();
-    for (index, plan) in plans.into_iter().enumerate() {
+    while let Some(plan) = plans.next() {
+        let index = evidence.len();
         checkpoint(Stage::Plan)?;
         doc.anchors = plan.anchors;
-        let candidate = if index + 1 == count {
+        let candidate = if plans.peek().is_none() {
             snapshot
                 .take()
                 .expect("last candidate owns the original snapshot")
@@ -617,6 +619,11 @@ pub(crate) fn prepare(
                 error = Some(err);
             }
             Err(err) => return Err(err),
+        }
+        // Keep both reflections comparable. Mixed directions are recovery
+        // candidates, not a reason to search past a clean placement.
+        if plan.finish_pair && best.as_ref().is_some_and(|p| p.score.clean()) {
+            break;
         }
     }
     let mut result = best.ok_or_else(|| {
@@ -2122,6 +2129,26 @@ fn place_anchors<'a>(
             None => groups.push((anchor.target.as_str(), vec![anchor])),
         }
     }
+    let mut pending = BTreeSet::new();
+    if anchors
+        .iter()
+        .any(|a| a.orientation == Some(AnchorStyle::Series))
+    {
+        for a in anchors
+            .iter()
+            .filter(|a| created.contains(a.component.as_str()))
+        {
+            pending.insert(
+                placed_pin(
+                    tx.project(),
+                    page,
+                    bindings,
+                    &format!("{}.{}", a.component, a.pin),
+                )?
+                .symbol,
+            );
+        }
+    }
     let rows = auto_layout::support_rows(tx.project(), page, bindings, anchors, flip)?;
     groups.sort_by_key(|(target, _)| rows.get(target).map(|r| r.0));
     let mut groups = groups.into_iter();
@@ -2230,7 +2257,12 @@ fn place_anchors<'a>(
         // Leave its starting offset plus a labeled pin stub in that gap.
         // A branch from the far pin grows away and needs no extra clearance.
         let mut clearance = label_room;
-        if branch && style(members[0], several) == AnchorStyle::Inline {
+        if branch
+            && matches!(
+                style(members[0], several),
+                AnchorStyle::Inline | AnchorStyle::Series
+            )
+        {
             for (next_target, children) in groups.as_slice() {
                 let child = children[0];
                 if style(child, children.len() > 1) == AnchorStyle::Across
@@ -2270,19 +2302,24 @@ fn place_anchors<'a>(
                     AnchorOrientation::Row { side, offset }
                 }
                 AnchorStyle::Inline => AnchorOrientation::Inline,
+                AnchorStyle::Series => AnchorOrientation::Series,
                 AnchorStyle::Across => AnchorOrientation::Across { side },
             };
+            pending.remove(&own.symbol);
             let placed = tx
-                .run(PlaceAtPin {
-                    schematic: page,
-                    symbol: own.symbol,
-                    pin: own.pin,
-                    target: (target.symbol, target.pin),
-                    distance,
-                    max_steps: 12,
-                    orientation,
-                    group: placed_group.clone(),
-                })
+                .run(
+                    PlaceAtPin {
+                        schematic: page,
+                        symbol: own.symbol,
+                        pin: own.pin,
+                        target: (target.symbol, target.pin),
+                        distance,
+                        max_steps: 12,
+                        orientation,
+                        group: placed_group.clone(),
+                    }
+                    .with_pending(&pending),
+                )
                 .map_err(|error| {
                     ToolError::invalid(format!(
                         "Anchor {}.{} at {target_ref}: {error}",
@@ -2298,7 +2335,7 @@ fn place_anchors<'a>(
                 "rotation":units::deg(placed.rotation),"distance_mm":placed.distance.to_mm(),
                 "orientation":match orientation {
                     AnchorOrientation::Row { .. } => "row",
-                    AnchorOrientation::Inline => "inline",
+                    AnchorOrientation::Inline | AnchorOrientation::Series => "inline",
                     AnchorOrientation::Across { .. } => "across",
                 },
                 "wired":wire});

@@ -106,7 +106,9 @@ short design note agreed with the owner.
    **API 69:** [Replay](benchmarks/schematic-loop/README.md) IC support
    circuits with explicit topology or inferred layout.
    **API 71:** The optional `--power` exercise combines four converter
-   branches and six LDO outputs on a single PMIC. Moving an already
+   branches and six LDO outputs on a single PMIC.
+   **API 72:** `--power --rotations` covers all four PMIC orientations
+   and a pair of branches with opposing obstacles. Moving an already
    wired block remains a separate scenario.
 9. **Electrical checks beyond structural ERC.** Bypass capacitors per supply
    pin, pull-ups on open-drain signals, LED current limiting, and explicitly

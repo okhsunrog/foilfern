@@ -202,7 +202,7 @@ is no longer an accurate inventory. New operations should reuse domain services
 and batch inputs where appropriate rather than add aliases for existing behavior.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `71`, including independent series branches, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `72`, including mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1889,17 +1889,28 @@ API 71 allows several independent series parts. Each must share a net
 with the fixed component. Two series parts cannot share a non-ground net.
 For example, each converter channel can have its own inductor between
 a switch node and a feedback net, with a capacitor to GND on the latter.
-With multiple series parts the planner prefers their less populated ends
-and tries reversing all reversible parts together. It does not enumerate
-all combinations. Direct two-pin shunt nets on the fixed component fan
+With multiple series parts the planner prefers their less populated ends.
+Direct two-pin shunt nets on the fixed component fan
 out to rows ordered by physical pin position. The planner routes each
 connection after placing the row. These internal rows need no explicit
 anchor or path input. Use explicit topology for chains of series parts.
 
-For each choice of series ends the planner tries the default
-branch side and its reflection for transverse branches or rows. It runs
-up to four detached previews with the original revision and budget. Only
-the winning patch is published. The result includes `auto_layout.selected`
+API 72 can reverse individual series parts around obstacles. The planner
+tries the preferred directions first, then combinations in order of
+increasing reversals. For up to four reversible parts every combination is
+eligible. For larger sets the planner tries single reversals of the first
+14 eligible parts in document key order (or all if fewer), then reverses
+all eligible parts together. These choices do not affect electrical pin
+assignments. A shunt at a reversed part's near pin hangs across the gap.
+
+For each choice the planner tries the default branch side and its
+reflection for transverse branches or rows. With multiple series parts,
+search stops after the first direction set yielding a layout with no
+blockers, defects, annotation overlaps or crossings, after evaluating
+both sides when applicable. The maximum is 16 direction sets and 32
+detached previews, sharing the request budget and revision. A single
+series part retains its previous exhaustive search of up to four previews.
+Only the winning patch is published. The result includes `auto_layout.selected`
 (a zero-based index) and `auto_layout.candidates` in trial order. Each entry
 contains an error or a score. Lower scores win lexicographically by blockers,
 page defects, annotation overlaps, crossings, total wire length in micrometers,

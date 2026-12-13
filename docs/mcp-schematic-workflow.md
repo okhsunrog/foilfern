@@ -13,7 +13,8 @@ Use the exact **physical pad numbers** from the task for each device's
 Omit anchors, distances, wire groups, paths and support rotations. Missing
 nets are created automatically. This covers GND shunts, banks and independent
 series parts such as crystals or inductors. Each must connect to the IC
-and use distinct non-ground nets. Each GND pin gets its own
+and use distinct non-ground nets. The planner can reverse individual
+branches around obstacles. Each GND pin gets its own
 labeled stub. Inspect the selected preview before applying.
 
 ## Keep the reviewed layout between CLI calls

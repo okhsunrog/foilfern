@@ -28,7 +28,7 @@ use crate::{Command, Error, Result, Transaction};
 /// distance grows in page grid steps, at most `max_steps` times. A wire
 /// stub of the target pin that connects nothing else (for example a net
 /// label stub) is removed to make room; other wiring at the target pin is
-/// an error. Name and value fields are arranged upright beside the body.
+/// an error. Ordinary fields stay upright. Series fields follow the wire axis.
 #[derive(Debug, Clone)]
 pub struct PlaceAtPin {
     pub schematic: SchematicId,
@@ -54,6 +54,8 @@ pub struct PlaceAtPin {
 pub enum AnchorOrientation {
     /// In line with the target pin: the facing pin points back at it.
     Inline,
+    /// Series element with labels aligned along its wire.
+    Series,
     /// Across the connection: the facing pin sits on the straight wire from
     /// the target pin and points back at it from `side`, a unit direction
     /// perpendicular to the target pin (for example `(0, -1)`: the part hangs
@@ -90,6 +92,34 @@ impl Command for PlaceAtPin {
     }
 
     fn execute(self, tx: &mut Transaction<'_>) -> Result<PinPlacement> {
+        self.place(tx, &BTreeSet::new())
+    }
+}
+
+struct PendingPlacement<'a>(PlaceAtPin, &'a BTreeSet<SymbolId>);
+
+impl Command for PendingPlacement<'_> {
+    type Output = PinPlacement;
+    fn text(&self) -> String {
+        self.0.text()
+    }
+    fn execute(self, tx: &mut Transaction<'_>) -> Result<PinPlacement> {
+        self.0.place(tx, self.1)
+    }
+}
+
+impl PlaceAtPin {
+    /// Ignore only temporary positions of new symbols scheduled to move
+    /// later in the same transaction. Their final positions are checked
+    /// against all previously placed parts.
+    pub fn with_pending(
+        self,
+        pending: &BTreeSet<SymbolId>,
+    ) -> impl Command<Output = PinPlacement> + '_ {
+        PendingPlacement(self, pending)
+    }
+
+    fn place(self, tx: &mut Transaction<'_>, pending: &BTreeSet<SymbolId>) -> Result<PinPlacement> {
         if self.symbol == self.target.0 {
             return Err(Error::InvalidArgument(
                 "A symbol cannot be placed beside its own pin.".into(),
@@ -155,7 +185,7 @@ impl Command for PlaceAtPin {
         // Orient the facing pin: in line it points back at the target pin,
         // across it points back at the wire from the chosen side.
         let facing = match self.orientation {
-            AnchorOrientation::Inline => (-outward.0, -outward.1),
+            AnchorOrientation::Inline | AnchorOrientation::Series => (-outward.0, -outward.1),
             AnchorOrientation::Across { side } | AnchorOrientation::Row { side, .. } => {
                 if side.0.abs() + side.1.abs() != 1 || side.0 * outward.0 + side.1 * outward.1 != 0
                 {
@@ -178,19 +208,37 @@ impl Command for PlaceAtPin {
         let rotation = (angle_of(facing) + Angle::DEG180 - unrotated)
             .rounded(Angle::DEG90)
             .mapped_to_0_360deg();
+        // Arrange in a horizontal frame, then rotate the symbol and fields
+        // together. Upright text beside a vertical part can block the next
+        // parallel branch even when both symbol bodies fit.
+        let vertical_series =
+            matches!(self.orientation, AnchorOrientation::Series) && outward.0 == 0;
         tx.run(MoveSymbol {
             symbol: self.symbol,
             position: None,
-            rotation: Some(rotation),
+            rotation: Some(if vertical_series {
+                rotation - Angle::DEG90
+            } else {
+                rotation
+            }),
             mirrored: None,
         })?;
         arrange_symbol_fields(tx, self.schematic, self.symbol)?;
+        if vertical_series {
+            tx.run(MoveSymbol {
+                symbol: self.symbol,
+                position: None,
+                rotation: Some(rotation),
+                mirrored: None,
+            })?;
+        }
         if matches!(self.orientation, AnchorOrientation::Across { .. }) {
             fields_away_from(tx, self.schematic, self.symbol, outward)?;
         }
 
         let mut excluded = BTreeSet::from([self.symbol, self.target.0]);
         excluded.extend(self.group.iter().copied());
+        excluded.extend(pending.iter().copied());
         let mut group_bounds = Vec::new();
         for member in &self.group {
             group_bounds.push(placed_symbol_rect(
@@ -257,12 +305,10 @@ impl Command for PlaceAtPin {
                     .any(|obstacle| obstacle.intersects(&bounds) || obstacle.intersects(&corridor));
             if blocked {
                 if step == 0 || step == self.max_steps {
-                    let mut named = named_obstacles(
-                        tx.project(),
-                        self.schematic,
-                        &BTreeSet::from([self.symbol]),
-                        &BTreeSet::new(),
-                    )?;
+                    let mut ignored = pending.clone();
+                    ignored.insert(self.symbol);
+                    let mut named =
+                        named_obstacles(tx.project(), self.schematic, &ignored, &BTreeSet::new())?;
                     named.retain(|(rect, _)| *rect != target_body);
                     named.push((
                         target_body,

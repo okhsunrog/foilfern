@@ -206,6 +206,14 @@ fn test_place_at_pin_steps_past_obstacles_and_reports_failure() {
     assert!(error.contains("No clear position"), "{error}");
     // The message names the blocking part.
     assert!(error.contains(&blocker.name), "{error}");
+    // A symbol still awaiting placement can be ignored without ignoring
+    // the note. Once placed, it blocks the corridor again.
+    let pending = [blocker.symbols[0]].into_iter().collect();
+    assert!(editor.execute(request(0).with_pending(&pending)).is_err());
+    let retry = editor.execute(request(16).with_pending(&pending)).unwrap();
+    assert_eq!(retry.distance, placed.distance);
+    editor.undo().unwrap();
+    assert!(editor.execute(request(16)).is_err());
 }
 
 #[test]

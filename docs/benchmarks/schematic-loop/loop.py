@@ -8,7 +8,7 @@ import subprocess
 from copy import deepcopy
 from pathlib import Path
 
-from power import power_stage
+from power import opposing_obstacles, power_stage
 
 CASES = {
     "dec1": ("C5",),
@@ -128,7 +128,7 @@ def batch(binary, folder, phase, calls, project=None):
 def check_segments(target, sheet, continuous):
     target = {key: list(pins) for key, pins in target.items()}
     wanted = [(net, pins) for net, pins in target.items() if net != "GND"]
-    wanted.extend(("GND", [pin]) for pin in target["GND"])
+    wanted.extend(("GND", [pin]) for pin in target.get("GND", []))
     if "DEC46" in target and not continuous:
         target["DEC46"].remove("U1.DEC6")
         wanted.append(("DEC46", ["U1.DEC6"]))
@@ -208,7 +208,9 @@ def saved_patch(binary, folder, doc):
     return preview
 
 
-def run(binary, library, folder, doc, target, continuous, patch=False):
+def run(
+    binary, library, folder, doc, target, continuous, patch=False, expected_targets=None
+):
     folder.mkdir()
     project = folder / "project"
     batch(
@@ -279,6 +281,12 @@ def run(binary, library, folder, doc, target, continuous, patch=False):
                 and s["rotation"] % 360 == fixed.get("rotation", 0)
                 for s in sheet["symbols"]
             )
+            if expected_targets is not None:
+                result["checks"]["mixed_directions"] = {
+                    edit["component"]: edit["target"]
+                    for edit in preview["diff"]
+                    if edit["field"] == "anchor_position"
+                } == expected_targets
             result["selection"] = preview["auto_layout"]
             result["checks"]["best_candidate"] = best_selected(result["selection"])
             result["checks"]["no_crossings"] = (
@@ -325,6 +333,7 @@ def automatic(doc):
         "schematic": doc["schematic"],
         "auto_layout": True,
         "add_components": doc["add_components"],
+        **({"notes": doc["notes"]} if "notes" in doc else {}),
     }
 
 
@@ -378,7 +387,7 @@ def main():
     parser.add_argument(
         "--power",
         action="store_true",
-        help="Include the 15-part PMIC exercise with --auto-layout.",
+        help="Include the PMIC and opposing obstacle exercises with --auto-layout.",
     )
     args = parser.parse_args()
     if args.power and not args.auto_layout:
@@ -411,6 +420,7 @@ def main():
     tasks = scenarios(args.continuous)
     if args.power:
         tasks["power"] = power_stage()
+        tasks["opposing"] = opposing_obstacles()
     if args.rotations:
         tasks = with_rotations(tasks)
     for name, (doc, target) in tasks.items():
@@ -420,7 +430,16 @@ def main():
             doc.pop("anchors")
             doc.pop("wire_groups")
         row = run(
-            binary, args.library, root / name, doc, target, args.continuous, args.patch
+            binary,
+            args.library,
+            root / name,
+            doc,
+            target,
+            args.continuous,
+            args.patch,
+            expected_targets={"L2": "U2.21", "L4": "U2.5"}
+            if name == "opposing"
+            else None,
         )
         report["cases"][name] = row
         print(name, row.get("error", row.get("checks")), flush=True)

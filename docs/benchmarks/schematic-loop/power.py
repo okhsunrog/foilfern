@@ -52,3 +52,27 @@ def power_stage():
         "add_components": parts,
     }
     return doc, {name: sorted(pins) for name, pins in nets.items()}
+
+
+def opposing_obstacles():
+    """Only a mixed pair of series directions clears both annotations."""
+    doc, nets = power_stage()
+    keep = {"LX1", "BUCK1", "LX3", "BUCK3"}
+    parts = doc["add_components"]
+    doc["add_components"] = {name: parts[name] for name in ("U2", "L2", "L4")}
+    ic = parts["U2"]
+    ic["connections"] = {
+        pin: net for pin, net in ic["connections"].items() if net in keep
+    }
+    doc["notes"] = [
+        {
+            "text": "Reserve clearance for the test connector and voltage reference.",
+            "position": {"x": x, "y": y},
+            "height": 1.27,
+        }
+        for x, y in [(147.32, 78.74), (33.02, 116.84)]
+    ]
+    return doc, {
+        net: [pin for pin in nets[net] if not pin.startswith("C")]
+        for net in sorted(keep)
+    }

@@ -1,7 +1,7 @@
 //! Infer local schematic connections around one fixed symbol, then compare
 //! detached layouts using the same measurements as schematic review.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{AnchorStyle, DesignDocument, LocalWireGroup, PinAnchor, ToolError, ToolResult};
 
@@ -19,6 +19,7 @@ pub(super) struct Score {
 pub(super) struct Plan {
     pub anchors: Vec<PinAnchor>,
     pub flip: bool,
+    pub finish_pair: bool,
 }
 
 fn anchor(component: &str, pin: &str, target: &str, orientation: AnchorStyle) -> PinAnchor {
@@ -33,7 +34,31 @@ fn anchor(component: &str, pin: &str, target: &str, orientation: AnchorStyle) ->
     }
 }
 
-pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<Vec<Plan>> {
+impl Score {
+    pub fn clean(&self) -> bool {
+        self.blockers == 0 && self.defects == 0 && self.overlaps == 0 && self.crossings == 0
+    }
+}
+
+// Exhaust all combinations of up to four independent directions, trying
+// the fewest changes first. For larger sets, cap the search at 16 choices
+// including the original all-reversed fallback.
+fn reversals(n: usize) -> Vec<Vec<usize>> {
+    if n <= 4 {
+        let mut masks = (0..1usize << n).collect::<Vec<_>>();
+        masks.sort_by_key(|mask| mask.count_ones());
+        return masks
+            .into_iter()
+            .map(|mask| (0..n).filter(|i| mask & (1 << i) != 0).collect())
+            .collect();
+    }
+    std::iter::once(Vec::new())
+        .chain((0..n.min(14)).map(|i| vec![i]))
+        .chain(std::iter::once((0..n).collect()))
+        .collect()
+}
+
+pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<impl Iterator<Item = Plan> + use<>> {
     if doc.schematic.is_none()
         || doc.board_layout.is_some()
         || doc.block.is_some()
@@ -99,12 +124,11 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<Vec<Plan>> {
     let mut targets = root_pins.clone();
     // Independent series branches share only the fixed component and GND.
     // Prefer the less populated net (e.g. the switch node, not feedback)
-    // for all branches, then try the opposite ends together. This keeps
-    // the candidate count bounded without changing single-part tie order.
+    // without changing single-part tie order.
     let multiple = bridges.len() > 1;
     let mut primary = Vec::new();
     let mut alternate = Vec::new();
-    let mut reversible = false;
+
     for (key, mut pins) in bridges {
         if multiple && nets[pins[0].1.as_str()].len() > nets[pins[1].1.as_str()].len() {
             pins.swap(0, 1);
@@ -117,22 +141,29 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<Vec<Plan>> {
                 )));
             }
             if let Some(target) = root_pins.get(net.as_str()) {
-                choices.push(anchor(key, pin, target, AnchorStyle::Inline));
+                choices.push(anchor(
+                    key,
+                    pin,
+                    target,
+                    if multiple {
+                        AnchorStyle::Series
+                    } else {
+                        AnchorStyle::Inline
+                    },
+                ));
             }
             targets.insert(net.as_str(), format!("{key}.{pin}"));
         }
-        let Some(first) = choices.first() else {
+        let mut choices = choices.into_iter();
+        let Some(first) = choices.next() else {
             return Err(ToolError::invalid(format!(
                 "No signal connects {key} to {root}."
             )));
         };
-        primary.push(first.clone());
-        reversible |= choices.len() == 2;
-        alternate.push(choices.get(1).unwrap_or(first).clone());
-    }
-    let mut starts = vec![primary];
-    if reversible {
-        starts.push(alternate);
+        primary.push(first);
+        if let Some(other) = choices.next() {
+            alternate.push((primary.len() - 1, other));
+        }
     }
     let mut branches = Vec::new();
     for (key, pin, net) in leaves {
@@ -155,7 +186,7 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<Vec<Plan>> {
                 && root_counts.contains_key(net.as_str())
             {
                 // Leave the feedback channel free between adjacent inductors.
-                AnchorStyle::Inline
+                AnchorStyle::Series
             } else if across {
                 AnchorStyle::Across
             } else {
@@ -184,24 +215,43 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<Vec<Plan>> {
             });
         }
     }
-    let mut plans = Vec::new();
-    for mut anchors in starts {
-        anchors.extend_from_slice(&branches);
-        plans.push(Plan {
-            anchors: anchors.clone(),
-            flip: false,
-        });
-        if branches
-            .iter()
-            .any(|a| matches!(a.orientation, Some(AnchorStyle::Across | AnchorStyle::Row)))
-        {
-            plans.push(Plan {
+    Ok(reversals(alternate.len())
+        .into_iter()
+        .flat_map(move |swaps| {
+            let mut anchors = primary.clone();
+            for index in swaps {
+                let (i, other) = &alternate[index];
+                anchors[*i] = other.clone();
+            }
+            let facing: BTreeSet<_> = anchors
+                .iter()
+                .map(|a| format!("{}.{}", a.component, a.pin))
+                .collect();
+            anchors.extend(branches.iter().cloned().map(|mut branch| {
+                // A shunt at the near end must hang across the gap. Extending
+                // it inline would send it back into the IC.
+                if branch.orientation == Some(AnchorStyle::Series)
+                    && facing.contains(&branch.target)
+                {
+                    branch.orientation = Some(AnchorStyle::Across);
+                }
+                branch
+            }));
+            let reflect = anchors
+                .iter()
+                .any(|a| matches!(a.orientation, Some(AnchorStyle::Across | AnchorStyle::Row)));
+            let first = Plan {
+                anchors: anchors.clone(),
+                flip: false,
+                finish_pair: multiple && !reflect,
+            };
+            let second = reflect.then_some(Plan {
                 anchors,
                 flip: true,
+                finish_pair: multiple,
             });
-        }
-    }
-    Ok(plans)
+            std::iter::once(first).chain(second)
+        }))
 }
 
 /// Sort direct shunts by physical pin order, independently of document
@@ -262,4 +312,22 @@ pub(super) fn support_rows<'a>(
         }
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direction_sets_are_unique_bounded_and_prefer_fewer_changes() {
+        for n in 0..=20 {
+            let sets = reversals(n);
+            assert_eq!(sets.len(), if n <= 4 { 1 << n } else { n.min(14) + 2 });
+            assert!(sets.first().unwrap().is_empty());
+            assert_eq!(sets.last().unwrap(), &(0..n).collect::<Vec<_>>());
+            assert!(sets.windows(2).all(|pair| pair[0].len() <= pair[1].len()));
+            assert_eq!(sets.iter().collect::<BTreeSet<_>>().len(), sets.len());
+            assert!(sets.iter().flatten().all(|i| *i < n));
+        }
+    }
 }

@@ -13,7 +13,7 @@ from loop import (
     with_rotations,
 )
 from measure import measure
-from power import power_stage
+from power import opposing_obstacles, power_stage
 from prepare import prompt
 
 
@@ -36,6 +36,14 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(doc["add_components"][name], buck["add_components"][name])
         for net in ("BUCK3", "LX3"):
             self.assertEqual(nets[net], expected_nets[net])
+
+    def test_opposing_obstacles(self):
+        doc, nets = opposing_obstacles()
+        self.assertEqual(automatic(doc), doc)
+        self.assertEqual(len(doc["notes"]), 2)
+        self.assertEqual(len(nets), 4)
+        self.assertEqual(nets["BUCK1"], ["L2.2", "U2.FB1"])
+        self.assertEqual(nets["LX3"], ["L4.1", "U2.LX3"])
 
     def test_completed_shell_calls(self):
         events = [

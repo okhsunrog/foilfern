@@ -83,7 +83,11 @@ the next task merely because their last paragraph once said "next".
 - **Independent series branches (2026-12-13, API 71):** several series
   parts can attach to one fixed symbol on disjoint signal nets. Direct
   shunts in this mode form rows in physical pin order. The planner still
-  evaluates at most four candidates. Shared series nets need explicit wiring.
+  evaluated at most four candidates in API 71. Shared series nets need explicit wiring.
+- **Mixed branch directions (2026-12-13, API 72):** the planner can reverse
+  individual series parts, align their labels with vertical branches and
+  ignore temporary positions of parts awaiting placement. See the
+  [bounded search](mcp-design.md) and [PMIC replays](benchmarks/schematic-loop/README.md).
 - **Saved CLI previews (2026-12-13):** [Use `--patch`](mcp-schematic-workflow.md#keep-the-reviewed-layout-between-cli-calls)
   to apply an inspected layout in a fresh process with a project content check.
 - **Single-call schematic review (2026-12-13, API 70):** `design_review`

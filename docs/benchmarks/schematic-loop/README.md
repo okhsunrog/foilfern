@@ -545,3 +545,44 @@ from `target/release/foilfern-mcp` with the release profile.
   `8a8964bb1a3b6c3a9c9ac9fa01da651e767c3428da9853cba578935853452106`.
 - API 71, built on 4cc888c with changes committed in c5290e7, SHA-256
   `d7250101da727b8b799406cd59844e1f4b4d6c4d33ae2252a45177ecb93f84d3`.
+
+### Independent branch directions and PMIC rotations (API 72)
+
+Use the API 71 replay command above with `--power --auto-layout --rotations
+--patch` to run 21 cases. The previous section describes the original
+17-case run. The extended suite adds three PMIC rotations and `opposing`,
+a two-channel fragment with a page note above each group of pins. Both
+uniform directions fail against these notes. The checker requires L2 to
+face U2 pad 21 and L4 to face pad 5. No support coordinates, paths or
+anchors appear in the requests.
+
+With matching request and library hashes, API 71 passed 18/21 and API 72
+passed 21/21. All metrics matched on the original 18 successes. Across
+the four angles the 15-part case used two candidates per request, 574.04 mm
+of schematic wire, ten bends and zero crossings. The opposing case chose
+its second candidate. Each of the five saved projects passed `review.py`.
+Replaying the same document after reopening gave an empty diff and the
+same PNG. These are fixed CLI replays, with no model in the loop.
+
+Local evidence under `~/tmp_zfs/codex_tmp/foilfern-loop9/` includes
+`baseline/report.json`, `verified/report.json` and per-case artifacts.
+Both release binaries came from `target/release/foilfern-mcp`.
+
+- API 71, 4cc888c plus c5290e7, archived as `base`, SHA-256
+  `d7250101da727b8b799406cd59844e1f4b4d6c4d33ae2252a45177ecb93f84d3`.
+- API 72, bcb3f14 with the planner changes in this revision, SHA-256
+  `d39572b7fa1c7caf800a83b5f4f1db5b2a079ea0c09d70b919d0ecf568a9fd9a`.
+
+Median elapsed milliseconds for a fresh CLI `design_preview` with PNG
+output, including process startup and project open. The two binaries
+alternated on one empty project and the same per-case request files.
+One warmup per binary and case preceded five timed calls each (`time.log`).
+Failure timings end at rejection and do not include a usable render.
+
+| Request | API 71 | API 72 |
+| --- | ---: | ---: |
+| PMIC 0° | 438 | 366 |
+| PMIC 90° | 367 failed | 402 |
+| PMIC 180° | 479 | 389 |
+| PMIC 270° | 370 failed | 393 |
+| Opposing obstacles | 188 failed | 372 |
