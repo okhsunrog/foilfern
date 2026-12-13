@@ -19,7 +19,7 @@ use crate::NetworkAccessManager;
 mod model;
 mod mpn;
 pub use model::StepAsset;
-pub use mpn::ResolvedMpn;
+pub use mpn::{MpnCandidate, MpnLookup, ResolvedMpn};
 
 const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 

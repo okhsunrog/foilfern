@@ -612,7 +612,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Acquire 1–64 exact parts (mpn, lcsc, official kicad Library:Symbol or installed native device). Parallel preparation, ordered independent installs. Repeated identifiers share work. Supply designators to get design_preview.add_components. Inspect row outcomes, warnings and orderable_part. Partial results retain successful rows. No project edits."
+        description = "Acquire 1–64 exact parts (mpn, lcsc, official kicad Library:Symbol or installed native device). Parallel preparation, ordered independent installs. Repeated identifiers share work. Supply designators to get design_preview.add_components. Inspect row outcomes, warnings and orderable_part. Unresolved MPNs can include candidate package variants for review only. Partial results retain successful rows. No project edits."
     )]
     async fn parts_acquire(
         &self,

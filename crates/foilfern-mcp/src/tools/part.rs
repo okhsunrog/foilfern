@@ -149,7 +149,7 @@ pub async fn acquire(
             ));
         }
     }
-    let require_model = args.require_model || args.expected_model_sha256.is_some();
+
     let source = match (&args.lcsc, &args.mpn) {
         (Some(lcsc), None) => {
             provider
@@ -174,6 +174,16 @@ pub async fn acquire(
         _ => return Err(ToolError::invalid("Pass exactly one of lcsc or mpn.")),
     }
     .map_err(source_error)?;
+    convert_source(target, args, provider, source).await
+}
+
+async fn convert_source(
+    target: &ImportTarget,
+    args: PartImportArgs,
+    provider: EasyEdaProvider,
+    source: PartSource,
+) -> ToolResult<AcquiredPart> {
+    let require_model = args.require_model || args.expected_model_sha256.is_some();
     if args
         .expected_source_sha256
         .as_ref()

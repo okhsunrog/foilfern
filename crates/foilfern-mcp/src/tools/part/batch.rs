@@ -83,6 +83,7 @@ pub(crate) struct Batch {
 }
 
 enum Prepared {
+    Unresolved(Value),
     Supplier(Box<AcquiredPart>),
     KiCad(Box<official::PreparedOfficial>),
     Native(String),
@@ -163,6 +164,7 @@ impl Batch {
     }
     fn install_one(&self, session: &Session, prepared: Prepared) -> ToolResult<Value> {
         match prepared {
+            Prepared::Unresolved(row) => Ok(row),
             Prepared::Supplier(part) => {
                 let out = super::finish(session, self.supplier.clone(), *part)?;
                 let r = &out.result;
@@ -317,9 +319,39 @@ async fn prepare(
                 expected_source_sha256: None,
                 expected_model_sha256: None,
             };
-            Ok(Prepared::Supplier(Box::new(
-                super::acquire(&target, args, super::provider()?).await?,
-            )))
+            let provider = super::provider()?;
+            let acquired = if let Source::Mpn(mpn) = source {
+                use foilfern_network::part_source::MpnLookup;
+                let path = target.cache.as_path();
+                let lookup = provider
+                    .lookup_mpn(mpn, path, cache.into(), Default::default())
+                    .await
+                    .map_err(super::source_error)?;
+                match lookup {
+                    MpnLookup::Review {
+                        error,
+                        candidates,
+                        more,
+                    } => {
+                        let err = super::source_error(error);
+                        return Ok(Prepared::Unresolved(json!({
+                            "source":"easyeda","mpn":mpn,"outcome":"failed",
+                            "error":{"kind":err.kind.as_str(),"message":err.message},
+                            "candidates":candidates,"more_candidates":more
+                        })));
+                    }
+                    MpnLookup::Exact(found) => {
+                        let cad = provider
+                            .acquire_resolved(&found, path, cache.into(), Default::default())
+                            .await
+                            .map_err(super::source_error)?;
+                        super::convert_source(&target, args, provider, cad).await?
+                    }
+                }
+            } else {
+                super::acquire(&target, args, provider).await?
+            };
+            Ok(Prepared::Supplier(Box::new(acquired)))
         }
     }
 }

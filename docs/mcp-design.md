@@ -1962,7 +1962,11 @@ Choose exactly one source per row. Native queries search installed devices
 by exact name, MPN or UUID including the project library. KiCad uses the
 pinned official release and default footprint. Use single-source tools for
 a dry run, hash constraints, mandatory models or a footprint override.
-No fuzzy fallback. A repeated identical selector is prepared once. Up to
+No fuzzy fallback. Unresolved MPN rows may include up to 12 unverified
+index `candidates` (MPN, LCSC ID, package) and a `more_candidates` flag.
+Ambiguous exact matches list only matching article numbers. A rejected
+lookup is not cached, so offline replay may only report a cache miss.
+A repeated identical selector is prepared once. Up to
 four distinct acquisitions prepare concurrently, then install in input
 order with the normal per-source checks. A failure does not roll back
 other installations. Malformed batches fail before acquisition.

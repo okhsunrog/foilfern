@@ -30,8 +30,66 @@ pub struct ResolvedMpn {
     pub from_cache: bool,
 }
 
-fn selection(bytes: &[u8], mpn: &str) -> Result<String, Error> {
-    let value: serde_json::Value = serde_json::from_slice(bytes)?;
+/// A supplier index hint, never a verified CAD or purchasing identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MpnCandidate {
+    /// Index manufacturer part number, including the order suffix.
+    pub mpn: String,
+    /// Supplier article for an explicit lookup after review.
+    pub lcsc: String,
+    /// Package label from the index, if supplied.
+    pub package: Option<String>,
+}
+
+/// Reviewable index result. Only Exact may proceed to automatic CAD acquisition.
+#[derive(Debug)]
+pub enum MpnLookup {
+    /// One exact article, still subject to the CAD identity check.
+    Exact(ResolvedMpn),
+    /// No exact match or several orderable articles. Hints are for manual review.
+    Review {
+        /// Same failure reported by resolve_mpn.
+        error: Error,
+        /// Up to 12 distinct article numbers, without free-form supplier descriptions.
+        candidates: Vec<MpnCandidate>,
+        /// More matching hints exist in this index response.
+        more: bool,
+    },
+}
+
+fn candidates(value: &serde_json::Value, mpn: &str, exact_only: bool) -> Vec<MpnCandidate> {
+    let mut ids = BTreeSet::new();
+    value["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let name = row["mfr"].as_str()?.trim();
+            if name.is_empty()
+                || name.len() > 200
+                || name.chars().any(char::is_control)
+                || (exact_only && !name.eq_ignore_ascii_case(mpn))
+            {
+                return None;
+            }
+            let lcsc = canonical_lcsc(&format!("C{}", row["lcsc"].as_u64()?)).ok()?;
+            if !ids.insert(lcsc.clone()) {
+                return None;
+            }
+            let package = row["package"]
+                .as_str()
+                .filter(|s| s.len() <= 150 && !s.chars().any(char::is_control))
+                .map(str::to_owned);
+            Some(MpnCandidate {
+                mpn: name.into(),
+                lcsc,
+                package,
+            })
+        })
+        .collect()
+}
+
+fn selection(value: &serde_json::Value, mpn: &str) -> Result<String, Error> {
     let components = value["components"]
         .as_array()
         .ok_or_else(|| Error::Invalid("Supplier index has no components list.".into()))?;
@@ -86,6 +144,22 @@ impl EasyEdaProvider {
         policy: CachePolicy,
         cancel: CancellationToken,
     ) -> Result<ResolvedMpn, Error> {
+        match self.lookup_mpn(mpn, cache, policy, cancel).await? {
+            MpnLookup::Exact(found) => Ok(found),
+            MpnLookup::Review { error, .. } => Err(error),
+        }
+    }
+
+    /// Like resolve_mpn, retaining package candidates from the same HTTP
+    /// response when no exact article can be selected. Negative searches
+    /// never replace a verified cache entry.
+    pub async fn lookup_mpn(
+        &self,
+        mpn: &str,
+        cache: &Path,
+        policy: CachePolicy,
+        cancel: CancellationToken,
+    ) -> Result<MpnLookup, Error> {
         let mpn = mpn.trim();
         if mpn.is_empty() || mpn.len() > 200 || mpn.chars().any(char::is_control) {
             return Err(Error::Invalid(
@@ -124,20 +198,35 @@ impl EasyEdaProvider {
                 .await?;
                 (hex::encode(Sha256::digest(&bytes)), bytes, false)
             };
-        let lcsc = selection(&bytes, mpn)?;
+        let value = serde_json::from_slice(&bytes)?;
+        let lcsc = match selection(&value, mpn) {
+            Ok(lcsc) => lcsc,
+            Err(error @ (Error::NoMatch(_) | Error::Ambiguous { .. })) => {
+                let mut candidates =
+                    candidates(&value, mpn, matches!(error, Error::Ambiguous { .. }));
+                let more = candidates.len() > 12;
+                candidates.truncate(12);
+                return Ok(MpnLookup::Review {
+                    error,
+                    candidates,
+                    more,
+                });
+            }
+            Err(error) => return Err(error),
+        };
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
         if !from_cache {
             publish(directory, "json", hash.clone(), bytes).await?;
         }
-        Ok(ResolvedMpn {
+        Ok(MpnLookup::Exact(ResolvedMpn {
             mpn: mpn.into(),
             lcsc,
             source_url: url.into(),
             sha256: hash,
             from_cache,
-        })
+        }))
     }
 
     /// Acquires a unique exact MPN and independently verifies the returned CAD
@@ -150,6 +239,18 @@ impl EasyEdaProvider {
         cancel: CancellationToken,
     ) -> Result<PartSource, Error> {
         let resolved = self.resolve_mpn(mpn, cache, policy, cancel.clone()).await?;
+        self.acquire_resolved(&resolved, cache, policy, cancel)
+            .await
+    }
+
+    /// Fetch CAD for a previously resolved article and verify the MPN.
+    pub async fn acquire_resolved(
+        &self,
+        resolved: &ResolvedMpn,
+        cache: &Path,
+        policy: CachePolicy,
+        cancel: CancellationToken,
+    ) -> Result<PartSource, Error> {
         let source = self.acquire(&resolved.lcsc, cache, policy, cancel).await?;
         if !source.mpn.eq_ignore_ascii_case(&resolved.mpn) {
             return Err(Error::Invalid(format!(

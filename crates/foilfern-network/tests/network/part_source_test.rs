@@ -309,3 +309,69 @@ async fn step_assets_are_verified_cached_and_never_replaced_by_error_pages() {
         );
     }
 }
+
+#[tokio::test]
+async fn unresolved_mpn_exposes_bounded_hints_without_selecting_or_caching_them() {
+    use foilfern_network::part_source::MpnLookup;
+    let server = MockServer::start().await;
+    let cache = tempfile::tempdir().unwrap();
+    let provider = EasyEdaProvider::with_base(super::nam(), &server.uri())
+        .unwrap()
+        .with_search_base(&server.uri())
+        .unwrap();
+    let lookup = || {
+        provider.lookup_mpn(
+            "TEST",
+            cache.path(),
+            CachePolicy::PreferCache,
+            CancellationToken::new(),
+        )
+    };
+    let mount = |components: serde_json::Value| {
+        Mock::given(path("/api/search")).respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"components":components})),
+        )
+    };
+    let rows: Vec<_>=(1..=15).map(|id|json!({"mfr":format!("TEST-{id}"),"lcsc":id,"package":"SOIC-8","description":"untrusted text"})).collect();
+    mount(json!(rows)).mount(&server).await;
+    let MpnLookup::Review {
+        error,
+        candidates,
+        more,
+    } = lookup().await.unwrap()
+    else {
+        panic!("fuzzy selection")
+    };
+    assert!(matches!(error, Error::NoMatch(_)));
+    assert!(more);
+    assert_eq!(candidates.len(), 12);
+    assert_eq!(
+        serde_json::to_value(&candidates[0]).unwrap(),
+        json!({"mpn":"TEST-1","lcsc":"C1","package":"SOIC-8"})
+    );
+    server.reset().await;
+    mount(json!([{"mfr":"TEST","lcsc":45},{"mfr":"test","lcsc":45},{"mfr":"TEST","lcsc":678},{"mfr":"TEST-X","lcsc":123}])).mount(&server).await;
+    let MpnLookup::Review {
+        error,
+        candidates,
+        more,
+    } = lookup().await.unwrap()
+    else {
+        panic!("ambiguous selection")
+    };
+    assert!(matches!(error, Error::Ambiguous { .. }));
+    assert!(!more);
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[1].lcsc, "C678");
+    assert!(matches!(
+        provider
+            .resolve_mpn(
+                "TEST",
+                cache.path(),
+                CachePolicy::Offline,
+                CancellationToken::new()
+            )
+            .await,
+        Err(Error::Offline(_))
+    ));
+}
