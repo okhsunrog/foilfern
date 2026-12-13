@@ -706,6 +706,16 @@ async fn local_edits_are_reviewed_atomic_and_persist_across_supplier_replay() {
     invalid["pads"]["2"]["width"] = json!(-1);
     let bad = invoke(&runner, "library_edit_preview", invalid).await;
     assert_eq!(bad["outcome"], "failed");
+    // A native positive paste offset contracts the aperture. A stop mask
+    // offset has the opposite sign. Width 0.5 closes at 0.25 per side.
+    for (field, closing, expanding) in [("solder_paste", 0.25, -0.25), ("stop_mask", -0.25, 0.25)] {
+        let input = |offset: f64| json!({"device":device,"pads":{"1":{"width":0.5,"height":1.0,(field):offset}}});
+        let closed = invoke(&runner, "library_edit_preview", input(closing)).await;
+        assert_eq!(closed["outcome"], "failed", "{closed}");
+        let open = invoke(&runner, "library_edit_preview", input(expanding)).await;
+        assert_eq!(open["outcome"], "complete", "{open}");
+    }
+    assert!(preview["result"]["independent_aperture_artwork"].is_null());
     let apply = &preview["result"]["apply"];
     let mut tampered = apply.clone();
     tampered["edit"]["pads"]["1"]["width"] = json!(9);

@@ -43,7 +43,8 @@ pub(super) struct PadEdit {
     corner_radius_ratio: Option<f64>,
     /// auto, off, signed offset in mm or a centered {width,height} rectangle in pad axes.
     stop_mask: Option<Opening>,
-    /// Same modes as stop_mask.
+    /// Same modes as stop_mask. Positive paste offsets shrink the opening,
+    /// positive stop mask offsets enlarge it.
     solder_paste: Option<Opening>,
 }
 
@@ -64,9 +65,10 @@ pub(super) fn edit(
     footprint: Option<&str>,
     edits: &BTreeMap<String, PadEdit>,
     changes: &mut Vec<Value>,
-) -> ToolResult<()> {
+) -> ToolResult<BTreeMap<String, usize>> {
+    let mut independent = BTreeMap::new();
     if edits.is_empty() {
-        return Ok(());
+        return Ok(independent);
     }
     let fp = match footprint {
         Some(id) => required_uuid(id, "footprint")?,
@@ -157,7 +159,35 @@ pub(super) fn edit(
             .execute(pkg)?;
         }
     }
-    Ok(())
+    // Imported stencils can suppress pad-generated paste and add a separate
+    // polygon for every land. Never assume that they follow copper edits.
+    let footprint = pkg
+        .footprints()
+        .by_uuid(&fp)
+        .ok_or_else(|| ToolError::not_found("Unknown footprint."))?;
+    let mut managed = std::collections::BTreeSet::new();
+    for item in footprint.pads().iter() {
+        let pad = item.pad();
+        let layers = match pad.component_side() {
+            ComponentSide::Top => [Layer::TOP_STOP_MASK, Layer::TOP_SOLDER_PASTE],
+            ComponentSide::Bottom => [Layer::BOT_STOP_MASK, Layer::BOT_SOLDER_PASTE],
+        };
+        for layer in layers {
+            managed.insert(aperture_id(fp, pad.uuid(), layer)?);
+        }
+    }
+    for layer in footprint
+        .polygons()
+        .iter()
+        .filter(|p| !managed.contains(&p.uuid()))
+        .map(|p| p.layer())
+        .chain(footprint.circles().iter().map(|c| c.layer()))
+        .chain(footprint.stroke_texts().iter().map(|t| t.layer()))
+        .filter(|layer| layer.is_stop_mask() || layer.is_solder_paste())
+    {
+        *independent.entry(layer.id().to_owned()).or_default() += 1;
+    }
+    Ok(independent)
 }
 
 // Stable native v4-shaped identifiers let a later edit find exactly the
@@ -224,16 +254,15 @@ fn aperture(
         }
         Opening::Offset(offset) => {
             let offset = length(*offset)?;
-            if i128::from(offset.to_nm()) * 2 + i128::from(pad.width().min(pad.height()).to_nm())
-                <= 0
-            {
+            // Native Pad::build_preview_geometries subtracts the paste
+            // offset but adds the stop mask offset. Widen before negation.
+            let delta = i128::from(offset.to_nm()) * if layer.is_solder_paste() { -2 } else { 2 };
+            if delta + i128::from(pad.width().min(pad.height()).to_nm()) <= 0 {
                 return Err(ToolError::invalid(
                     "Offset closes the aperture. Use off to disable it.",
                 ));
             }
-            if i128::from(offset.to_nm()) * 2 + i128::from(pad.width().max(pad.height()).to_nm())
-                > i128::from(i64::MAX)
-            {
+            if delta + i128::from(pad.width().max(pad.height()).to_nm()) > i128::from(i64::MAX) {
                 return Err(ToolError::invalid(
                     "Aperture exceeds the representable size.",
                 ));

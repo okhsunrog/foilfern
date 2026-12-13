@@ -225,7 +225,7 @@ fn run(session: &Session, edit: Edit, expected: Option<String>) -> ToolResult<To
         }
     }
     let signal_count = changes.len();
-    pads::edit(
+    let independent = pads::edit(
         &mut package,
         edit.footprint.as_deref(),
         &edit.pads,
@@ -264,6 +264,12 @@ fn run(session: &Session, edit: Edit, expected: Option<String>) -> ToolResult<To
         out = out.partial().warn(format!(
             "Files saved, index refresh failed: {err}. Run library_rescan."
         ));
+    }
+    if !independent.is_empty() && count > signal_count {
+        out.result["independent_aperture_artwork"] = json!(independent);
+        out = out.warn(
+            "This footprint has independent mask or paste artwork. Pad edits leave it in place. Inspect independent_aperture_artwork, library_element and manufacturing output before use.",
+        );
     }
     if embedded {
         out=out.warn("The open project contains an independent copy. Use the project library updater to propagate edits.");

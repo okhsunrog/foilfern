@@ -2250,10 +2250,15 @@ source evidence stays intact, so native changes may produce modified
 electrical metadata.
 
 Pad geometry reports `stop_mask` and `solder_paste` as `auto` (board
-rules), `off` or a signed per-side offset in mm. A centered rectangular
+rules), `off` or a signed per-side offset in mm. A positive `stop_mask`
+enlarges the opening. A positive `solder_paste` shrinks it. Use `off`
+to suppress a pad-generated aperture. A centered rectangular
 opening sets the corresponding pad option to off and adds a filled native
 mask or paste polygon in pad axes. Footprint `mask_polygons` and the
 preview report the resulting paths in footprint axes. Repeat explicit
 windows when moving or rotating their pad. Returning to a scalar mode
 removes only the managed polygon. Other artwork is preserved and may also
-contribute to the final openings. Check the actual manufacturing outputs.
+contribute to the final openings. After a pad change,
+`independent_aperture_artwork` counts separate mask and paste objects by
+layer when present. These objects stay in place even when copper moves.
+Check the actual manufacturing outputs.
