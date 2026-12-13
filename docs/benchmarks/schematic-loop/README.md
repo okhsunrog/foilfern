@@ -221,6 +221,12 @@ using the same file.
 uv run --no-project python blind.py --task "$task" "$d/foilfern-mcp" "$d/case/project" "$d/audit" "$d/case"
 ```
 
+For a single-turn Codex CLI JSONL log, add `--events "$d/events.jsonl"`
+before the binary path. The report's `session` object records completed
+shell calls, failed shell calls and output tokens. A shell call can run
+multiple programs. Image viewer calls are separate and require checking
+the trace. The checker rejects incomplete and multi-turn logs.
+
 The audit also works without request files. In that case it verifies the
 saved schematic only. It checks values and library component UUIDs. Device
 selection on a physical board is outside this schematic exercise.

@@ -9,6 +9,30 @@ from loop import audit, batch, scenarios
 from measure import measure
 
 
+def session_metrics(lines):
+    """Count shell invocations, including failures, for one completed trial."""
+    calls = failures = 0
+    usage = None
+    for line in lines:
+        event = json.loads(line)
+        if usage is not None:
+            raise ValueError("Expected one trial ending at turn.completed")
+        if event["type"] == "item.completed":
+            item = event["item"]
+            if item["type"] == "command_execution":
+                calls += 1
+                failures += item["exit_code"] != 0
+        elif event["type"] == "turn.completed":
+            usage = event["usage"]
+    if usage is None:
+        raise ValueError("Incomplete trial: missing turn.completed")
+    return {
+        "shell_calls": calls,
+        "failed_shell_calls": failures,
+        "output_tokens": usage["output_tokens"],
+    }
+
+
 def is_preview(data):
     if isinstance(data, list):
         return any(
@@ -44,6 +68,7 @@ def main():
     parser.add_argument("requests", nargs="*", type=Path)
     tasks = scenarios(True)
     parser.add_argument("--task", choices=tasks, default="combined")
+    parser.add_argument("--events", type=Path, help="Single-turn CLI JSONL event log")
     args = parser.parse_args()
     doc, target = tasks[args.task]
     args.output.mkdir(parents=True)
@@ -78,6 +103,9 @@ def main():
     checks["no_crossings"] = report["metrics"]["wires"]["crossings"] == 0
     report["ok"] = all(checks.values())
     report["requests"], report["totals"] = request_metrics(args.requests)
+    if args.events:
+        with args.events.open() as events:
+            report["session"] = session_metrics(events)
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
     return int(not report["ok"])

@@ -1,7 +1,7 @@
 import unittest
 from copy import deepcopy
 
-from blind import is_preview
+from blind import is_preview, session_metrics
 from compare import compare
 from loop import (
     automatic,
@@ -17,6 +17,22 @@ from prepare import prompt
 
 
 class ReplayTests(unittest.TestCase):
+    def test_completed_shell_calls(self):
+        events = [
+            '{"type":"item.started","item":{"type":"command_execution"}}',
+            '{"type":"item.completed","item":{"type":"command_execution","exit_code":1}}',
+            '{"type":"item.completed","item":{"type":"command_execution","exit_code":0}}',
+            '{"type":"item.completed","item":{"type":"agent_message"}}',
+            '{"type":"turn.completed","usage":{"output_tokens":45}}',
+        ]
+        self.assertEqual(
+            session_metrics(events),
+            {"shell_calls": 2, "failed_shell_calls": 1, "output_tokens": 45},
+        )
+        for invalid in [events[:-1], events + events]:
+            with self.assertRaises(ValueError):
+                session_metrics(invalid)
+
     def test_rotated_inputs_leave_reference_unchanged(self):
         base = scenarios(True)
         expanded = with_rotations(base)
