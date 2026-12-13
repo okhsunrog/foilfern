@@ -718,7 +718,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Compare a device UUID with a reference you extract from the original datasheet using docs_query. Supply exact MPN, PDF SHA-256, page numbers, pin map and optional copper dimensions. No LLM or network calls. Omit reference to replay a saved check or discover the required evidence. Use devices for 1–64 read-only replays in one snapshot. Only single-device save_reference writes an analysis file. Never edits CAD or certifies a part."
+        description = "Compare a device UUID with a reference you extract from the original datasheet using docs_query. Supply exact MPN, PDF SHA-256, page numbers, pin map and optional copper dimensions. No LLM or network calls. Omit reference to replay a saved check or discover the required evidence. Use devices for 1–64 checks in one snapshot. Mix UUIDs with {device, footprint?, reference} rows. Set save_reference:true to save supplied evidence independently, preserving different files. Inspect saved_references on batch writes. Never edits CAD or certifies a part."
     )]
     async fn part_validate(
         &self,

@@ -923,6 +923,102 @@ fn validate_replays_saved_references_together_and_keeps_errors_in_order() {
 }
 
 #[test]
+fn validate_keeps_per_device_evidence_only_when_requested_and_preserves_conflicts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let spec = grid_spec(base);
+    let mut second = spec.clone();
+    second["mpn"] = json!("TEST-6B");
+    let new_part = |spec| call(base, "part_create_preview", spec, 0)["result"].clone();
+    let (a, b) = (new_part(spec.clone()), new_part(second));
+    let installed = call(
+        base,
+        "part_create_apply",
+        json!({"parts":[a["apply"],b["apply"]]}),
+        0,
+    );
+    assert_eq!(installed["outcome"], "complete", "{installed}");
+    let directory = base.join("project");
+    let docs = directory.join("docs");
+    let check = |rows: Value, save: bool| {
+        call(
+            base,
+            "part_validate",
+            json!({
+                "directory":directory, "devices":rows,"save_reference":save
+            }),
+            0,
+        )
+    };
+    let a_ref = json!({"device":a["device"],"reference":grid_reference(&spec)});
+    let mut b_ref = json!({"device":b["device"],"reference":grid_reference(&spec)});
+    b_ref["reference"]["mpn"] = json!("TEST-6B");
+    let first = check(json!([b_ref, a_ref]), false);
+    assert_eq!(first["outcome"], "complete", "{first}");
+    let results = &first["result"]["results"];
+    assert_eq!(results[0]["device"], b["device"]);
+    assert_eq!(results[1]["device"], a["device"]);
+    assert!(first["result"].get("saved_references").is_none());
+    let path = |i: usize| docs.join(results[i]["reference_path"].as_str().unwrap());
+    assert!(!path(0).exists() && !path(1).exists());
+    b_ref["footprint"] = results[0]["footprint"].clone();
+
+    // The entire selector list must be unambiguous before a write is possible.
+    for bad in [
+        json!([a_ref, a["device"]]),
+        json!([a_ref, {"device":"bad","reference":grid_reference(&spec)}]),
+        json!([a_ref, {"device":b["device"],"footprint":b_ref["footprint"],"reference":{}}]),
+        json!([a_ref, {"device":b["device"],"footprint":b_ref["footprint"],"save_reference":true}]),
+    ] {
+        let rejected = check(bad, true);
+        assert!(rejected.get("result").is_none(), "{rejected}");
+        assert!(!path(0).exists() && !path(1).exists());
+    }
+
+    let mut stale = b_ref.clone();
+    stale["reference"]["sha256"] = json!("0".repeat(64));
+    let partial = check(json!([stale, a_ref]), true);
+    assert_eq!(
+        partial["result"]["counts"],
+        json!({"failed":1,"matches_reference":1}),
+        "{partial}"
+    );
+    assert_eq!(partial["result"]["results"][0]["error"]["kind"], "conflict");
+    assert_eq!(
+        partial["result"]["saved_references"],
+        json!([results[1]["reference_path"]])
+    );
+    assert!(!path(0).exists());
+    let saved_a = fs::read(path(1)).unwrap();
+    let mixed = check(json!([b_ref, a["device"]]), true);
+    assert_eq!(mixed["outcome"], "complete", "{mixed}");
+    assert_eq!(mixed["result"]["results"], *results);
+    assert_eq!(
+        mixed["result"]["saved_references"],
+        json!([results[0]["reference_path"]])
+    );
+    let saved_b = fs::read(path(0)).unwrap();
+
+    let mut changed = a_ref.clone();
+    changed["reference"]["notes"] = json!("A different transcription.");
+    let refused = check(json!([changed, b_ref]), true);
+    assert_eq!(refused["result"]["results"][0]["error"]["kind"], "conflict");
+    assert_eq!(
+        refused["result"]["saved_references"],
+        json!([results[0]["reference_path"]])
+    );
+    let again = check(json!([b_ref, a_ref]), true);
+    assert_eq!(
+        again["result"]["saved_references"],
+        json!([results[0]["reference_path"], results[1]["reference_path"]])
+    );
+    assert_eq!(check(json!([b["device"], a["device"]]), false), first);
+    assert_eq!(fs::read(path(1)).unwrap(), saved_a);
+    assert_eq!(fs::read(path(0)).unwrap(), saved_b);
+    assert_eq!(fs::read_dir(docs.join("analysis")).unwrap().count(), 2);
+}
+
+#[test]
 fn preview_checks_native_mapping_against_an_independent_reference_before_writing() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();

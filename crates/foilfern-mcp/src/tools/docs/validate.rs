@@ -23,7 +23,8 @@ use std::{path::Path, sync::Arc};
 pub struct Args {
     /// Device UUID from parts_acquire. Embedded project elements take priority.
     device: Option<String>,
-    /// Replay 1–64 saved checks. Use instead of device, footprint, reference and save_reference.
+    /// Check 1–64 devices together, with optional per-item reference and footprint.
+    /// Omit the top-level device, footprint and reference for this form.
     devices: Option<Vec<Selector>>,
     /// Existing project directory containing docs, defaults to the open project.
     directory: Option<String>,
@@ -31,7 +32,8 @@ pub struct Args {
     footprint: Option<String>,
     /// Independently transcribed evidence. Omit to replay docs/analysis/part-<device>-<footprint>.json.
     reference: Option<Reference>,
-    /// Explicitly save the supplied evidence for replay. Never overwrites different bytes.
+    /// Save supplied evidence for replay, including inline references in devices.
+    /// Writes are independent. Never replaces different bytes. Bare selectors stay read-only.
     #[serde(default)]
     save_reference: bool,
 }
@@ -43,6 +45,13 @@ enum Selector {
     Device(String),
     /// Select a specific footprint when there are alternatives.
     Footprint { device: String, footprint: String },
+    /// Compare newly transcribed evidence. Use save_reference on the whole
+    /// request to keep the supplied records. Omit footprint for a single choice.
+    WithReference {
+        device: String,
+        footprint: Option<String>,
+        reference: Box<Reference>,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -86,13 +95,17 @@ enum Mode {
         reference: Option<Box<Reference>>,
         save: bool,
     },
-    Replay(Vec<Selected>),
+    Many {
+        rows: Vec<Selected>,
+        save: bool,
+    },
 }
 
 struct Selected {
     device: Uuid,
     footprint: Option<Uuid>,
     snapshot: ToolResult<Snapshot>,
+    reference: Option<Box<Reference>>,
 }
 
 /// The same native view is checked before installation and after reopening.
@@ -126,18 +139,24 @@ pub(crate) fn capture(session: &Session, args: Args) -> ToolResult<Check> {
         (None, Some(ids))
             if (1..=64).contains(&ids.len())
                 && args.footprint.is_none()
-                && args.reference.is_none()
-                && !args.save_reference =>
+                && args.reference.is_none() =>
         {
             let mut seen = BTreeSet::new();
             let mut rows = Vec::with_capacity(ids.len());
             for selector in ids {
-                let (name, footprint) = match selector {
-                    Selector::Device(id) => (id, None),
-                    Selector::Footprint { device, footprint } => {
-                        (device, Some(required_uuid(&footprint, "footprint")?))
-                    }
+                let (name, footprint, reference) = match selector {
+                    Selector::Device(id) => (id, None, None),
+                    Selector::Footprint { device, footprint } => (device, Some(footprint), None),
+                    Selector::WithReference {
+                        device,
+                        footprint,
+                        reference,
+                    } => (device, footprint, Some(reference)),
                 };
+                let footprint = footprint
+                    .as_deref()
+                    .map(|id| required_uuid(id, "footprint"))
+                    .transpose()?;
                 let device = required_uuid(&name, "device")?;
                 let snapshot = resolve(session, device, footprint);
                 let footprint = snapshot.as_ref().ok().map(|s| s.footprint).or(footprint);
@@ -150,13 +169,22 @@ pub(crate) fn capture(session: &Session, args: Args) -> ToolResult<Check> {
                     device,
                     footprint,
                     snapshot,
+                    reference,
                 });
             }
-            Mode::Replay(rows)
+            if args.save_reference && !rows.iter().any(|r| r.reference.is_some()) {
+                return Err(ToolError::invalid(
+                    "Supply at least one device reference to save.",
+                ));
+            }
+            Mode::Many {
+                rows,
+                save: args.save_reference,
+            }
         }
         _ => {
             return Err(ToolError::invalid(
-                "Supply a device, or 1 to 64 devices for read-only replay.",
+                "Supply a device, or 1 to 64 devices with any footprint and reference on each selection.",
             ));
         }
     };
@@ -266,22 +294,35 @@ impl Check {
                 reference,
                 save,
             } => snapshot.compare(&root, &index, reference.map(|r| *r), save),
-            Mode::Replay(rows) => replay(rows, &root, &index),
+            Mode::Many { rows, save } => compare_many(rows, &root, &index, save),
         }
     }
 }
 
-fn replay(rows: Vec<Selected>, root: &Path, index: &Arc<Index>) -> ToolResult<ToolOutput> {
+fn compare_many(
+    rows: Vec<Selected>,
+    root: &Path,
+    index: &Arc<Index>,
+    save: bool,
+) -> ToolResult<ToolOutput> {
     let total = rows.len();
     let mut results = Vec::with_capacity(total);
     let mut counts = BTreeMap::<String, usize>::new();
     let mut warnings = Vec::new();
+    let mut saved = Vec::new();
+    let mut supplied = false;
     for row in rows {
+        let inline = row.reference.is_some();
+        supplied |= inline;
+        let persist = save && inline;
         let value = match row
             .snapshot
-            .and_then(|s| s.compare(root, index, None, false))
+            .and_then(|s| s.compare(root, index, row.reference.map(|r| *r), persist))
         {
             Ok(out) => {
+                if persist {
+                    saved.push(out.result["reference_path"].clone());
+                }
                 warnings.extend(
                     out.warnings
                         .into_iter()
@@ -301,9 +342,18 @@ fn replay(rows: Vec<Selected>, root: &Path, index: &Arc<Index>) -> ToolResult<To
         results.push(value);
     }
     let matched = counts.get("matches_reference").copied().unwrap_or_default();
+    let mut result = json!({"total":total,"counts":counts,"results":results});
+    if save {
+        result["saved_references"] = json!(saved);
+    }
+    let kind = if supplied {
+        "references"
+    } else {
+        "saved references"
+    };
     let output = ToolOutput::new(
-        format!("{matched}/{total} devices match their saved references."),
-        json!({"total":total,"counts":counts,"results":results}),
+        format!("{matched}/{total} devices match their {kind}."),
+        result,
     )?
     .warnings(warnings);
     Ok(if matched == total {

@@ -2604,10 +2604,10 @@ separate and report uncertainty about which one applies.
 
 #### Replay saved part checks together
 
-After edits, pass `devices` to `part_validate` to check a list in one
-session snapshot. Each item is either a UUID for a device with a single
-footprint, or a device and footprint pair. Use the same `directory` as
-when saving the references. For example
+Pass `devices` to `part_validate` to check a list in one session snapshot.
+Use a UUID for a device with a single footprint or select a specific
+footprint by UUID. The following request replays saved evidence without
+writing. Use the same `directory` as when saving the references.
 
 ```json
 {
@@ -2618,11 +2618,23 @@ when saving the references. For example
 }
 ```
 
-Specify 1–64 distinct selections. This form is read-only. Save any new
-evidence in a single-device call. A malformed selector, duplicate pair,
-ambiguous combination of arguments or unreadable common index fails the
-call. The service loads the index once and checks original hashes for
-each cited document after releasing the session lock.
+To compare a fresh transcription, supply an object with `device`, optional
+`footprint` and an inline `reference`, using the single-device fields above.
+Mix these objects with simple selectors to recheck the rest of the library.
+
+- Omit `save_reference` for read-only comparisons. A top-level
+  `save_reference:true` requires at least one inline reference and saves
+  only the supplied records. Keep `device`, `footprint` and `reference`
+  inside the selectors for list requests.
+- Use 1–64 distinct selections. Invalid selector syntax, duplicate pairs,
+  ambiguous top-level arguments or an unreadable common index fail the
+  call before any writes. The service reads the index once and checks
+  each citation against the original PDF outside the session lock.
+- Writes are independent and immediate. A conflicting file, stale PDF or
+  invalid page yields a failed row. Other rows can still be saved. Check
+  `saved_references` for paths confirmed on disk in request order, including
+  byte-identical records already present. A valid transcription can reveal
+  differences or incomplete coverage. Saving it does not approve the CAD.
 
 The `results` array keeps request order and the full single-device data.
 `counts` groups rows by `status` and omits zero counts. Check all rows with

@@ -95,6 +95,9 @@ the next task merely because their last paragraph once said "next".
   symbol templates, separate paste apertures and a single transaction for
   multiple reviewed parts. Ordered batch reads cover library elements,
   project components and [saved part checks](mcp-design.md#replay-saved-part-checks-together).
+  New transcriptions can accompany saved references in one `part_validate`
+  call. `save_reference:true` persists only the supplied records and
+  reports successful paths even on partial results.
   Guarded changes to instance attributes and individual orderable parts
   feed repeatable native BOMs. Read `part_baseline` for several components
   in one call and use `design_preview` to review their new selections.
