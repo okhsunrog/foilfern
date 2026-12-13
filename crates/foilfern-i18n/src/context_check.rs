@@ -77,6 +77,60 @@ const NEW_STRINGS: &[(&str, &str)] = &[
         "librepcb::editor::CmdAddDeviceToBoard",
         "Compact legend placement requires one unlocked, printed name field on {0}.",
     ),
+    // Checked routing paths, pad fanout and plane connectivity.
+    (
+        "librepcb::editor::BoardEditorState_DrawTrace",
+        "Specify one width per nonzero segment. Omit the uniform width and repeated points.",
+    ),
+    (
+        "librepcb::editor::BoardEditorState_DrawTrace",
+        "Coincident endpoints require two SMT pads of one footprint or an SMT pad and a via. Both must contain the trace on the selected layer.",
+    ),
+    (
+        "librepcb::editor::BoardEditorState_DrawTrace",
+        "Pad fanout requires an SMT pad.",
+    ),
+    (
+        "librepcb::editor::BoardEditorState_AddVia",
+        "Pad fanout via size must exceed its drill diameter.",
+    ),
+    (
+        "librepcb::editor::BoardEditorState_DrawTrace",
+        "Pad fanout coordinate out of range.",
+    ),
+    (
+        "librepcb::editor::BoardEditorState_DrawTrace",
+        "Pad fanout requires a nonzero exit on a different enabled copper layer.",
+    ),
+    (
+        "librepcb::editor::CmdBoardPlaneAdd",
+        "The layer \"{0}\" is not an enabled copper layer.",
+    ),
+    (
+        "librepcb::editor::CmdBoardPlaneAdd",
+        "Required pad {0} must belong to the plane net and layer.",
+    ),
+    // Editing embedded footprint apertures from selected board pads.
+    (
+        "librepcb::FootprintPad",
+        "Invalid aperture size for footprint pad {0}.",
+    ),
+    (
+        "librepcb::editor::CmdFootprintPadEdit",
+        "Edit pad apertures",
+    ),
+    (
+        "librepcb::editor::CmdFootprintPadEdit",
+        "Aperture edits require a non-custom SMT pad.",
+    ),
+    (
+        "librepcb::editor::CmdFootprintPadEdit",
+        "The footprint contains separate aperture artwork on the requested layers. Review it in the package editor.",
+    ),
+    (
+        "librepcb::editor::CmdFootprintPadEdit",
+        "Shared footprint pad {0} also affects {1} on board {2}. Select every affected pad on the same board with identical settings.",
+    ),
     ("librepcb::editor::CmdSchematicNetSegmentAdd", "Draw wires"),
     (
         "librepcb::editor::ProjectEditor",
