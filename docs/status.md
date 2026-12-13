@@ -126,7 +126,8 @@ the next task merely because their last paragraph once said "next".
   [Manufacturing profiles](mcp-design.md#board-manufacturing-profile) report
   blocked and zero-margin trace exits in square rings of round SMT pads.
   Profile previews compare the gap and a conservative via diameter bound
-  before and after the patch. Both checks use nominal dimensions. Actual
+  before and after the patch. The opening-to-trace clearance bound also
+  covers rings with spare copper clearance. Checks use nominal dimensions. Actual
   route geometry and process tolerances need separate verification.
 - **Ball grid creation (2026-12-13, API 76)** —
   [Create a native device](mcp-design.md#api-76--create-a-ball-grid-device)

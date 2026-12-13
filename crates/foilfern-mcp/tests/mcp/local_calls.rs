@@ -531,6 +531,7 @@ fn profile_reports_closed_and_zero_margin_pad_escapes_separately_from_drc() {
             {"tool":"design_rules_preview","arguments":{"min_copper_width":0.1,"min_copper_clearance":0.1}},
             {"tool":"design_rules_preview","arguments":{"min_copper_width":0.09,"min_copper_clearance":0.1}},
             {"tool":"design_rules_preview","arguments":{"min_annular_ring":0.07,"min_drill_diameter":0.15}},
+            {"tool":"design_rules_preview","arguments":{"solder_resist":"none"}},
             {"tool":"design_rules_get"},
             {"tool":"project_save"}
         ]),
@@ -544,7 +545,7 @@ fn profile_reports_closed_and_zero_margin_pad_escapes_separately_from_drc() {
         String::from_utf8_lossy(&output.stderr)
     );
     let report = |i: usize| &rows[i]["response"]["structuredContent"]["result"];
-    assert_eq!(report(7), report(11));
+    assert_eq!(report(7), report(12));
     let base = &report(7)["pad_escape"];
     assert_eq!(base, &report(6)["pad_escape"]);
     assert_eq!(base, &report(8)["pad_escape"]["before"]);
@@ -557,6 +558,8 @@ fn profile_reports_closed_and_zero_margin_pad_escapes_separately_from_drc() {
     assert_eq!(pad["position"], json!({"x":30.0,"y":15.0}));
     assert_eq!(pad["neighbors"].as_array().unwrap().len(), 8);
     assert_eq!(pad["best_trace_margin_mm"], -0.3);
+    assert_eq!(pad["mask_to_trace_upper_bound_mm"], 0.0);
+    assert_eq!(base["mask_to_trace"]["tightest_upper_bound_mm"], 0.0);
     assert_eq!(pad["via_diameter_margin_upper_bound_mm"], -0.3);
     let tangent = &report(8)["pad_escape"]["after"];
     assert_eq!(tangent["zero_trace_margin"], 1);
@@ -564,7 +567,17 @@ fn profile_reports_closed_and_zero_margin_pad_escapes_separately_from_drc() {
     assert_eq!(tangent["findings"][0]["best_trace_margin_mm"], 0.0);
     let spare = &report(9)["pad_escape"]["after"];
     assert_eq!(spare["checked_rings"], 1);
+    assert_eq!(tangent["findings"][0]["mask_to_trace_upper_bound_mm"], 0.05);
     assert_eq!(spare["findings"], json!([]));
+    let mask = &spare["mask_to_trace"];
+    assert_eq!(mask["checked_rings"], 1);
+    assert_eq!(mask["tightest_upper_bound_mm"], 0.055);
+    assert_eq!(mask["pads_at_limit"], json!(["U1.B2"]));
+    let bare = &report(11)["pad_escape"]["after"];
+    assert_eq!(bare["mask_to_trace"]["checked_rings"], 0);
+    assert!(bare["mask_to_trace"]["tightest_upper_bound_mm"].is_null());
+    assert!(bare["findings"][0]["mask_to_trace_upper_bound_mm"].is_null());
+    assert_eq!(bare["trace_blocked"], 1);
     let via = &report(10)["pad_escape"]["after"];
     assert_eq!(via["trace_blocked"], 1);
     assert_eq!(via["trace_blocked_and_via_center_excluded"], 0);

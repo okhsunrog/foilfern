@@ -146,7 +146,11 @@ trace at nominal dimensions. If `via_center_excluded` is also true, adding
 layers alone leaves both restrictions in place. Compare process options
 with `design_rules_preview`. A `zero_trace_margin` finding deserves review
 with the fabricator even if a test segment passes DRC. An empty list covers
-only the rings counted in `checked_rings`.
+only the rings counted in `checked_rings`. Compare the fabricator's
+opening-to-trace spacing with `mask_to_trace.tightest_upper_bound_mm`
+even when all trace exits have space. For example, with 0.50 mm pitch,
+0.20 mm copper, 0.30 mm mask openings and 0.10 mm traces, a centered
+trace leaves 0.10 mm to copper but at most 0.05 mm to either opening.
 
 Use `board_polygon_add` for graphics or cutouts: pass a LibrePCB board layer
 ID such as `top_legend` or `brd_cutouts` and at least three vertices in
