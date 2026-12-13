@@ -483,3 +483,65 @@ Cargo release profile, built before committing the respective edits.
   `4b8e22853edaede0b511343d3e148a65afc6baf5060b3fe271eb7965abecf1d4`.
 - Clarified, f93bde5 plus bf00abc, SHA-256
   `8a8964bb1a3b6c3a9c9ac9fa01da651e767c3428da9853cba578935853452106`.
+
+### Four converter channels and six LDO outputs (API 71)
+
+The optional `power` exercise uses the AXP2101 and support part identities
+from `buck.json`. It covers a fixed IC, four inductors and ten capacitors.
+The 14 local nets must each form a continuous segment. The ten GND
+connections need individual labeled stubs. The task leaves unrelated pins
+unused and uses fixture values. It measures schematic layout only.
+
+```sh
+uv run --no-project python loop.py "$bin" "$lib" "$TMPDIR/verified" --auto-layout --rotations --power --patch
+uv run --no-project python prepare.py "$bin" "$lib" "$TMPDIR/after" power
+```
+
+Use the blind protocol above with `--task power` and `--events`. The
+rotation flag continues to rotate clock, buck and bank only. Omitting
+`--power` keeps the original fixed suite comparable.
+
+One fresh isolated gpt-6.3-astra session per version, medium reasoning,
+240 s limit, identical prompts. Both initial requests parsed to the same
+document as `power_stage()`. API 70 rejected the second inductor L3.
+The worker wrote scripts to supply groups, anchors and explicit bends.
+API 71 accepted the initial request. Both sessions used scripts to
+generate JSON, viewed renders and saved a checked patch.
+
+| Metric | API 70 | API 71 |
+| --- | ---: | ---: |
+| Completed shell calls | 19 | 6 |
+| Preview documents | 9 | 1 |
+| Output tokens | 3346 | 1291 |
+| Support positions in applied request | 6 | 0 |
+| Explicit anchors in applied request | 8 | 0 |
+| Explicit paths / intermediate points in applied request | 18 / 14 | 0 / 0 |
+| Wire length on sheet | 543.56 mm | 574.04 mm |
+| Off-grid junctions plus labels | 36 | 44 |
+| Bends / crossings | 10 / 0 | 10 / 0 |
+
+Counts of shell calls include compound commands, which can return success
+after a failed preview. These observations are single trials. Both saved
+projects passed `blind.py` and `review.py`, including exact connectivity,
+zero geometry defects and no annotation overlaps. Device IDs matched
+separately. Each applied preview matched its reopened and independent PNG
+byte for byte. Fresh generations in separate projects can differ at pixel
+level. Both ERC runs reported metadata gaps.
+
+The release replay passed all 17 cases. All 16 earlier request hashes and
+saved metrics matched the API 70 baseline. Repeating the power document
+after save yielded an empty diff. Only one of its four initial candidates
+succeeded. Additional power trials with the fixed IC rotated by 180 degrees
+passed, while 90 and 270 degrees exhausted the candidates at inductor
+placement. The planner tries reversing the series ends together. Mixed
+orientations and tighter row spacing remain open.
+
+Local evidence under `~/tmp_zfs/codex_tmp/foilfern-loop8/` includes
+`before/` and `after/` (events, case, audit and recheck), `verified/report.json`
+and `rotation-{90,180,270}/report.json`. Both executables were copied
+from `target/release/foilfern-mcp` with the release profile.
+
+- API 70, f93bde5 plus bf00abc, SHA-256
+  `8a8964bb1a3b6c3a9c9ac9fa01da651e767c3428da9853cba578935853452106`.
+- API 71, built on 4cc888c with changes committed in c5290e7, SHA-256
+  `d7250101da727b8b799406cd59844e1f4b4d6c4d33ae2252a45177ecb93f84d3`.
