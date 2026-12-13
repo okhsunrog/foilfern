@@ -11,8 +11,9 @@ use foilfern_core::{
         BaseMetadata, LibraryBaseElement, LibraryElement, Resource,
         cat::{ComponentCategory, PackageCategory},
         cmp::{
-            Component, ComponentPinSignalMapItem, ComponentPrefix, ComponentSignal,
-            ComponentSymbolVariant, ComponentSymbolVariantItem, NormDependentPrefixMap,
+            CmpSigPinDisplayType, Component, ComponentPinSignalMapItem, ComponentPrefix,
+            ComponentSignal, ComponentSymbolVariant, ComponentSymbolVariantItem,
+            NormDependentPrefixMap,
         },
         dev::{Device, DevicePadSignalMapItem, Part},
         pkg::{Footprint, FootprintPad, Package, PackagePad},
@@ -57,16 +58,27 @@ pub(super) fn metadata(id: Uuid, name: &str, description: &str) -> ToolResult<Ba
     ))
 }
 
-pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResult<Built> {
+pub(super) fn build(
+    spec: &Spec,
+    namespace: &str,
+    url: Option<&str>,
+    template: Option<&super::template::Artwork>,
+) -> ToolResult<Built> {
     let layout = spec.layout()?;
     if spec.signals.is_empty() || spec.signals.len() > layout.pads.len() {
         return Err(ToolError::invalid("Supply one group per distinct signal."));
     }
     let ids = UuidGenerator::stable(format!("{namespace}/"));
-    let description = format!(
+    let mut description = format!(
         "{} {} · {} · {} pp. {:?} · SHA-256 {}",
         spec.manufacturer, spec.mpn, spec.variant, spec.document, spec.pages, spec.sha256
     );
+    if let Some(artwork) = template {
+        description.push_str(&format!(
+            " · vector symbol {} ({}) SHA-256 {}",
+            artwork.name, artwork.id, artwork.sha256
+        ));
+    }
     let symbol_id = ids.generate();
     let component_id = ids.generate();
     let package_id = ids.generate();
@@ -212,17 +224,32 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
             label
         };
         labels.insert(pin, label);
-        symbol.pins_mut().push(SymbolPin::new(
-            pin,
-            name.clone(),
-            Point::from_nm(x, y),
-            name_length,
-            rotation,
-            SymbolPin::default_name_position(name_length),
-            Angle::DEG0,
-            SymbolPin::default_name_height(),
-            SymbolPin::default_name_alignment(),
-        ));
+        let display = if let (Some(t), Some(source)) = (&spec.symbol_template, template) {
+            let from = t
+                .pins
+                .get(&group.name)
+                .and_then(|pin| source.pins.get(pin))
+                .ok_or_else(|| ToolError::internal("Missing reviewed symbol pin."))?;
+            symbol.pins_mut().push(from.with_uuid(pin));
+            if t.show_signal_names {
+                CmpSigPinDisplayType::ComponentSignal
+            } else {
+                CmpSigPinDisplayType::None
+            }
+        } else {
+            symbol.pins_mut().push(SymbolPin::new(
+                pin,
+                name.clone(),
+                Point::from_nm(x, y),
+                name_length,
+                rotation,
+                SymbolPin::default_name_position(name_length),
+                Angle::DEG0,
+                SymbolPin::default_name_height(),
+                SymbolPin::default_name_alignment(),
+            ));
+            CmpSigPinDisplayType::ComponentSignal
+        };
         component.signals_mut().push(ComponentSignal::new(
             signal,
             name,
@@ -233,15 +260,15 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
             false,
         ));
         gate.pin_signal_map_mut()
-            .push(ComponentPinSignalMapItem::new(
-                pin,
-                Some(signal),
-                Default::default(),
-            ));
+            .push(ComponentPinSignalMapItem::new(pin, Some(signal), display));
     }
     variant.symbol_items_mut().push(gate);
     component.symbol_variants_mut().push(variant);
-    symbol_art(&mut symbol, &ids, half_width, half_height)?;
+    if let Some(artwork) = template {
+        artwork.draw(&mut symbol, &ids);
+    } else {
+        symbol_art(&mut symbol, &ids, half_width, half_height)?;
+    }
     let mut window_count = 0;
     let mut mask_count = 0;
     for (name, sites) in &layout.pads {

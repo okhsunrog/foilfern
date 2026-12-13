@@ -842,7 +842,10 @@ impl<'a> ElementSource<'a> {
     ) -> ToolResult<Option<(Loaded<'a, Package>, &'static str)>> {
         self.load(ElementKind::Package, uuid, move |l| l.package(&uuid))
     }
-    fn symbol(&self, uuid: Uuid) -> ToolResult<Option<(Loaded<'a, Symbol>, &'static str)>> {
+    pub(crate) fn symbol(
+        &self,
+        uuid: Uuid,
+    ) -> ToolResult<Option<(Loaded<'a, Symbol>, &'static str)>> {
         self.load(ElementKind::Symbol, uuid, move |l| l.symbol(&uuid))
     }
 
@@ -1072,6 +1075,7 @@ fn component_detail(src: &ElementSource<'_>, c: &Component, source: &str) -> Too
                     json!({
                         "pin": m.pin_uuid(),
                         "pin_name": pin_name,
+                        "display": m.display_type().to_str(),
                         "signal": m.signal_uuid(),
                         "signal_name": signal_name,
                     })

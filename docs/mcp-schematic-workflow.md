@@ -106,9 +106,10 @@ run [`docs_sync`](mcp-design.md#api-74--project-datasheets) once. Check
 `docs_query` by part, phrase or PDF page before selecting a package.
 Inspect `missing` and incomplete documents before requesting more work.
 
-If no CAD exists for a WLCSP or BGA, use
-[`part_create_preview`](mcp-design.md#api-76--create-a-ball-grid-device)
-with page references, grid dimensions and one ball group per signal.
+When supplier CAD is unavailable or unsuitable, use
+[`part_create_preview`](mcp-design.md#api-77--explicit-land-patterns-and-independent-checks-before-installation)
+with page references, `grid` or `footprint` dimensions and one pad group per signal.
+For discrete parts, pass a local `symbol_template` with the exact pin mapping.
 Use `no_connect` for isolated pads and `grid.omitted` for absent balls.
 Check the mapping and both images before passing `result.apply` to
 `part_create_apply`. This installs an editable local device.

@@ -76,7 +76,7 @@ impl SymbolScene {
     /// [`ColorScheme::SCHEMATIC_LIGHT`]); texts are drawn with `font` (none
     /// without a font, see [`crate::default_stroke_font()`]).
     pub fn build(symbol: &Symbol, font: Option<&StrokeFont>, scheme: &ColorScheme) -> Self {
-        Self::build_numbers(symbol, font, scheme, None)
+        Self::build_labels(symbol, font, scheme, None, None)
     }
 
     /// Device-context preview: draw the complete mapped package pad names.
@@ -87,14 +87,27 @@ impl SymbolScene {
         scheme: &ColorScheme,
         numbers: &std::collections::BTreeMap<Uuid, String>,
     ) -> Self {
-        Self::build_numbers(symbol, font, scheme, Some(numbers))
+        Self::build_labels(symbol, font, scheme, Some(numbers), None)
     }
 
-    fn build_numbers(
+    /// Device preview with the effective pin display names and pad groups.
+    /// Missing labels remain blank, including pins hidden by the component.
+    pub fn build_with_pin_labels(
+        symbol: &Symbol,
+        font: Option<&StrokeFont>,
+        scheme: &ColorScheme,
+        numbers: &std::collections::BTreeMap<Uuid, String>,
+        names: &std::collections::BTreeMap<Uuid, String>,
+    ) -> Self {
+        Self::build_labels(symbol, font, scheme, Some(numbers), Some(names))
+    }
+
+    fn build_labels(
         symbol: &Symbol,
         font: Option<&StrokeFont>,
         scheme: &ColorScheme,
         numbers: Option<&std::collections::BTreeMap<Uuid, String>>,
+        names: Option<&std::collections::BTreeMap<Uuid, String>>,
     ) -> Self {
         let mut scene = Scene::new();
         add_schematic_layers(&mut scene, scheme);
@@ -107,7 +120,7 @@ impl SymbolScene {
         };
         builder.add_shapes(symbol);
         builder.add_texts(symbol);
-        builder.add_pins(symbol, numbers);
+        builder.add_pins(symbol, numbers, names);
         Self {
             scene: builder.scene,
             scheme: scheme.clone(),
@@ -335,6 +348,7 @@ impl Builder<'_> {
         &mut self,
         symbol: &Symbol,
         labels: Option<&std::collections::BTreeMap<Uuid, String>>,
+        display: Option<&std::collections::BTreeMap<Uuid, String>>,
     ) {
         let lines = SchematicScene::layer_id("schematic_pin_lines");
         let names = SchematicScene::layer_id("schematic_pin_names");
@@ -350,7 +364,10 @@ impl Builder<'_> {
             }
             if let Some(layer) = names {
                 let rendered = self.text.text(
-                    pin.name().as_str(),
+                    display.map_or_else(
+                        || pin.name().as_str(),
+                        |map| map.get(&pin.uuid()).map_or("", String::as_str),
+                    ),
                     pin.position() + pin.name_position().rotated(rotation, Point::ORIGIN),
                     TextStyle {
                         height: pin.name_height().to_mm(),

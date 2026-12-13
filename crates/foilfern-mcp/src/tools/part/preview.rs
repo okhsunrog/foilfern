@@ -1,7 +1,7 @@
 //! Review a converted source bundle before its native filesystem transaction.
 
 use foilfern_core::fileio::FileSystem;
-use foilfern_core::library::LibraryBaseElement;
+use foilfern_core::library::{LibraryBaseElement, cmp::CmpSigPinDisplayType};
 use foilfern_import::easyeda::NativePart;
 use foilfern_network::part_source::PartSource;
 use foilfern_scene::{
@@ -115,11 +115,30 @@ pub(super) fn artwork(native: &NativePart, groups: Option<&Labels>) -> ToolResul
     });
     let complete_numbers = numbers.len() == native.symbol.pins().len()
         && numbers.values().all(|number| !number.is_empty());
-    let symbol = SymbolScene::build_with_pin_numbers(
+    let names = gate
+        .pin_signal_map()
+        .iter()
+        .filter_map(|pin| {
+            let name = match pin.display_type() {
+                CmpSigPinDisplayType::PinName => {
+                    native.symbol.pins().by_uuid(&pin.pin_uuid())?.name()
+                }
+                CmpSigPinDisplayType::ComponentSignal => native
+                    .component
+                    .signals()
+                    .by_uuid(&pin.signal_uuid()?)?
+                    .name(),
+                CmpSigPinDisplayType::NetSignal | CmpSigPinDisplayType::None => return None,
+            };
+            Some((pin.pin_uuid(), name.as_str().to_owned()))
+        })
+        .collect();
+    let symbol = SymbolScene::build_with_pin_labels(
         &native.symbol,
         font.as_ref(),
         &symbol_scheme,
         &numbers,
+        &names,
     );
     let footprint = native
         .package

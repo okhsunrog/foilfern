@@ -902,3 +902,75 @@ fn rectangular_thermal_mask_and_single_stencil_remain_editable() {
     assert_eq!(final_fp["mask_polygons"], json!([]));
     assert_eq!(final_fp["pads"][3]["stop_mask"], 0.04);
 }
+
+#[test]
+fn vector_template_reuses_pin_geometry_and_requires_an_exact_signal_map() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut spec = grid_spec(base);
+    let source = call(base, "part_create_preview", spec.clone(), 0);
+    let source_id = &source["result"]["symbol"];
+    let saved = call(
+        base,
+        "part_create_apply",
+        source["result"]["apply"].clone(),
+        0,
+    );
+    assert_eq!(saved["result"]["installed"], true);
+    spec["mpn"] = json!("TEST-6B");
+    spec["signals"][0]["name"] = json!("P");
+    spec["symbol_template"] = json!({"symbol":source_id,"pins":{"P":"VDD","IO":"IO","GND":"GND"}});
+    for pins in [
+        json!({"P":"VDD","IO":"IO"}),
+        json!({"P":"VDD","IO":"IO","GND":"IO"}),
+        json!({"P":"VDD","IO":"IO","GND":"GND","X":"X"}),
+        json!({"P":"VCC","IO":"IO","GND":"GND"}),
+        json!({"Q":"VDD","IO":"IO","GND":"GND"}),
+    ] {
+        let mut bad = spec.clone();
+        bad["symbol_template"]["pins"] = pins;
+        assert_eq!(
+            call(base, "part_create_preview", bad, 0)["outcome"],
+            "failed"
+        );
+    }
+    let review = call(base, "part_create_preview", spec, 0);
+    let result = &review["result"];
+    assert_eq!(result["symbol_template"]["uuid"], *source_id, "{review}");
+    assert_eq!(
+        result["symbol_template"]["sha256"].as_str().unwrap().len(),
+        64
+    );
+    assert_ne!(result["symbol"], *source_id);
+    assert_eq!(result["mapping"]["A1"], "P");
+    let mut changed = result["apply"].clone();
+    changed["spec"]["symbol_template"]["pins"] = json!({"P":"IO","IO":"VDD","GND":"GND"});
+    assert_eq!(
+        call(base, "part_create_apply", changed, 0)["error"]["kind"],
+        "conflict"
+    );
+    let saved = call(base, "part_create_apply", result["apply"].clone(), 0);
+    assert_eq!(saved["result"]["installed"], true, "{saved}");
+    let read =
+        |id: &Value, kind: &str| call(base, "library_element", json!({"uuid":id,"kind":kind}), 0);
+    let source_symbol = read(source_id, "symbol");
+    let generated = read(&result["symbol"], "symbol");
+    for i in 0..3 {
+        let a = &source_symbol["result"]["pins"][i];
+        let b = &generated["result"]["pins"][i];
+        assert_ne!(a["uuid"], b["uuid"]);
+        for k in ["name", "rotation", "position", "length"] {
+            assert_eq!(a[k], b[k]);
+        }
+    }
+    let component = read(&result["component"], "component");
+    let pins = &component["result"]["symbol_variants"][0]["gates"][0]["pins"];
+    let mapping = pins
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pin_name"] == "VDD")
+        .unwrap();
+    assert_eq!(mapping["signal_name"], "P");
+    assert_eq!(mapping["display"], "none");
+}

@@ -22,6 +22,7 @@ use std::{
 mod build;
 mod grid;
 mod lands;
+mod template;
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +46,10 @@ pub struct Spec {
     /// Designator prefix, defaults to U.
     #[serde(skip_serializing_if = "Option::is_none")]
     prefix: Option<String>,
+    /// Reuse vector artwork and pin positions from a local symbol.
+    /// Signal side and ordering affect only the default box symbol.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    symbol_template: Option<template::Template>,
     /// Physical pads intentionally left without a signal or schematic pin.
     /// Same notation as signals[].pads. For missing balls use grid.omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,16 +97,21 @@ pub(crate) struct Request {
     target: docs::Target,
     spec: Spec,
     digest: Option<String>,
+    artwork: Option<template::Artwork>,
 }
 
 fn conflict(message: impl Into<String>) -> ToolError {
     ToolError::new(crate::ErrorKind::Conflict, message)
 }
 fn hash(data: &impl Serialize) -> ToolResult<String> {
-    Ok(Sha256::digest(serde_json::to_vec(data)?)
+    Ok(fingerprint(&serde_json::to_vec(data)?))
+}
+
+fn fingerprint(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect())
+        .collect()
 }
 
 pub(crate) fn capture(
@@ -112,6 +122,11 @@ pub(crate) fn capture(
     Ok(Request {
         data: session.workspace()?.data_path().clone(),
         target: docs::target(session, spec.directory.as_deref())?,
+        artwork: spec
+            .symbol_template
+            .as_ref()
+            .map(|t| t.capture(session, &spec.signals))
+            .transpose()?,
         spec,
         digest,
     })
@@ -179,6 +194,10 @@ impl Request {
             &url,
             bound,
         ))?;
+        let digest = match &self.artwork {
+            Some(template) => hash(&(&digest, &template.sha256, template.source))?,
+            None => digest,
+        };
         if self.digest.as_ref().is_some_and(|d| *d != digest) {
             return Err(conflict(
                 "Creation request, workspace or source changed. Preview again.",
@@ -190,7 +209,12 @@ impl Request {
         } else {
             "FoilfernLands"
         };
-        let native = build::build(&spec, &format!("{family}/v1/{key}"), url)?;
+        let native = build::build(
+            &spec,
+            &format!("{family}/v1/{key}"),
+            url,
+            self.artwork.as_ref(),
+        )?;
         let part = &native.part;
         let mut messages = Vec::new();
         checks(&part.symbol, &mut messages)?;
@@ -229,6 +253,9 @@ impl Request {
             if native.window_count != 0 {
                 output = output.warn("Stencil windows use separate top paste polygons. Check the paste export after any edit to pad positions or sizes.");
             }
+        }
+        if let Some(artwork) = &self.artwork {
+            output.result["symbol_template"] = json!({"uuid":artwork.id,"name":artwork.name,"sha256":artwork.sha256,"source":artwork.source});
         }
         if !bound {
             output = output.warn(

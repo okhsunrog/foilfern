@@ -199,3 +199,38 @@ fn layer_visibility() {
     assert!(painted_pixels(&outline_only, bg) > 0);
     assert!(painted_pixels(&outline_only, bg) < painted_pixels(&full, bg));
 }
+
+#[test]
+fn device_symbols_respect_hidden_pin_names_without_hiding_pad_numbers() {
+    use foilfern_scene::{SymbolScene, SymbolSceneObject, default_stroke_font};
+    use std::collections::BTreeMap;
+    let (project, _) = open(&projects_dir().join("DRC"));
+    let symbol = project
+        .library()
+        .symbols()
+        .values()
+        .find(|s| !s.pins().is_empty())
+        .unwrap();
+    let pin = symbol.pins().iter().next().unwrap();
+    let key = SymbolSceneObject::Pin(pin.uuid());
+    let font = default_stroke_font();
+    let count = |numbers, names| {
+        SymbolScene::build_with_pin_labels(
+            symbol,
+            font.as_ref(),
+            &ColorScheme::SCHEMATIC_LIGHT,
+            numbers,
+            names,
+        )
+        .items_of(key)
+        .len()
+    };
+    let empty = BTreeMap::new();
+    let numbers = BTreeMap::from([(pin.uuid(), "1".to_string())]);
+    let names = BTreeMap::from([(pin.uuid(), "ALIAS".to_string())]);
+    let line = count(&empty, &empty);
+    let numbered = count(&numbers, &empty);
+    let named = count(&numbers, &names);
+    assert!(numbered > line);
+    assert!(named > numbered);
+}

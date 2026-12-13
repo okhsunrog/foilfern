@@ -2027,6 +2027,18 @@ may touch. `marker_mm` draws a 0.30 mm diameter dot. The courtyard extends
   The generator checks rectangular bounds. Review contours, clearances,
   mask webs, printed apertures, pin-one direction and assembly requirements.
 
+For a discrete part with an existing vector symbol, add
+`"symbol_template":{"symbol":"<symbol UUID>","pins":{"K":"C","A":"A"}}`.
+Map each signal name to a distinct pin name in the source symbol. Both
+sets must be complete. Check the symbol with `library_element` first and
+use artwork you have permission to reuse. The preview copies artwork and
+pin geometry from the selected project or workspace symbol. Source files
+are unchanged. Pin positions override `side`. Labels on the schematic
+are hidden by default for these templates. Set `show_signal_names:true`
+inside `symbol_template` to display the new signal names. The preview
+includes the source UUID and hash. A source change invalidates the apply
+request. Installation creates an editable, independent symbol.
+
 ### API 76 — create a ball grid device
 
 When an exact part has no usable CAD, read the indexed PDF with
