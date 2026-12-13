@@ -1,0 +1,367 @@
+//! Ordered, bounded acquisition of exact supplier, KiCad and native devices.
+//! Only the preparation phase runs concurrently. Every install uses the
+//! original single-part transaction and rechecks the captured workspace.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::task::JoinSet;
+
+use super::{AcquiredPart, ImportTarget, PartCache, PartImportArgs};
+use crate::outcome::Outcome;
+use crate::tools::import::{ImportFormat, LibraryImportArgs, official};
+use crate::tools::library::{self, LibKind, LibrarySearchArgs};
+use crate::{Session, ToolError, ToolOutput, ToolResult};
+
+/// Exact parts to resolve. A failed row does not roll back other installations.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BatchArgs {
+    /// 1–64 entries. Choose exactly one source per entry.
+    pub parts: Vec<Request>,
+    /// Cache policy for all external sources.
+    #[serde(default)]
+    pub cache: PartCache,
+}
+
+/// Optional designator produces a ready design_preview.add_components entry.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    /// Exact supplier article, e.g. C1858393.
+    lcsc: Option<String>,
+    /// Exact supplier MPN, resolved through the JLC index and checked against CAD.
+    mpn: Option<String>,
+    /// Exact official KiCad Library:Symbol, with its default footprint.
+    kicad: Option<String>,
+    /// Exact installed device name, MPN or UUID (project takes precedence).
+    native: Option<String>,
+    /// Optional unique instance name, also used as the design document key.
+    designator: Option<String>,
+    /// Initial value in the design document. Defaults to the selected MPN or device name.
+    value: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    Lcsc(String),
+    Mpn(String),
+    KiCad(String),
+    Native(String),
+}
+
+impl Request {
+    fn source(&self) -> ToolResult<Source> {
+        let (source, name) = match (&self.lcsc, &self.mpn, &self.kicad, &self.native) {
+            (Some(id), None, None, None) => (Source::Lcsc(id.clone()), id),
+            (None, Some(id), None, None) => (Source::Mpn(id.clone()), id),
+            (None, None, Some(id), None) => (Source::KiCad(id.clone()), id),
+            (None, None, None, Some(id)) => (Source::Native(id.clone()), id),
+            _ => {
+                return Err(ToolError::invalid(
+                    "Choose exactly one of lcsc, mpn, kicad or native.",
+                ));
+            }
+        };
+        if name.trim().is_empty() {
+            return Err(ToolError::invalid("Empty part identifier."));
+        }
+        Ok(source)
+    }
+}
+
+/// A batch is validated before any installation. Repeated identifiers share work.
+pub(crate) struct Batch {
+    args: BatchArgs,
+    sources: Vec<Source>,
+    pending: Vec<Source>,
+    supplier: ImportTarget,
+    kicad: official::OfficialTarget,
+    results: BTreeMap<Source, ToolResult<Value>>,
+}
+
+enum Prepared {
+    Supplier(Box<AcquiredPart>),
+    KiCad(Box<official::PreparedOfficial>),
+    Native(String),
+}
+
+impl Batch {
+    pub(crate) fn new(session: &Session, args: BatchArgs) -> ToolResult<Self> {
+        if !(1..=64).contains(&args.parts.len()) {
+            return Err(ToolError::invalid("Pass 1 to 64 parts."));
+        }
+        let mut names = BTreeSet::new();
+        for row in &args.parts {
+            if let Some(name) = &row.designator {
+                foilfern_core::types::CircuitIdentifier::new(name.clone())?;
+                if !names.insert(name.to_uppercase()) {
+                    return Err(ToolError::invalid("Duplicate designator."));
+                }
+            } else if row.value.is_some() {
+                return Err(ToolError::invalid("A value needs a designator."));
+            }
+        }
+        let sources = args
+            .parts
+            .iter()
+            .map(Request::source)
+            .collect::<ToolResult<Vec<_>>>()?;
+        let mut seen = BTreeSet::new();
+        let pending = sources
+            .iter()
+            .filter(|s| seen.insert(*s))
+            .cloned()
+            .collect();
+        Ok(Self {
+            args,
+            sources,
+            pending,
+            supplier: super::target(session)?,
+            kicad: official::target(session)?,
+            results: BTreeMap::new(),
+        })
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub(crate) async fn prepare(&mut self) -> ToolResult<Chunk> {
+        let mut jobs = JoinSet::new();
+        for (index, source) in self.pending.drain(..self.pending.len().min(4)).enumerate() {
+            let target = self.supplier.clone();
+            let kicad = self.kicad.clone();
+            let cache = self.args.cache;
+            jobs.spawn(async move {
+                let item = prepare(&source, target, kicad, cache).await;
+                (index, source, item)
+            });
+        }
+        let mut items = Vec::new();
+        while let Some(item) = jobs.join_next().await {
+            items.push(item.map_err(|e| ToolError::internal(e.to_string()))?);
+        }
+        items.sort_by_key(|item| item.0);
+        Ok(Chunk(items))
+    }
+
+    pub(crate) fn install(&mut self, session: &Session, chunk: Chunk) -> ToolResult<()> {
+        if session.workspace()?.data_path() != &self.supplier.data {
+            return Err(ToolError::new(
+                crate::ErrorKind::Conflict,
+                "Workspace changed during acquisition.",
+            ));
+        }
+        for (_, source, item) in chunk.0 {
+            let result = item.and_then(|prepared| self.install_one(session, prepared));
+            self.results.insert(source, result);
+        }
+        Ok(())
+    }
+    fn install_one(&self, session: &Session, prepared: Prepared) -> ToolResult<Value> {
+        match prepared {
+            Prepared::Supplier(part) => {
+                let out = super::finish(session, self.supplier.clone(), *part)?;
+                let r = &out.result;
+                Ok(json!({
+                    "source": "easyeda", "lcsc": r["source"]["lcsc"],
+                    "sha256": r["source"]["sha256"], "reused": r["reused"],
+                    "model": r["model"], "device": r["device"]["uuid"],
+                    "name": r["device"]["name"], "add_component": r["add_component"],
+                    "orderable_part": r["orderable_part"], "outcome": out.outcome,
+                    "warnings": out.warnings
+                }))
+            }
+            Prepared::KiCad(part) => {
+                let out = official::finish(session, self.kicad.clone(), *part)?;
+                let devices = out.result["devices"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                if let [device] = devices {
+                    compact(device, "kicad", out.outcome, out.warnings)
+                } else {
+                    Ok(json!({
+                        "source": "kicad", "outcome": "partial", "warnings": out.warnings,
+                        "reason": "Expected one device with a footprint.",
+                        "candidates": devices.iter().map(|d| &d["uuid"]).collect::<Vec<_>>()
+                    }))
+                }
+            }
+            Prepared::Native(query) => {
+                let out = library::library_search(
+                    session,
+                    LibrarySearchArgs {
+                        query,
+                        kind: Some(LibKind::Device),
+                        exact: true,
+                        limit: None,
+                    },
+                )?;
+                compact(
+                    &out.result["elements"][0],
+                    "native",
+                    out.outcome,
+                    out.warnings,
+                )
+            }
+        }
+    }
+
+    pub(crate) fn output(self) -> ToolResult<ToolOutput> {
+        let mut rows = Vec::new();
+        let mut additions = BTreeMap::new();
+        let mut ready = 0;
+        let mut partial = false;
+        for (index, (request, source)) in self.args.parts.iter().zip(self.sources).enumerate() {
+            let mut row = match self
+                .results
+                .get(&source)
+                .ok_or_else(|| ToolError::internal("Missing batch result."))?
+            {
+                Ok(value) => value.clone(),
+                Err(error) => {
+                    json!({"outcome":"failed","error":{"kind":error.kind.as_str(),"message":error.message}})
+                }
+            };
+            row["index"] = json!(index);
+            if let Some(name) = &request.designator {
+                row["designator"] = json!(name);
+            }
+            if row["add_component"].is_object() {
+                ready += 1;
+                if let Some(name) = &request.designator {
+                    row["add_component"]["designator"] = json!(name);
+                    let value = request
+                        .value
+                        .as_deref()
+                        .or_else(|| row["orderable_part"]["mpn"].as_str())
+                        .or_else(|| row["name"].as_str())
+                        .unwrap_or_default();
+                    let mut entry = json!({"designator":name,"value":value,"device":row["device"]});
+                    if !row["orderable_part"].is_null() {
+                        entry["part"] = row["orderable_part"].clone();
+                    }
+                    additions.insert(name, entry);
+                    if let Some(value) = &request.value {
+                        row["add_component"]["value"] = json!(value);
+                    }
+                }
+            }
+            partial |= row["outcome"] != "complete" || !row["add_component"].is_object();
+            rows.push(row);
+        }
+        let total = rows.len();
+        let out = ToolOutput::new(
+            format!(
+                "{ready}/{total} ready for placement. Inspect parts[].warnings and orderable_part before use."
+            ),
+            json!({"parts":rows,"ready":ready,"unique":self.results.len(),"add_components":additions}),
+        )?;
+        Ok(if partial {
+            out.partial().warn("Some rows failed or need review. Inspect each outcome; successful installations were retained.")
+        } else {
+            out
+        })
+    }
+}
+
+pub(crate) struct Chunk(Vec<(usize, Source, ToolResult<Prepared>)>);
+
+async fn prepare(
+    source: &Source,
+    target: ImportTarget,
+    kicad: official::OfficialTarget,
+    cache: PartCache,
+) -> ToolResult<Prepared> {
+    match source {
+        Source::Native(name) => Ok(Prepared::Native(name.clone())),
+        Source::KiCad(name) => {
+            let args = LibraryImportArgs {
+                format: ImportFormat::Kicad,
+                source: format!("official:{name}"),
+                source_cache: Some(cache),
+                official_release: None,
+                official_footprint: None,
+                shapes_3d: None,
+                library: None,
+                dry_run: false,
+                elements: None,
+                add_name_prefix: None,
+                add_to_category: None,
+                component_category: None,
+                package_category: None,
+            };
+            Ok(Prepared::KiCad(Box::new(
+                official::prepare(&kicad, args, official::provider()?).await?,
+            )))
+        }
+        Source::Lcsc(_) | Source::Mpn(_) => {
+            let args = PartImportArgs {
+                lcsc: if let Source::Lcsc(id) = source {
+                    Some(id.clone())
+                } else {
+                    None
+                },
+                mpn: if let Source::Mpn(id) = source {
+                    Some(id.clone())
+                } else {
+                    None
+                },
+                cache,
+                require_model: false,
+                dry_run: false,
+                expected_source_sha256: None,
+                expected_model_sha256: None,
+            };
+            Ok(Prepared::Supplier(Box::new(
+                super::acquire(&target, args, super::provider()?).await?,
+            )))
+        }
+    }
+}
+
+fn compact(
+    device: &Value,
+    source: &str,
+    outcome: Outcome,
+    mut warnings: Vec<String>,
+) -> ToolResult<Value> {
+    let uuid = device["uuid"]
+        .as_str()
+        .ok_or_else(|| ToolError::internal("Missing device UUID."))?;
+    let parts = device["matched_parts"]
+        .as_array()
+        .or_else(|| device["parts"].as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut add = json!({"part":uuid});
+    let mut orderable = Value::Null;
+    let mut status = outcome;
+    if let [part] = parts {
+        let attrs = part["attributes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| Some((a["key"].as_str()?, &a["value"])))
+            .collect::<BTreeMap<_, _>>();
+        orderable =
+            json!({"mpn":part["mpn"],"manufacturer":part["manufacturer"],"attributes":attrs});
+        add["selected_part"] = orderable.clone();
+    } else {
+        status = Outcome::Partial;
+        if parts.is_empty() {
+            warnings.push("No orderable part. Placement only.".into());
+        } else {
+            warnings.push("Ambiguous purchasing identity. Select a part before placing.".into());
+            add = Value::Null;
+        }
+    }
+    Ok(
+        json!({"source":source,"device":uuid,"name":device["name"],"outcome":status,"warnings":warnings,
+        "add_component":add,"orderable_part":orderable,"candidates":if parts.len()>1 {parts} else {&[]}}),
+    )
+}

@@ -583,3 +583,102 @@ async fn acquired_part_handoff_selects_identity_without_design_documents() {
     );
     assert!(!preview.warnings.is_empty());
 }
+
+async fn seeded_runner(root: &std::path::Path) -> foilfern_mcp::local::LocalRunner {
+    let mut session = Session::new();
+    project::workspace_open(
+        &mut session,
+        serde_json::from_value(json!({"path":root.join("ws")})).unwrap(),
+        true,
+    )
+    .unwrap();
+    let mock = MockServer::start().await;
+    mount(&mock, source()).await;
+    let provider = EasyEdaProvider::with_base(
+        foilfern_network::NetworkAccessManager::new(foilfern_network::ClientInfo {
+            app_version: "test".into(),
+            git_revision: String::new(),
+            file_format_version: foilfern_core::application::file_format_version(),
+            locale: "en_US".into(),
+        })
+        .unwrap(),
+        &mock.uri(),
+    )
+    .unwrap();
+    part::acquire(
+        &part::target(&session).unwrap(),
+        args(PartCache::PreferCache),
+        provider,
+    )
+    .await
+    .unwrap();
+    foilfern_mcp::local::LocalRunner::new(foilfern_mcp::FoilfernMcp::new(session))
+}
+
+async fn invoke(runner: &foilfern_mcp::local::LocalRunner, tool: &str, args: Value) -> Value {
+    runner
+        .call(tool, args.as_object().unwrap().clone())
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap()
+}
+
+#[tokio::test]
+async fn batch_acquisition_deduplicates_and_keeps_failures_visible() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runner = seeded_runner(tmp.path()).await;
+    for parts in [
+        json!([]),
+        json!([{"lcsc":"C123","native":"X"}]),
+        json!([{"lcsc":"C123","designator":"U1"},{"lcsc":"C123","designator":"U1"}]),
+    ] {
+        let error = invoke(
+            &runner,
+            "parts_acquire",
+            json!({"cache":"offline","parts":parts}),
+        )
+        .await;
+        assert_eq!(error["outcome"], "failed", "{error}");
+    }
+    let out = invoke(
+        &runner,
+        "parts_acquire",
+        json!({"cache":"offline","parts":[
+            {"lcsc":"C123","designator":"R1"},{"lcsc":"C404","designator":"R2"},
+            {"lcsc":"C123","designator":"R3","value":"1k"},{"native":"TEST-123","designator":"R4"},
+            {"kicad":"Missing:Test"},{"native":"missing"}
+        ]}),
+    )
+    .await;
+    assert_eq!(out["outcome"], "partial", "{out}");
+    let result = &out["result"];
+    assert_eq!(result["ready"], 3, "{out}");
+    assert_eq!(result["unique"], 5);
+    assert_eq!(result["parts"][0]["reused"], false);
+    assert_eq!(result["parts"][1]["error"]["kind"], "not_found");
+    assert_eq!(result["parts"][4]["outcome"], "failed");
+    assert_eq!(result["parts"][5]["outcome"], "failed");
+    assert_eq!(result["parts"][2]["add_component"]["value"], "1k");
+    assert_eq!(result["parts"][0]["device"], result["parts"][3]["device"]);
+    let additions = &result["add_components"];
+    assert_eq!(additions.as_object().unwrap().len(), 3);
+    assert_eq!(additions["R1"]["part"], additions["R4"]["part"]);
+    assert_eq!(additions["R1"]["part"]["mpn"], "TEST-123");
+    assert_eq!(additions["R3"]["value"], "1k");
+    invoke(&runner, "project_create", json!({"name":"Batch"})).await;
+    let preview = invoke(
+        &runner,
+        "design_preview",
+        json!({"version":1,"schematic":"Main","add_components":additions}),
+    )
+    .await;
+    let apply = invoke(
+        &runner,
+        "design_apply",
+        json!({"preview":preview["result"]["preview"]}),
+    )
+    .await;
+    assert_eq!(apply["outcome"], "complete", "{preview} {apply}");
+    runner.close().await.unwrap();
+}

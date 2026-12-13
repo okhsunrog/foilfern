@@ -22,6 +22,7 @@ use crate::error::{ErrorKind, ToolError, ToolResult};
 use crate::outcome::ToolOutput;
 use crate::session::Session;
 
+pub mod batch;
 mod preview;
 
 /// Supplier snapshot selection.

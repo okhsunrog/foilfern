@@ -202,7 +202,7 @@ is no longer an accurate inventory. New operations should reuse domain services
 and batch inputs where appropriate rather than add aliases for existing behavior.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `72`, including mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `73`, including mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1944,3 +1944,33 @@ project to check what persisted.
   block. Local `call design_review` and `call render` accept `--png FILE` to
   create a new file, remove the inline image and return `result.png_path`.
   An existing path fails without overwriting it. Batch results stay inline.
+
+### API 73 — exact acquisition in batches
+
+`parts_acquire` takes 1–64 rows and a shared `cache` policy as in `part_import`.
+
+```json
+{"parts":[
+  {"mpn":"LMR36510ADDAR","designator":"U1"},
+  {"lcsc":"C8734","designator":"U2"},
+  {"kicad":"Interface_USB:CH340G","designator":"U3"},
+  {"native":"Resistor 0805","designator":"R1","value":"1k"}
+]}
+```
+
+Choose exactly one source per row. Native queries search installed devices
+by exact name, MPN or UUID including the project library. KiCad uses the
+pinned official release and default footprint. Use single-source tools for
+a dry run, hash constraints, mandatory models or a footprint override.
+No fuzzy fallback. A repeated identical selector is prepared once. Up to
+four distinct acquisitions prepare concurrently, then install in input
+order with the normal per-source checks. A failure does not roll back
+other installations. Malformed batches fail before acquisition.
+
+Read ordered `parts` entries for outcome, warnings, orderable identity and
+`add_component` arguments. A device without purchasing data can be placed
+but is partial. Ambiguous selections and failures are excluded from
+`add_components`. Review the rows before passing that map to
+`design_preview` (only ready rows with a designator, keyed by that designator).
+A stable designator key identifies the same instance on replay. The batch
+itself never places parts or edits the project.

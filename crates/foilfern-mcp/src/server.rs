@@ -612,6 +612,32 @@ impl FoilfernMcp {
     }
 
     #[tool(
+        description = "Acquire 1–64 exact parts (mpn, lcsc, official kicad Library:Symbol or installed native device). Parallel preparation, ordered independent installs. Repeated identifiers share work. Supply designators to get design_preview.add_components. Inspect row outcomes, warnings and orderable_part. Partial results retain successful rows. No project edits."
+    )]
+    async fn parts_acquire(
+        &self,
+        Parameters(args): Parameters<part::batch::BatchArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = async {
+            let mut batch = self
+                .blocking(move |s| part::batch::Batch::new(s, args))
+                .await?;
+            while batch.pending() {
+                let chunk = batch.prepare().await?;
+                batch = self
+                    .blocking(move |s| {
+                        batch.install(s, chunk)?;
+                        Ok(batch)
+                    })
+                    .await?;
+            }
+            batch.output()
+        }
+        .await;
+        self.run(move |_| result).await
+    }
+
+    #[tool(
         description = "Search library elements (components, devices, packages, symbols) by \
                        keyword or part number in the workspace libraries and the project \
                        library: whole-string matches first, then elements containing all words \
