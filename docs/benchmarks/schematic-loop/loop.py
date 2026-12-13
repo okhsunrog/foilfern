@@ -5,6 +5,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 
 CASES = {
@@ -78,6 +79,7 @@ def geometry(doc):
     return {
         "parts": len(parts),
         "positions": sum("position" in p for p in parts.values()),
+        "auto_layout": int(doc.get("auto_layout", False)),
         "anchors": len(doc.get("anchors", [])),
         "distances": sum(a.get("distance") is not None for a in doc.get("anchors", [])),
         "groups": len(doc.get("wire_groups", [])),
@@ -191,7 +193,7 @@ def run(binary, library, folder, doc, target, continuous):
         ).hexdigest(),
     }
     try:
-        batch(
+        preview, _, _ = batch(
             binary,
             folder,
             "edit",
@@ -219,6 +221,20 @@ def run(binary, library, folder, doc, target, continuous):
             project,
         )
         result.update(audit(target, nets, review, sheet, continuous))
+        if doc.get("auto_layout"):
+            fixed = next(p for p in doc["add_components"].values() if "position" in p)
+            result["checks"]["fixed_ic"] = any(
+                s["name"] == fixed["designator"]
+                and s["position"] == fixed["position"]
+                and s["rotation"] % 360 == fixed.get("rotation", 0)
+                for s in sheet["symbols"]
+            )
+            result["selection"] = preview["auto_layout"]
+            result["checks"]["best_candidate"] = best_selected(result["selection"])
+            result["checks"]["no_crossings"] = (
+                result["metrics"]["wires"]["crossings"] == 0
+            )
+            result["ok"] = all(result["checks"].values())
     except ToolError as error:
         result.update(ok=False, error=str(error))
     return result
@@ -235,6 +251,47 @@ def scenarios(continuous):
     return tasks
 
 
+def best_selected(selection):
+    order = (
+        "blockers",
+        "defects",
+        "overlaps",
+        "crossings",
+        "wire_um",
+        "bends",
+        "off_grid_anchors",
+    )
+    scored = [
+        (tuple(candidate["score"][key] for key in order), i)
+        for i, candidate in enumerate(selection["candidates"])
+        if "score" in candidate
+    ]
+    return bool(scored) and min(scored)[1] == selection["selected"]
+
+
+def automatic(doc):
+    return {
+        "version": doc["version"],
+        "schematic": doc["schematic"],
+        "auto_layout": True,
+        "add_components": doc["add_components"],
+    }
+
+
+def with_rotations(tasks):
+    expanded = tasks.copy()
+    for name in ("clock", "buck", "bank"):
+        doc, target = tasks[name]
+        for angle in (90, 180, 270):
+            variant = deepcopy(doc)
+            fixed = next(
+                p for p in variant["add_components"].values() if "position" in p
+            )
+            fixed["rotation"] = angle
+            expanded[f"{name}-{angle}"] = variant, target
+    return expanded
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -245,7 +302,27 @@ def main():
         action="store_true",
         help="Require a continuous wire across DEC4 and DEC6",
     )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--connections-only",
+        action="store_true",
+        help="Keep net declarations but remove all layout hints. Implies --continuous.",
+    )
+    mode.add_argument(
+        "--auto-layout",
+        action="store_true",
+        help="Infer placement, nets and groups from connections. Implies --continuous.",
+    )
+    parser.add_argument(
+        "--rotations",
+        action="store_true",
+        help="Also rotate the fixed IC in clock, buck and bank. Requires --auto-layout.",
+    )
     args = parser.parse_args()
+    if args.rotations and not args.auto_layout:
+        parser.error("--rotations requires --auto-layout")
+    if args.auto_layout or args.connections_only:
+        args.continuous = True
     binary = args.binary.resolve()
     root = args.output.resolve()
     root.mkdir(parents=True)
@@ -267,7 +344,14 @@ def main():
         "cases": {},
     }
     tasks = scenarios(args.continuous)
+    if args.rotations:
+        tasks = with_rotations(tasks)
     for name, (doc, target) in tasks.items():
+        if args.auto_layout:
+            doc = automatic(doc)
+        elif args.connections_only:
+            doc.pop("anchors")
+            doc.pop("wire_groups")
         row = run(binary, args.library, root / name, doc, target, args.continuous)
         report["cases"][name] = row
         print(name, row.get("error", row.get("checks")), flush=True)

@@ -3,12 +3,61 @@ from copy import deepcopy
 
 from blind import is_preview
 from compare import compare
-from loop import check_segments, document, expected
+from loop import (
+    automatic,
+    best_selected,
+    check_segments,
+    document,
+    expected,
+    scenarios,
+    with_rotations,
+)
 from measure import measure
 from prepare import prompt
 
 
 class ReplayTests(unittest.TestCase):
+    def test_rotated_inputs_leave_reference_unchanged(self):
+        base = scenarios(True)
+        expanded = with_rotations(base)
+        self.assertEqual(len(expanded), len(base) + 9)
+        for key, name in (("clock", "U1"), ("buck", "U2"), ("bank", "U1")):
+            doc, nets = base[key]
+            self.assertNotIn("rotation", doc["add_components"][name])
+            for angle in (90, 180, 270):
+                rotated, expected_nets = expanded[f"{key}-{angle}"]
+                self.assertEqual(nets, expected_nets)
+                self.assertEqual(rotated["add_components"][name]["rotation"], angle)
+
+    def test_auto_layout(self):
+        doc = automatic(document(["C5", "C6"], True))
+        self.assertEqual(
+            set(doc), {"version", "schematic", "add_components", "auto_layout"}
+        )
+        self.assertEqual(measure(doc)["auto_layout"], 1)
+        score = {
+            "blockers": 0,
+            "defects": 0,
+            "overlaps": 0,
+            "crossings": 0,
+            "wire_um": 100,
+            "bends": 3,
+            "off_grid_anchors": 0,
+        }
+        selection = {
+            "candidates": [
+                {"error": "blocked"},
+                {"score": score},
+                {"score": dict(score, wire_um=90, crossings=1)},
+                {"score": score},
+            ],
+            "selected": 1,
+        }
+        self.assertTrue(best_selected(selection))
+        for index in (0, 2, 3):
+            selection["selected"] = index
+            self.assertFalse(best_selected(selection))
+
     def test_preview_discovery(self):
         doc = document(["C5"], True)
         self.assertTrue(is_preview(doc))

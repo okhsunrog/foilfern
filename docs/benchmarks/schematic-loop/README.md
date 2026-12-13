@@ -260,3 +260,63 @@ show which features were used. Different circuits and a single observation
 per task cannot establish a speedup. The next experiment should test whether
 the clock can start from pin assignments alone, keeping physical pad names
 from the task and deriving the branch placement before any manual paths.
+
+## Layout from connections (API 69)
+
+The two additional replay modes both require continuous signal connections.
+Using the variables from the replay section:
+
+```sh
+uv run --no-project python loop.py "$bin" "$lib" "$TMPDIR/no-layout" --connections-only
+uv run --no-project python loop.py "$bin" "$lib" "$TMPDIR/auto" --auto-layout
+```
+
+The first is a negative control. It keeps explicit net declarations and
+removes anchors and wire groups. A failed segment check is expected when
+separate labeled stubs have the right electrical net. The second supplies
+only version, sheet, `auto_layout: true` and the same component specifications.
+It omits even the net list. Both keep one fixed position per case.
+These requests differ, so use `compare.py` only within the same mode.
+
+Automatic reports include each candidate score or failure and the selected
+index. The harness independently checks the [score order](../../mcp-design.md),
+including the tie break, and rejects crossings after reopening the project.
+The `auto_layout` request counter records use of the flag per preview,
+including retries. Repeating a preview for a save batch counts again.
+
+### Blind trials on 2026-12-13
+
+The release CLI built from ce9dea8 with the changes in 9ac7522 is retained
+as `~/tmp_zfs/codex_tmp/foilfern-loop4/first` (API 69, SHA-256
+`086a5ba711d728d5076ad84cf59b2a24ee87e9b54244006811d870a472c3b9c6`).
+The API 68 control used the earlier chained placement binary. All seven
+controls failed segment continuity in `no-layout`. All seven passed in
+`auto`. The two explicit modes (`explicit`, `split`) passed with unchanged
+request hashes compared to the previous run.
+
+Each fresh CLI session used gpt-6.3-astra, medium reasoning, 240 s timeout,
+and a prompt byte-identical to the preceding blind trial. Requests and
+readback reports are in `{clock,buck}/case` and `{clock,buck}/final` under
+the same root. Both selected `auto_layout` independently. Request 02
+provided just the IC position and component specifications. Batch 03
+repeated the same document unchanged to apply and save it.
+
+| Task | Wall time | Shell calls | Previews | Output tokens | Wire length |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clock | 81 s | 22 | 2 | 2271 | 93.98 mm |
+| Buck | 63 s | 11 | 2 | 1635 | 40.64 mm |
+
+Both passed independent readback with zero crossings and no annotation
+overlaps. Off-grid pins and annotations remain. Clock used more shell calls
+than before, including catalog queries, parsing responses and individual
+component checks. One run per task cannot establish a timing or token trend.
+
+### Rotation checks
+
+Add `--rotations` to `--auto-layout` for nine extra variants. The clock,
+buck and capacitor bank each rotate the IC by 90, 180 and 270 degrees.
+The verifier checks its saved position and angle as well as connectivity.
+In `before-label` (same binary as the blind tests), 13 of 16 passed.
+Clock at 180 and 270 degrees had a label touching another wire. Buck at
+180 degrees had a label on the inductor artwork. All three still passed
+electrical connectivity and segment checks.
