@@ -1,5 +1,6 @@
 //! Produce all four editable native elements from the same checked pad map.
 use super::{BTreeMap, Side, Spec, ToolError, ToolResult, lands::Layout};
+use crate::tools::library::local::metadata;
 use crate::tools::library_edit::aperture_id;
 use foilfern_core::{
     attribute::AttributeList,
@@ -8,7 +9,7 @@ use foilfern_core::{
         StrokeText, Text,
     },
     library::{
-        BaseMetadata, LibraryBaseElement, LibraryElement, Resource,
+        LibraryBaseElement, LibraryElement, Resource,
         cat::{ComponentCategory, PackageCategory},
         cmp::{
             CmpSigPinDisplayType, Component, ComponentPinSignalMapItem, ComponentPrefix,
@@ -42,20 +43,6 @@ fn width(nm: i64) -> ToolResult<UnsignedLength> {
 }
 fn size(nm: i64) -> ToolResult<PositiveLength> {
     Ok(PositiveLength::new(Length::new(nm))?)
-}
-
-pub(super) fn metadata(id: Uuid, name: &str, description: &str) -> ToolResult<BaseMetadata> {
-    Ok(BaseMetadata::new(
-        id,
-        "0.1"
-            .parse()
-            .map_err(|e| ToolError::internal(format!("Library version: {e}")))?,
-        "Foilfern",
-        std::time::SystemTime::now().into(),
-        ElementName::new(name)?,
-        description,
-        "",
-    ))
 }
 
 pub(super) fn build(

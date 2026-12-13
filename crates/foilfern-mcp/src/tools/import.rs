@@ -1,5 +1,5 @@
 //! Import tool: `library_import` (EAGLE `*.lbr` and KiCad libraries into a
-//! LibrePCB library, like upstream's library import wizards). The EAGLE
+//! LibrePCB library, or reuse devices from a native project). The EAGLE
 //! project import is part of `project_create` (see
 //! [`project`](crate::tools::project)).
 //!
@@ -26,6 +26,7 @@ use crate::session::{Session, absolute_path};
 use crate::tools::library;
 
 pub mod official;
+mod project;
 
 /// At most this many elements are listed by a dry run (the count is always
 /// returned).
@@ -42,6 +43,8 @@ pub enum ImportFormat {
     Eagle,
     /// KiCad libraries (`*.kicad_sym`, `*.pretty`, `*.kicad_mod`).
     Kicad,
+    /// The open LibrePCB project's embedded devices (source="project").
+    Librepcb,
 }
 
 /// Arguments of `library_import`.
@@ -57,6 +60,8 @@ pub struct LibraryImportArgs {
     /// For official KiCad acquisition, use "official:Library:Symbol", e.g.
     /// "official:Interface_USB:CH340G". Downloads parents, the exact default
     /// footprint, available STEP and license files at pinned commits.
+    /// LibrePCB: "project" uses the currently open project, including
+    /// unsaved changes. Only the device library is read.
     pub source: String,
     /// For source="official:Library:Symbol": official KiCad release tag,
     /// resolved to exact repository commits (default 10.0.8).
@@ -76,7 +81,8 @@ pub struct LibraryImportArgs {
     /// Target library: name or UUID of a local library of the workspace, or
     /// the path of a library directory (`*.lplib`). Not needed for a dry
     /// run. Official sources default to a local "KiCad Imports" library,
-    /// created only for an actual import.
+    /// created only for an actual import. LibrePCB defaults to a local
+    /// "Project Parts" library and accepts only local workspace targets.
     #[serde(default)]
     pub library: Option<String>,
     /// Only list the elements (with their selection state), import
@@ -87,6 +93,8 @@ pub struct LibraryImportArgs {
     /// all. EAGLE: device, device set (component), package or symbol names.
     /// KiCad: symbol or footprint names, optionally prefixed with the
     /// library name ("Device:R").
+    /// LibrePCB: exact device UUID, original name or MPN. Matches must
+    /// be unique. Existing, identical elements are reused in place.
     #[serde(default)]
     pub elements: Option<Vec<String>>,
     /// Prefix the names of the imported elements with "EAGLE_" or "KICAD_"
@@ -122,6 +130,9 @@ pub fn library_import(session: &Session, args: LibraryImportArgs) -> ToolResult<
             "Official source options require an official:Library:Symbol source.",
         ));
     }
+    if args.format == ImportFormat::Librepcb {
+        return project::import(session, &args);
+    }
     let source = absolute_path(&args.source)?;
     if !source.is_existing_file() && !source.is_existing_dir() {
         return Err(ToolError::not_found(format!(
@@ -153,6 +164,7 @@ pub fn library_import(session: &Session, args: LibraryImportArgs) -> ToolResult<
     let log = MessageLogger::new();
     let progress = Progress::new();
     let (elements, summary) = match args.format {
+        ImportFormat::Librepcb => unreachable!("native imports return above"),
         ImportFormat::Eagle => {
             let mut import = EagleLibraryImport::new(destination.clone());
             let parse_errors = import.open(&source)?;

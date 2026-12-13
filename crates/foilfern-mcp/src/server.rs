@@ -579,7 +579,10 @@ impl FoilfernMcp {
                        source=official:Library:Symbol downloads exact official symbol, parents, \
                        default footprint, available STEP and licenses at pinned commits; target \
                        defaults to a local KiCad Imports library. official_footprint overrides \
-                       the exact package; source_cache supports offline replay."
+                       the exact package; source_cache supports offline replay. With \
+                       format=librepcb, source=project, reuse open project devices by exact \
+                       UUID/name/MPN in a workspace (default Project Parts). Matching UUIDs \
+                       with different content block the entire import."
     )]
     async fn library_import(
         &self,

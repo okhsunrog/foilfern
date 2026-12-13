@@ -875,6 +875,40 @@ additional categories; rescans the index; implementation in
 `eagle_schematic`/`eagle_board` (upstream new project wizard with EAGLE
 import; a delegating host gets both paths in `ProjectCreateRequest`).
 
+#### Reuse devices embedded in a native project
+
+Open the source project and a workspace, then call `library_import` once.
+
+```json
+{"format":"librepcb","source":"project","elements":["Test Pad","Resistor 1608 (0603)"],"dry_run":true}
+```
+
+Omit `elements` to select every embedded device. Selectors match an exact
+device UUID, default name or MPN. Ambiguous names require a UUID. The input
+is the open project's in-memory library, including any unsaved changes.
+The output lists up to 500 selected devices with their component and package
+UUIDs. Counts cover the entire selection. A dry run does not write or rescan.
+Without a workspace a dry run can only inspect embedded dependencies.
+
+Set `dry_run` to false to install missing devices, packages, declared STEP
+files, components and all referenced variant symbols into the local
+`Project Parts` library. To use an existing local workspace library, pass
+its name, UUID or directory as `library`. Category references are preserved.
+Project archives do not include category definitions or the original
+library's licensing material. Check the original terms before redistribution.
+Unrelated files and design data stay in the source project.
+
+The importer compares native content and model bytes for matching UUIDs.
+Identical elements are reused wherever already installed. An alternate
+symbol missing from the project must exist in the workspace with the exact
+UUID and pin set. Such dependencies are listed under `workspace_symbols`.
+Unresolved dependencies, different content for a known UUID and occupied
+unindexed targets block the entire transfer. New elements are saved together
+and trigger a single index refresh. A scan failure after saving reports
+`partial`. A repeat that finds everything installed skips both writing and
+scanning. The source project keeps its own copies. Open a new project to
+use or inspect the installed versions without project shadowing.
+
 For automatic official KiCad acquisition, call `library_import` with
 `format:"kicad", source:"official:Interface_USB:CH340G"`. `official_release`
 defaults to the tested 10.0.8 release, resolved independently to exact commits

@@ -88,6 +88,14 @@ the next task merely because their last paragraph once said "next".
   individual series parts, align their labels with vertical branches and
   ignore temporary positions of parts awaiting placement. See the
   [bounded search](mcp-design.md) and [PMIC replays](benchmarks/schematic-loop/README.md).
+- **Native part reuse and design review (2026-12-13, API 77)** —
+  [Reuse devices from an open project](mcp-design.md#reuse-devices-embedded-in-a-native-project)
+  in an empty workspace, including shared dependencies and referenced STEP
+  files. Creation supports sparse ball grids, dimensioned lands, native
+  symbol templates, separate paste apertures and a single transaction for
+  multiple reviewed parts. Batch component reads and guarded attributes feed
+  repeatable native BOMs. Placement can pack reference labels and output
+  jobs can produce a standalone interactive board and parts list.
 - **Component acquisition and editing (2026-12-13, API 73):**
   [Batch acquisition](mcp-design.md#api-73--exact-acquisition-in-batches)
   prepares exact supplier, official KiCad and installed devices for placement.

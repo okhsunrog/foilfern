@@ -34,6 +34,8 @@ use crate::session::Session;
 use crate::units::{deg, mm};
 use crate::views;
 
+pub(super) mod local;
+
 /// Kind of a library element, as used in tool arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

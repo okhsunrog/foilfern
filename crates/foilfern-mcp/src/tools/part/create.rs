@@ -6,7 +6,7 @@ use super::{
 };
 use crate::tools::docs;
 use foilfern_core::{
-    fileio::{FileSystem, RestoreMode, TransactionalDirectory, TransactionalFileSystem},
+    fileio::{FileSystem, TransactionalDirectory},
     rule_check::Severity,
     workspace::ElementKind,
 };
@@ -14,10 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 mod build;
 mod grid;
@@ -399,56 +396,17 @@ impl Batch<Prepared> {
             return self.into_output();
         }
         let root = ws.local_libraries_path().path_to("CreatedParts.lplib");
-        let path = root.as_path();
-        if path.ancestors().any(|p| p.is_symlink())
-            || [
-                "sym",
-                "cmp",
-                "pkg",
-                "dev",
-                "cmpcat",
-                "pkgcat",
-                ".lock",
-                ".backup",
-                ".autosave",
-            ]
-            .iter()
-            .any(|dir| path.join(dir).is_symlink())
-        {
-            return Err(conflict("Expected a local library without symbolic links."));
-        }
-        if path.join(".backup").exists() || path.join(".autosave").exists() {
-            return Err(conflict(
-                "Resolve library recovery data before installing a device.",
-            ));
-        }
-        let existing = root.is_existing_dir();
-        let fs = Arc::new(TransactionalFileSystem::open(
+        let (mut directory, mut create) = library::local::open_for_install(
             &root,
-            true,
-            RestoreMode::Abort,
-            None,
-        )?);
-        let mut directory = TransactionalDirectory::new(Arc::clone(&fs), "");
-        let mut create = if existing {
-            Library::open(directory.subdir(""))?;
-            if !fs.check_for_modifications()?.is_empty() {
-                return Err(conflict("Migrate the library before creating a device."));
-            }
-            None
-        } else {
-            Some(Library::new(build::metadata(
-                foilfern_core::types::Uuid::new_random(),
-                "Created Parts",
-                "Parts created from reviewed datasheets.",
-            )?)?)
-        };
+            "Created Parts",
+            "Parts created from reviewed datasheets.",
+        )?;
         for (i, item) in self.items.iter_mut().enumerate() {
             item.stage(&mut directory, create.take())
                 .map_err(|e| self.action.context(i, e))?;
         }
         let output = self.into_output()?;
-        fs.save()?;
+        directory.file_system().save()?;
         match library::rescan(ws) {
             Ok(scan) => Ok(output.warnings(scan.warning())),
             Err(e) => Ok(output

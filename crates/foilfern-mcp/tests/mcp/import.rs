@@ -708,3 +708,148 @@ fn kicad_import_routes_coincident_same_net_pads_and_reports_different_net_overla
         "{drc}"
     );
 }
+
+fn native_args(dry_run: bool) -> LibraryImportArgs {
+    LibraryImportArgs {
+        source: "project".into(),
+        dry_run,
+        ..args(ImportFormat::Librepcb, "")
+    }
+}
+
+fn native_workspace(dir: &Path, name: &str) -> (Session, std::path::PathBuf) {
+    let mut session = Session::new();
+    project::workspace_open(
+        &mut session,
+        WorkspacePathArgs {
+            path: dir.join("ws").to_string_lossy().into_owned(),
+        },
+        true,
+    )
+    .unwrap();
+    let path = crate::common::copy_test_project(name, dir);
+    project::project_open(
+        &mut session,
+        project::ProjectOpenArgs {
+            path: path.to_string_lossy().into_owned(),
+        },
+    )
+    .unwrap();
+    let dest = session
+        .workspace()
+        .unwrap()
+        .local_libraries_path()
+        .path_to("ProjectParts.lplib");
+    (session, dest.as_path().into())
+}
+
+// Upstream projects only embed the active resistor symbol. Supply the
+// alternate variant from an upstream library, leaving all devices absent.
+fn install_alternate_symbol(session: &Session) {
+    let source = test_data_dir().join("libraries/Populated Library.lplib");
+    let local = session
+        .workspace()
+        .unwrap()
+        .local_libraries_path()
+        .path_to("Symbols.lplib");
+    std::fs::create_dir_all(local.as_path()).unwrap();
+    for file in [".librepcb-lib", "library.lp"] {
+        std::fs::copy(source.join(file), local.as_path().join(file)).unwrap();
+    }
+    let sym = "sym/193ef70d-8dab-4a6c-a672-274c5bf09b68";
+    crate::common::copy_dir(&source.join(sym), &local.as_path().join(sym));
+    library::library_rescan(session).unwrap();
+}
+
+#[test]
+fn native_devices_are_editable_copies_with_dependencies_and_step_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, dest) = native_workspace(tmp.path(), "DRC");
+    let id = "483a71eb-318e-448e-82ff-f02efc4821aa";
+    let pkg = "pkg/5d9abd1b-cf0b-4cf7-8666-20a1add9971e";
+    let model = format!("{pkg}/2d9f20e6-c3dc-422c-ae1e-e278f6ae8328.step");
+    let src = tmp.path().join("DRC/library");
+    std::fs::write(src.join(pkg).join("unrelated.txt"), "not a model").unwrap();
+    let one = |dry_run| LibraryImportArgs {
+        elements: Some(vec!["Resistor 1608 (0603)".into(), id.into()]),
+        ..native_args(dry_run)
+    };
+    let absent = import::library_import(&session, one(false)).unwrap_err();
+    assert_eq!(absent.kind, ErrorKind::Conflict);
+    assert!(
+        absent
+            .message
+            .contains("193ef70d-8dab-4a6c-a672-274c5bf09b68")
+    );
+    assert!(!dest.exists());
+    install_alternate_symbol(&session);
+    let preview = import::library_import(&session, one(true)).unwrap().result;
+    assert_eq!(
+        preview["workspace_symbols"][0],
+        "193ef70d-8dab-4a6c-a672-274c5bf09b68"
+    );
+    assert_eq!(preview["device_count"], 1);
+    assert_eq!(preview["devices"][0]["uuid"], id);
+    assert_eq!(preview["installed"], 0);
+    assert!(!dest.exists());
+    let first = import::library_import(&session, one(false)).unwrap().result;
+    assert_eq!(first["installed"], preview["new"]);
+    assert!(first["installed"].as_u64().unwrap() >= 4);
+    for kind in ["sym", "cmp", "pkg", "dev"] {
+        assert!(dest.join(kind).is_dir());
+    }
+    assert_eq!(
+        std::fs::read(src.join(&model)).unwrap(),
+        std::fs::read(dest.join(&model)).unwrap()
+    );
+    assert!(!dest.join(pkg).join("unrelated.txt").exists());
+    // An identical request must not even need a writable target.
+    std::fs::create_dir(dest.join(".autosave")).unwrap();
+    let second = import::library_import(&session, one(false)).unwrap().result;
+    assert_eq!(second["installed"], 0);
+    assert_eq!(second["reused"], first["elements"]);
+    assert_eq!(second["devices"][0]["reused"], true);
+    std::fs::remove_dir(dest.join(".autosave")).unwrap();
+    // Different model bytes under the same UUID must block unrelated additions too.
+    std::fs::write(dest.join(&model), "locally edited model").unwrap();
+    let err = import::library_import(&session, native_args(false)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Conflict);
+    assert!(err.message.contains("STEP"), "{err:?}");
+    assert_eq!(std::fs::read_dir(dest.join("dev")).unwrap().count(), 1);
+    assert_eq!(
+        std::fs::read_to_string(dest.join(&model)).unwrap(),
+        "locally edited model"
+    );
+}
+
+#[test]
+fn native_device_import_deduplicates_and_preserves_local_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, dest) = native_workspace(tmp.path(), "Nested Planes");
+    install_alternate_symbol(&session);
+    let bad = LibraryImportArgs {
+        elements: Some(vec!["R-1206".into(), "unavailable".into()]),
+        ..native_args(false)
+    };
+    let err = import::library_import(&session, bad).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+    assert!(!dest.exists());
+    let all = import::library_import(&session, native_args(false))
+        .unwrap()
+        .result;
+    assert_eq!(all["device_count"], 5);
+    assert_eq!(all["installed"], 12);
+    assert_eq!(all["reused"], 1);
+    assert_eq!(std::fs::read_dir(dest.join("cmp")).unwrap().count(), 1);
+    let path = dest.join("dev/a6a6744d-7d3b-450a-b782-feca43939ca5/device.lp");
+    let changed = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("R-1206", "Edited device");
+    std::fs::write(&path, &changed).unwrap();
+    for dry in [true, false] {
+        let err = import::library_import(&session, native_args(dry)).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Conflict);
+        assert!(err.message.contains("differs"));
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), changed);
+}
