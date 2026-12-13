@@ -164,6 +164,9 @@ pub struct DesignDocument {
     create_schematic: bool,
     /// Optional time budget in milliseconds, checked between preview stages.
     pub(crate) budget_ms: Option<u64>,
+    /// Include preview PNGs (default true). Disable for checked replay without
+    /// drawing. Incompatible with compare_images:true or image_region.
+    include_images: Option<bool>,
     /// Include before and after PNGs at a shared scale and origin.
     #[serde(default)]
     compare_images: bool,
@@ -588,6 +591,25 @@ pub struct DesignPreviewArgs {
 /// Arguments accepted by `design_apply`.
 pub type DesignApplyArgs = DesignPreviewArgs;
 
+#[derive(Clone, Copy)]
+enum PreviewImages {
+    Omit,
+    After,
+    Compare(Option<(Point, Point)>),
+}
+
+impl DesignDocument {
+    fn images(&self, region: Option<(Point, Point)>) -> PreviewImages {
+        if self.include_images == Some(false) {
+            PreviewImages::Omit
+        } else if self.compare_images || region.is_some() {
+            PreviewImages::Compare(region)
+        } else {
+            PreviewImages::After
+        }
+    }
+}
+
 pub(crate) struct PreviewJob {
     source_project: Weak<parking_lot::Mutex<OpenProject>>,
     source_library: Arc<dyn LibraryElementSource>,
@@ -618,6 +640,11 @@ pub fn preview(session: &mut Session, doc: DesignDocument) -> ToolResult<ToolOut
 pub(crate) fn capture(session: &mut Session, doc: DesignDocument) -> ToolResult<PreviewJob> {
     if doc.version != 1 {
         return Err(ToolError::invalid("Expected design document version 1."));
+    }
+    if doc.include_images == Some(false) && (doc.compare_images || doc.image_region.is_some()) {
+        return Err(ToolError::invalid(
+            "include_images:false conflicts with compare_images:true or image_region.",
+        ));
     }
     let project = session.shared_project().ok_or_else(ToolError::no_project)?;
     let editor = &session.project()?.editor;
@@ -751,20 +778,17 @@ fn prepare_one(
             &mut preview,
             &before,
             &after,
-            doc.compare_images,
-            region,
+            doc.images(region),
             &checkpoint,
         )?;
+        let mut summary = format!("{} board design changes.", diff.len());
+        match review.images.len() {
+            0 => {}
+            1 => summary.push_str(" PNGs show board after."),
+            _ => summary.push_str(" PNGs show board after, before."),
+        }
         let mut output = ToolOutput::new(
-            format!(
-                "{} board design changes. PNGs show {}.",
-                diff.len(),
-                if doc.compare_images || region.is_some() {
-                    "board after, before"
-                } else {
-                    "board after"
-                }
-            ),
+            summary,
             json!({"preview":preview.id,"base_revision":preview.revision,"diff":diff,
                 "board_layout":review.evidence}),
         )?;
@@ -1453,40 +1477,46 @@ fn prepare_one(
             &mut preview,
             &before,
             &project,
-            doc.compare_images,
-            None,
+            doc.images(None),
             &checkpoint,
         )?;
         if review.blocked {
             summary.push_str(" Board placement checks block apply.");
         }
         payload["board_layout"] = review.evidence;
-        board_images = Some(review.images);
-    }
-    checkpoint(Stage::Render)?;
-    let mut output = if doc.compare_images || region.is_some() {
-        let images = super::output::render_schematic_comparison(
-            &before,
-            &project,
-            schematic,
-            (1600, 1200),
-            region,
-            || checkpoint(Stage::Render),
-        )?;
-        payload["images"] = json!(["after", "before"]);
-        if let Some((min, max)) = region {
-            payload["image_region"] = json!({"min":views::point(min),"max":views::point(max)});
+        if !review.images.is_empty() {
+            board_images = Some(review.images);
         }
-        let mut output = ToolOutput::new(
-            format!("{summary} PNGs are ordered after, before."),
-            payload,
-        )?;
-        output.images = images;
-        output
-    } else {
-        let (image, _) =
-            super::output::render_schematic_preview(&project, schematic, 1600, 1200, None)?;
-        ToolOutput::new(summary, payload)?.image(image)
+    }
+    let mut output = match doc.images(region) {
+        PreviewImages::Omit => ToolOutput::new(summary, payload)?,
+        PreviewImages::Compare(region) => {
+            checkpoint(Stage::Render)?;
+            let images = super::output::render_schematic_comparison(
+                &before,
+                &project,
+                schematic,
+                (1600, 1200),
+                region,
+                || checkpoint(Stage::Render),
+            )?;
+            payload["images"] = json!(["after", "before"]);
+            if let Some((min, max)) = region {
+                payload["image_region"] = json!({"min":views::point(min),"max":views::point(max)});
+            }
+            let mut output = ToolOutput::new(
+                format!("{summary} PNGs are ordered after, before."),
+                payload,
+            )?;
+            output.images = images;
+            output
+        }
+        PreviewImages::After => {
+            checkpoint(Stage::Render)?;
+            let (image, _) =
+                super::output::render_schematic_preview(&project, schematic, 1600, 1200, None)?;
+            ToolOutput::new(summary, payload)?.image(image)
+        }
     };
     if let Some(images) = board_images {
         output.result["board_layout"]["image"]["index"] = json!(output.images.len());

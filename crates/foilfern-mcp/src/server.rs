@@ -1661,7 +1661,7 @@ impl FoilfernMcp {
     // --- Declarative design updates ----------------------------------------------
 
     #[tool(
-        description = "Preview a version 1 design document for schematic edits, board placement or both. For one fixed IC with GND shunts and independent series parts, try auto_layout:true and add_components.connections (device pad numbers) alone. For manual topology use anchors (component, pin, target key.pin). Omit anchored positions and rotations. Repeat a target for a bank. Use wire_groups with pins for branches, omit paths to route automatically. Use block.members for rows or columns of new or bound components. Review ERC and annotation overlaps before apply. Board placement reports pose diffs, DRC, connectivity and saved requirements. Use board_layout.repair to preview authorized local copper replacements. See foilfern://guides/schematic-design."
+        description = "Preview a version 1 design document for schematic edits, board placement or both. For one fixed IC with GND shunts and independent series parts, try auto_layout:true and add_components.connections (device pad numbers) alone. For manual topology use anchors (component, pin, target key.pin). Omit anchored positions and rotations. Repeat a target for a bank. Use wire_groups with pins for branches, omit paths to route automatically. Use block.members for rows or columns of new or bound components. Review ERC and annotation overlaps before apply. Board placement reports pose diffs, DRC, connectivity and saved requirements. Use include_images:false to check or replay without PNGs. Use board_layout.repair to preview authorized local copper replacements. See foilfern://guides/schematic-design."
     )]
     async fn design_preview(
         &self,

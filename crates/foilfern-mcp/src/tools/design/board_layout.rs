@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::work::Stage;
+use super::{PreviewImages, work::Stage};
 use crate::error::{ErrorKind, ToolError, ToolResult};
 use crate::tools::board_edit::Side;
 use crate::tools::board_requirements::{CheckInput, RuleInput, SeverityInput, requirement_json};
@@ -685,8 +685,7 @@ impl AppliedLayout {
         preview: &mut DesignPreview,
         source: &Project,
         proposed: &Project,
-        comparison: bool,
-        region: Option<(Point, Point)>,
+        images: PreviewImages,
         stage: impl Fn(Stage) -> ToolResult<()> + Sync,
     ) -> ToolResult<LayoutReview> {
         let checkpoint = || stage(Stage::Check);
@@ -835,6 +834,16 @@ impl AppliedLayout {
         evidence["devices"] = json!(devices);
         evidence["initial_legend"] =
             crate::tools::board_edit::initial_legend_json(proposed, &self.initial_legend)?;
+        if let Some(trial) = trial {
+            preview.append_board_routing(trial.mutations);
+        }
+        if matches!(images, PreviewImages::Omit) {
+            return Ok(LayoutReview {
+                evidence,
+                blocked,
+                images: Vec::new(),
+            });
+        }
         stage(Stage::Render)?;
         let side = if self.image_side == Side::Bottom {
             foilfern_scene::BoardSide::Bottom
@@ -842,7 +851,7 @@ impl AppliedLayout {
             foilfern_scene::BoardSide::Top
         };
         let mut image = json!({"index":0,"target":"board","board":self.board,"state":"after","side":self.image_side,"width":1600,"height":1200,"mime_type":"image/png","pad_coordinate_system":"board"});
-        let images = if comparison || region.is_some() {
+        let images = if let PreviewImages::Compare(region) = images {
             let (images, bounds) =
                 foilfern_scene::render_board_comparison(source, project, self.board, side, region)?;
             image["region"] =
@@ -862,9 +871,6 @@ impl AppliedLayout {
         };
         stage(Stage::Render)?;
         evidence["image"] = image;
-        if let Some(trial) = trial {
-            preview.append_board_routing(trial.mutations);
-        }
         Ok(LayoutReview {
             evidence,
             blocked,

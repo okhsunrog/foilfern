@@ -4693,11 +4693,65 @@ async fn stdio_declarative_board_placement_reviews_and_replays_one_patch() {
     );
     assert_eq!(call_ok(&client, "board_get", json!({})).await, after);
 
+    let blocked = call(
+        &client,
+        "design_preview",
+        json!({
+            "version":1,"include_images":false,"board_layout":{
+                "placements":{"R2":{"region":"outside"}},
+                "regions":{"outside":{"min":{"x":1,"y":1},"max":{"x":2,"y":2}}}
+            }
+        }),
+    )
+    .await;
+    assert!(
+        blocked
+            .content
+            .iter()
+            .all(|block| block.as_image().is_none())
+    );
+    let compact = &blocked.structured_content.unwrap()["result"];
+    assert_eq!(compact["board_layout"]["applicable"], false);
+    assert_eq!(
+        compact["board_layout"]["blockers"],
+        region["board_layout"]["blockers"]
+    );
+    assert!(compact["board_layout"].get("image").is_none());
+    let refused = call(
+        &client,
+        "design_apply",
+        json!({"preview":compact["preview"]}),
+    )
+    .await;
+    assert_eq!(
+        refused.structured_content.unwrap()["error"]["kind"],
+        "refused"
+    );
+    assert_eq!(call_ok(&client, "board_get", json!({})).await, after);
     call_ok(&client, "project_save", json!({})).await;
     call_ok(&client, "project_close", json!({})).await;
     call_ok(&client, "project_open", json!({"path":project["path"]})).await;
-    let replay = call_ok(&client, "design_preview", document).await;
+    let mut unpictured = document.clone();
+    unpictured["include_images"] = json!(false);
+    let with_images = call_ok(&client, "design_preview", document).await;
+    let response = call(&client, "design_preview", unpictured).await;
+    assert!(
+        response
+            .content
+            .iter()
+            .all(|block| block.as_image().is_none())
+    );
+    let replay = response.structured_content.unwrap()["result"].clone();
     assert_eq!(replay["diff"], json!([]), "{replay:#}");
+    assert!(replay["board_layout"].get("image").is_none());
+    assert!(replay["board_layout"].get("images").is_none());
+    for key in ["validation", "regions", "devices", "applicable", "blockers"] {
+        assert_eq!(
+            replay["board_layout"][key],
+            with_images["board_layout"][key]
+        );
+    }
+    assert_eq!(replay["layout_metrics"], with_images["layout_metrics"]);
     let history = call_ok(&client, "history", json!({})).await;
     assert_eq!(
         call_ok(
@@ -6666,9 +6720,44 @@ async fn stdio_design_anchors_place_parts_beside_pins() {
     assert_eq!(mid["drawn"], "continuous");
     assert_eq!(mid["segments"][0]["pins"], json!(["R1.2", "R2.1"]));
 
-    // Replay keeps the placement.
+    // Replay keeps the placement. Omitting PNGs still checks the schematic.
     let replay = call_ok(&client, "design_preview", document.clone()).await;
     assert_eq!(replay["diff"], json!([]));
+    let mut plain = document.clone();
+    plain["include_images"] = json!(false);
+    let response = call(&client, "design_preview", plain.clone()).await;
+    assert!(
+        response
+            .content
+            .iter()
+            .all(|block| block.as_image().is_none())
+    );
+    let compact = &response.structured_content.unwrap()["result"];
+    for field in [
+        "diff",
+        "erc",
+        "connectivity",
+        "layout_metrics",
+        "annotation_overlaps",
+    ] {
+        assert!(replay.get(field).is_some());
+        assert_eq!(compact[field], replay[field]);
+    }
+    for (field, option) in [
+        ("compare_images", json!(true)),
+        (
+            "image_region",
+            json!({"min":{"x":0,"y":0},"max":{"x":15,"y":10}}),
+        ),
+    ] {
+        let mut conflict = plain.clone();
+        conflict[field] = option;
+        let error = call(&client, "design_preview", conflict).await;
+        assert_eq!(
+            error.structured_content.unwrap()["error"]["kind"],
+            "invalid_argument"
+        );
+    }
 
     // Invalid combinations are rejected before any change.
     let mut positioned = document.clone();

@@ -251,6 +251,11 @@ circuits and interfaces. Inspect each group before adding the next one. The
 
 ## Check, inspect and save
 
+When replaying a reviewed document, set `include_images:false` in
+`design_preview` to skip drawing. Inspect the returned diff and validation
+results. All apply restrictions still hold. Leave this option out for the
+first visual review, a crop, or a before/after comparison.
+
 To mark pins on the review PNG, use the symbol pin positions from
 `schematic_get` and the SVG matrix in `design_review.render.images[0].mm_to_px`.
 For a close-up use `render` with `image_region` in sheet millimeters and its

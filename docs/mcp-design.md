@@ -239,6 +239,11 @@ the number of checked pin memberships, a preview ID, the selected schematic
 UUID and a native page render. Set `create_schematic: true` to use `schematic`
 as an exact sheet name and create the page if missing. Apply and undo include
 the page itself. Omit `create_schematic` to select an existing page.
+For checked replay, set `include_images:false` to skip rendering on both
+schematics and boards. The preview ID, diff, checks, apply restrictions
+and patch workflow remain available. No PNG attachments, `image` or `images`
+metadata are returned. This option conflicts with `compare_images:true`
+or `image_region`. Images are included by default.
 Set `compare_images: true` to attach two PNGs with one common extent, scale
 and origin. The `images` array names them in MCP content order, `after`
 followed by `before`. A new sheet has a blank before image.
@@ -700,7 +705,9 @@ sets the aggregate `has_unresolved` and `has_unverified` flags.
   on a successfully moved label is reported in `checks_after`.
 
 Board-only `design_preview` documents accept `compare_images:true` and optional
-`image_region` in board coordinates without selecting a schematic. Board images
+`image_region` in board coordinates without selecting a schematic. Set
+`include_images:false` to check board placement and routing without drawing
+either side. When requested, comparative board images
 are ordered after/before at a shared viewport; `board_layout.images` identifies
 attachment indices, target board, state, side, dimensions and shared region.
 `board_layout.image` remains the after-image metadata. In combined documents,
