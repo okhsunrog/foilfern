@@ -456,6 +456,9 @@ pub enum Error {
         )
     )]
     MissingLibraryPackage(Uuid),
+    /// A signed aperture offset would close the window or overflow its size.
+    #[error("{}", tr!("librepcb::FootprintPad", "Invalid aperture size for footprint pad {0}.", .0))]
+    InvalidPadAperture(Uuid),
     /// The library device of a board device is not a device of the
     /// component instance's library component.
     #[error("The device \"{device}\" does not match with the componentinstance \"{component}\".")]

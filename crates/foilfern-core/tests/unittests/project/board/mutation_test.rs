@@ -34,6 +34,69 @@ fn changes(p: &Project, since: u64) -> Vec<Change> {
 }
 
 #[test]
+fn embedded_pad_apertures_are_atomic_snapshot_safe_and_reversible() {
+    use foilfern_core::fileio::FileSystem;
+    use foilfern_core::project::{FootprintApertures, PadApertures};
+    let mut f = Fixture::new();
+    let package = f.lib_package;
+    let path = format!("library/pkg/{package}/package.lp");
+    let bytes = |p: &Project| p.directory().read(&path).unwrap();
+    let before = bytes(&f.p);
+    let revision = f.p.revision();
+    let edit = PadApertures {
+        stop_mask: Some(MaskConfig::Manual(Length::new(25_000))),
+        solder_paste: Some(MaskConfig::Manual(Length::new(10_000))),
+    };
+    let patch = |second, settings| {
+        Mutation::SetLibraryPadApertures(FootprintApertures {
+            package,
+            footprint: f.footprint,
+            pads: BTreeMap::from([(f.fpt_pads[0], edit), (second, settings)]),
+        })
+    };
+    let update = patch(f.fpt_pads[1], edit);
+    let json = serde_json::to_value(&update).unwrap();
+    let update: Mutation = serde_json::from_value(json).unwrap();
+    for rejected in [
+        patch(Uuid::new_random(), edit),
+        patch(
+            f.fpt_pads[1],
+            PadApertures {
+                stop_mask: Some(MaskConfig::Manual(Length::new(i64::MAX))),
+                ..edit
+            },
+        ),
+        patch(
+            f.fpt_pads[1],
+            PadApertures {
+                solder_paste: Some(MaskConfig::Manual(Length::new(i64::MAX))),
+                ..edit
+            },
+        ),
+        Mutation::Batch(vec![update.clone(), patch(Uuid::new_random(), edit)]),
+    ] {
+        assert!(f.p.apply(rejected).is_err());
+        assert_eq!(f.p.revision(), revision);
+        assert_eq!(bytes(&f.p), before);
+    }
+    let undo = f.p.apply(update.clone()).unwrap();
+    assert_eq!(
+        changes(&f.p, revision),
+        [Change::LibraryPadAperturesChanged(package)]
+    );
+    let current = f.p.revision();
+    f.p.apply(update).unwrap();
+    assert_eq!(f.p.revision(), current);
+    let edited = bytes(&f.p);
+    assert_ne!(before, edited);
+    assert_eq!(bytes(&f.p.snapshot().unwrap()), edited);
+    let redo = f.p.apply(undo).unwrap();
+    assert_eq!(bytes(&f.p), before);
+    f.p.apply(redo).unwrap();
+    assert_eq!(bytes(&f.p), edited);
+}
+
+#[test]
 fn devices() {
     let mut f = Fixture::new();
     let d1 = f.device(f.r1, pt(0.0, 0.0));

@@ -855,6 +855,7 @@ impl RepairLaunch {
             remove_vias: BTreeSet::new(),
             placements: Vec::new(),
             planes: Vec::new(),
+            pad_apertures: BTreeMap::new(),
             pad_fanouts: Vec::new(),
             vias: vec![AddVia {
                 board: Some(board),

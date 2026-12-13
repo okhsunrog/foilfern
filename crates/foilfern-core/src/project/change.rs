@@ -103,6 +103,8 @@ pub enum Change {
     },
     /// The artwork of a symbol in the project library changed.
     LibrarySymbolArtworkChanged(Uuid),
+    /// Pad apertures changed in this project library package.
+    LibraryPadAperturesChanged(Uuid),
     /// A schematic page was added (upstream `Project::schematicAdded()`).
     SchematicAdded(SchematicId),
     /// A schematic page was removed.

@@ -348,6 +348,7 @@ impl SchematicScene {
             }
             Change::LibraryElementAdded { uuid, .. }
             | Change::LibraryElementRemoved { uuid, .. }
+            | Change::LibraryPadAperturesChanged(uuid)
             | Change::LibrarySymbolArtworkChanged(uuid) => {
                 dirty.library.insert(*uuid);
             }

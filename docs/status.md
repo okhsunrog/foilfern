@@ -138,6 +138,9 @@ the next task merely because their last paragraph once said "next".
   Optional pad lists require one continuous fragment even if other copper
   already connects the net. Placement trials and candidate refinements
   recheck contacts against the final fill.
+  [SMT mask and stencil offsets](mcp-design.md#adjust-smt-apertures-alongside-a-pour)
+  can change in that same candidate. Each affected instance of a shared
+  footprint pad must be selected. Assembly tolerances require separate review.
 - **SMT pad fanouts (2026-12-13, API 78)** —
   [Route named pads through vias](mcp-design.md#escape-smt-pads-through-vias)
   with an optional exit on another layer and builtin continuation. Trial

@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use foilfern_core::project::{BoardId, Project};
+use foilfern_core::project::{BoardId, PadApertures, Project};
+use foilfern_core::types::MaskConfig;
 use foilfern_editor::commands::{AddVia, Autoroute, NetRef};
 use foilfern_editor::routing_service::{
     CopperEndpoint, CopperPlan, PlannedPadFanout, PlannedPlacement, PlannedPlane, PlannedTrace,
@@ -16,7 +17,7 @@ use crate::error::{ToolError, ToolResult};
 use crate::resolve;
 use crate::session::Session;
 use crate::tools::trace_path::{PadAddress, footprint_pad_id};
-use crate::units::{PointMm, angle};
+use crate::units::{PointMm, angle, length};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +33,10 @@ pub struct RoutingCopperArgs {
     /// Native pours, filled with the other edits before candidate validation.
     #[serde(default)]
     pub planes: Vec<PlannedPlaneArg>,
+    /// Edit native stop-mask or paste offsets of embedded SMT pads. List every
+    /// placement sharing the footprint pad with identical settings.
+    #[serde(default)]
+    pub pad_apertures: Vec<PadApertureArg>,
     /// Escape SMT pads through vias. Each pad uses two edits plus one for an
     /// optional exit. Check fabrication and assembly support for vias in pads.
     #[serde(default)]
@@ -51,6 +56,41 @@ pub struct RoutingCopperArgs {
     /// Continue builtin routing on the staged copper for these explicit target nets.
     pub route: Option<RoutingEditRouteArgs>,
     pub expected_revision: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApertureMode {
+    Auto,
+    Off,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ApertureArg {
+    Offset(f64),
+    Mode(ApertureMode),
+}
+
+impl ApertureArg {
+    fn config(self) -> ToolResult<MaskConfig> {
+        Ok(match self {
+            Self::Offset(mm) => MaskConfig::Manual(length(mm)?),
+            Self::Mode(ApertureMode::Auto) => MaskConfig::Automatic,
+            Self::Mode(ApertureMode::Off) => MaskConfig::Off,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PadApertureArg {
+    /// Physical SMT pads by name or UUID, e.g. ["U1.B2", "U1.B3"].
+    pub pads: Vec<PadAddress>,
+    /// Signed offset per side in mm (positive grows the window), auto or off.
+    pub stop_mask: Option<ApertureArg>,
+    /// Signed offset per side in mm (positive shrinks the stencil), auto or off.
+    pub solder_paste: Option<ApertureArg>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -153,6 +193,7 @@ pub fn prepare_copper_job(session: &Session, args: RoutingCopperArgs) -> ToolRes
     let (plan, route) = args.into_plan(project, board)?;
     if plan.vias.is_empty()
         && plan.planes.is_empty()
+        && plan.pad_apertures.is_empty()
         && plan.pad_fanouts.is_empty()
         && plan.traces.is_empty()
         && plan.remove_vias.is_empty()
@@ -178,6 +219,11 @@ impl RoutingCopperArgs {
         let args = self;
         let total = args.vias.len()
             + args
+                .pad_apertures
+                .iter()
+                .map(|g| g.pads.len())
+                .sum::<usize>()
+            + args
                 .planes
                 .iter()
                 .map(|p| 1 + p.plane.outline.as_ref().map_or(0, Vec::len) + p.require_pads.len())
@@ -198,12 +244,33 @@ impl RoutingCopperArgs {
                 .sum::<usize>();
         if total > 512 {
             return Err(ToolError::invalid(
-                "Supply at most 512 placements, vias, traces, removals, intermediate points, planes, outline vertices and required pads combined. Each fanout pad counts as two plus one for an optional exit.",
+                "Supply at most 512 placements, vias, traces, removals, intermediate points, planes, outline vertices, required pads and aperture pad selections combined. Each fanout pad counts as two plus one for an optional exit.",
             ));
         }
         let native_board = project
             .board(board)
             .ok_or_else(|| ToolError::not_found("Candidate board is missing."))?;
+        let mut pad_apertures = BTreeMap::new();
+        for group in args.pad_apertures {
+            if group.pads.is_empty() || (group.stop_mask.is_none() && group.solder_paste.is_none())
+            {
+                return Err(ToolError::invalid(
+                    "Supply pads and at least one of stop_mask or solder_paste for each aperture group.",
+                ));
+            }
+            let settings = PadApertures {
+                stop_mask: group.stop_mask.map(ApertureArg::config).transpose()?,
+                solder_paste: group.solder_paste.map(ApertureArg::config).transpose()?,
+            };
+            for name in group.pads {
+                let id = footprint_pad_id(project, native_board, &name)?;
+                if pad_apertures.insert(id, settings).is_some() {
+                    return Err(ToolError::invalid(
+                        "Supply each pad in only one aperture group.",
+                    ));
+                }
+            }
+        }
         let mut planes = Vec::with_capacity(args.planes.len());
         for entry in args.planes {
             let (add, net, layer) = board_edit::plane_command(project, board, &entry.plane)?;
@@ -367,6 +434,7 @@ impl RoutingCopperArgs {
                 remove_vias,
                 placements,
                 planes,
+                pad_apertures,
                 pad_fanouts,
                 vias,
                 traces,

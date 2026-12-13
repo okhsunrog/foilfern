@@ -45,10 +45,26 @@ use crate::library::dev::Device;
 use crate::library::pkg::Package;
 use crate::library::sym::Symbol;
 use crate::serialization::SExpression;
-use crate::types::{Point, Uuid};
+use crate::types::{MaskConfig, Point, Uuid};
 
 pub use board::BoardMutation;
 pub use schematic::SchematicMutation;
+
+/// Native opening settings of one footprint pad. Omitted sides are preserved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PadApertures {
+    pub stop_mask: Option<MaskConfig>,
+    pub solder_paste: Option<MaskConfig>,
+}
+
+/// Updates the embedded footprint shared by all uses in the project.
+/// Copper, pad identities and separately drawn aperture polygons stay intact.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FootprintApertures {
+    pub package: Uuid,
+    pub footprint: Uuid,
+    pub pads: BTreeMap<Uuid, PadApertures>,
+}
 
 /// Graphical changes to one symbol in the project library.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -87,6 +103,8 @@ pub enum Mutation {
     },
     /// Replaces the outlines and optionally repositions pin name labels.
     SetLibrarySymbolArtwork(SymbolArtwork),
+    /// Changes mask and paste settings in a project-local footprint.
+    SetLibraryPadApertures(FootprintApertures),
 
     // --- Circuit ---
     /// Adds an assembly variant at `index` (appends if `None`).
@@ -189,6 +207,13 @@ impl Project {
                     self.record(Change::LibrarySymbolArtworkChanged(previous.symbol));
                 }
                 Ok(Mutation::SetLibrarySymbolArtwork(previous))
+            }
+            Mutation::SetLibraryPadApertures(patch) => {
+                let inverse = self.library.set_pad_apertures(patch)?;
+                if !inverse.pads.is_empty() {
+                    self.record(Change::LibraryPadAperturesChanged(inverse.package));
+                }
+                Ok(Mutation::SetLibraryPadApertures(inverse))
             }
             Mutation::AddAssemblyVariant { variant, index } => {
                 circuit::add_assembly_variant(self, variant, index)

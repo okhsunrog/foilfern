@@ -1,8 +1,10 @@
 //! Explicit copper prepared and validated on a detached routing board.
 
-use std::collections::BTreeSet;
+mod apertures;
 
-use foilfern_core::project::{BoardId, ComponentInstanceId, PlaneId, Project};
+use std::collections::{BTreeMap, BTreeSet};
+
+use foilfern_core::project::{BoardId, ComponentInstanceId, PadApertures, PlaneId, Project};
 use foilfern_core::types::{Angle, Layer, Point, PositiveLength, Uuid};
 use foilfern_core::utils::painter_path::PainterPathPx;
 use foilfern_i18n::tr;
@@ -242,6 +244,7 @@ pub struct CopperPlan {
     pub remove_vias: BTreeSet<Uuid>,
     pub placements: Vec<PlannedPlacement>,
     pub planes: Vec<PlannedPlane>,
+    pub pad_apertures: BTreeMap<(ComponentInstanceId, Uuid), PadApertures>,
     pub pad_fanouts: Vec<PlannedPadFanout>,
     pub vias: Vec<AddVia>,
     pub traces: Vec<PlannedTrace>,
@@ -258,6 +261,16 @@ impl CopperPlan {
         mut self,
         sandbox: &mut ProjectEditor,
     ) -> std::result::Result<StagedCopper, RoutingError> {
+        if !self.pad_apertures.is_empty() {
+            let edits = apertures::mutations(sandbox.project(), self.board, &self.pad_apertures)?;
+            sandbox.apply_mutations(
+                tr!(
+                    "librepcb::editor::CmdFootprintPadEdit",
+                    "Edit pad apertures"
+                ),
+                edits,
+            )?;
+        }
         let removed: BTreeSet<_> = self
             .remove_traces
             .union(&self.remove_vias)
@@ -378,6 +391,7 @@ pub(super) struct PlanCounts {
     removed_vias: Option<usize>,
     placements: Option<usize>,
     pad_fanouts: Option<usize>,
+    pad_apertures: Option<usize>,
 }
 
 impl From<&CopperPlan> for PlanCounts {
@@ -387,6 +401,7 @@ impl From<&CopperPlan> for PlanCounts {
             removed_vias: (!plan.remove_vias.is_empty()).then_some(plan.remove_vias.len()),
             placements: (!plan.placements.is_empty()).then_some(plan.placements.len()),
             pad_fanouts: (!plan.pad_fanouts.is_empty()).then_some(plan.pad_fanouts.len()),
+            pad_apertures: (!plan.pad_apertures.is_empty()).then_some(plan.pad_apertures.len()),
         }
     }
 }
@@ -427,6 +442,7 @@ pub(super) fn finish_copper(
             removed_vias: counts.removed_vias,
             placements: counts.placements,
             pad_fanouts: counts.pad_fanouts,
+            pad_apertures: counts.pad_apertures,
             planes: added.planes,
             vias: added.vias.len(),
             trace_segments: added.trace_segments,

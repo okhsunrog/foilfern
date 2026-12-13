@@ -612,6 +612,11 @@ pub fn finish_comparison(session: &mut Session, trials: RoutingTrials) -> ToolRe
 fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<ToolOutput> {
     let mut out = ToolOutput::new(summary, info)?;
     if let RoutingCandidateDetails::Copper { copper, .. } = &info.details {
+        if copper.pad_apertures.is_some() {
+            out = out.warn(
+                "Apertures change the embedded footprint for all its uses in this project. Check the exported mask, stencil and exposed copper with the assembler.",
+            );
+        }
         if copper.pad_fanouts.is_some() {
             out = out.warn(
                 "Inspect fanout drills, mask and paste openings. For via-in-pad, confirm filling, capping and land geometry with the manufacturer. DRC does not verify these processes.",

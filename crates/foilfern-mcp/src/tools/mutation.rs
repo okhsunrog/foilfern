@@ -104,6 +104,10 @@ const VARIANTS: &[(&str, &str)] = &[
         "SetLibrarySymbolArtwork",
         "{symbol, polygons, pin_name_positions?}: replace an embedded symbol's artwork",
     ),
+    (
+        "SetLibraryPadApertures",
+        "{package, footprint, pads}: set stop_mask and/or solder_paste MaskConfig by footprint pad UUID for all uses of this embedded footprint",
+    ),
     ("AddAssemblyVariant", "{variant, index}"),
     ("RemoveAssemblyVariant", "AssemblyVariantId"),
     ("UpdateAssemblyVariant", "AssemblyVariant"),

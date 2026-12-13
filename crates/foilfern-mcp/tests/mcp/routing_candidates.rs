@@ -66,6 +66,88 @@ fn board_value(session: &Session) -> Value {
 }
 
 #[test]
+fn pad_apertures_share_a_plane_candidate_preserve_copper_and_round_trip() {
+    use foilfern_mcp::tools::layout::board_get;
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let read = |s: &Session| board_get(s, Default::default()).unwrap().result;
+    let before = read(&session);
+    let revision = session.project().unwrap().project().revision();
+    let history = session.project().unwrap().editor.undo_stack().index();
+    let job = routing::prepare_copper_job(&session,args(json!({
+        "pad_apertures":[{"pads":["R1.1","R2.1"],"stop_mask":0,"solder_paste":0.05}],
+        "planes":[{"net":"A","layer":"top","connect_style":"solid","require_pads":["R1.1","R2.1"]}],
+        "expected_revision":revision
+    }))).unwrap();
+    let output = routing::finish_prepare(&mut session, routing::run_job(job).unwrap()).unwrap();
+    assert!(
+        output
+            .warnings
+            .iter()
+            .any(|w| w.contains("embedded footprint"))
+    );
+    let plan = output.result;
+    assert_eq!(plan["validation"]["acceptable"], true, "{plan:#}");
+    assert_eq!(plan["copper"]["pad_apertures"], 2);
+    assert_eq!(plan["copper"]["planes"][0]["single_fragment"], true);
+    assert_eq!(read(&session), before);
+    assert_eq!(session.project().unwrap().project().revision(), revision);
+    routing::routing_apply(&mut session, args(json!({"candidate":plan["candidate"]}))).unwrap();
+    let after = read(&session);
+    let mut expected = before["devices"].clone();
+    for device in expected.as_array_mut().unwrap() {
+        for pad in device["pads"].as_array_mut().unwrap() {
+            if pad["name"] == "1" {
+                pad["stop_mask"] = json!(0.0);
+                pad["solder_paste"] = json!(0.05);
+            }
+        }
+    }
+    assert_ne!(expected, before["devices"]);
+    assert_eq!(after["devices"], expected);
+    assert_eq!(
+        session.project().unwrap().editor.undo_stack().index(),
+        history + 1
+    );
+    write::undo_redo(&mut session, Default::default(), false).unwrap();
+    assert_eq!(read(&session), before);
+    write::undo_redo(&mut session, Default::default(), true).unwrap();
+    let path = session.project().unwrap().file_path();
+    project::project_save(&mut session, Default::default()).unwrap();
+    project::project_close(&mut session, Default::default()).unwrap();
+    project::project_open(&mut session, args(json!({"path":path}))).unwrap();
+    assert_eq!(read(&session), after);
+}
+
+#[test]
+fn pad_apertures_refuse_unselected_shared_pads_and_invalid_offsets() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = board_session(temp.path());
+    let before = foilfern_mcp::tools::layout::board_get(&session, Default::default())
+        .unwrap()
+        .result;
+    for edits in [
+        json!([{"pads":["R1.1"],"stop_mask":0}]),
+        json!([{"pads":["R1.1"],"stop_mask":0},{"pads":["R2.1"],"stop_mask":"off"}]),
+        json!([{"pads":["R1.1","R2.1"],"stop_mask":-100}]),
+        json!([{"pads":["R1.1","R2.1"],"solder_paste":100}]),
+        json!([{"pads":["R1.1","R1.1"],"solder_paste":"auto"}]),
+        json!([{"pads":["R1.1","R2.1"]}]),
+        json!([{"pads":[],"stop_mask":0}]),
+    ] {
+        let request = args(json!({"pad_apertures":edits}));
+        let result = routing::prepare_copper_job(&session, request).and_then(routing::run_job);
+        assert!(result.is_err(), "{edits}");
+    }
+    assert_eq!(
+        foilfern_mcp::tools::layout::board_get(&session, Default::default())
+            .unwrap()
+            .result,
+        before
+    );
+}
+
+#[test]
 fn planned_planes_use_the_final_fill_and_commit_with_other_copper() {
     let temp = tempfile::tempdir().unwrap();
     let mut session = board_session(temp.path());

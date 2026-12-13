@@ -71,7 +71,9 @@ pub use id::{
 };
 pub use library::{LibraryElementKind, ProjectLibrary};
 pub use loader::ProjectLoader;
-pub use mutation::{BoardMutation, Mutation, SchematicMutation, SymbolArtwork};
+pub use mutation::{
+    BoardMutation, FootprintApertures, Mutation, PadApertures, SchematicMutation, SymbolArtwork,
+};
 pub use output_job_runner::{
     BoardStepExporter, BoardStepOutput, GraphicsExportResult, GraphicsExporter, GraphicsJobFile,
     GraphicsJobPlan, GraphicsPage, GraphicsPageContent, InteractiveBomDestination, OutputJobError,

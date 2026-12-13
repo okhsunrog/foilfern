@@ -14,14 +14,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::error::{EntityKind, Error, Result};
-use super::mutation::SymbolArtwork;
+use super::mutation::{FootprintApertures, PadApertures, SymbolArtwork};
 use crate::fileio::TransactionalDirectory;
 use crate::library::LibraryBaseElement;
 use crate::library::cmp::Component;
 use crate::library::dev::Device;
 use crate::library::pkg::Package;
 use crate::library::sym::Symbol;
-use crate::types::{Point, Uuid};
+use crate::types::{MaskConfig, Point, Uuid};
 
 /// Kind of a library element in the project library.
 #[derive(
@@ -192,6 +192,67 @@ impl ProjectLibrary {
         add_element(&mut self.directory, &mut self.packages, package)
     }
 
+    pub(crate) fn set_pad_apertures(
+        &mut self,
+        patch: FootprintApertures,
+    ) -> Result<FootprintApertures> {
+        let package = self
+            .packages
+            .get_mut(&patch.package)
+            .ok_or(Error::MissingLibraryPackage(patch.package))?;
+        let fp = package.footprints().required_by_uuid(&patch.footprint)?;
+        let mut inverse = FootprintApertures {
+            package: patch.package,
+            footprint: patch.footprint,
+            pads: BTreeMap::new(),
+        };
+        // Check every reference before staging anything. Check both directions
+        // so an incoming malformed offset cannot break an undo or an export.
+        for (&id, edit) in &patch.pads {
+            let pad = fp.pads().required_by_uuid(&id)?.pad();
+            let previous = |requested: Option<MaskConfig>, current: MaskConfig, sign: i128| {
+                let Some(next) = requested.filter(|v| *v != current) else {
+                    return Ok(None);
+                };
+                for config in [current, next] {
+                    if let MaskConfig::Manual(offset) = config {
+                        let delta = sign * 2 * i128::from(offset.to_nm());
+                        for size in [pad.width(), pad.height()] {
+                            if !(1..=i128::from(i64::MAX))
+                                .contains(&(i128::from(size.to_nm()) + delta))
+                            {
+                                return Err(Error::InvalidPadAperture(id));
+                            }
+                        }
+                    }
+                }
+                Ok(Some(current))
+            };
+            let stop_mask = previous(edit.stop_mask, pad.stop_mask_config(), 1)?;
+            let solder_paste = previous(edit.solder_paste, pad.solder_paste_config(), -1)?;
+            if stop_mask.is_some() || solder_paste.is_some() {
+                inverse.pads.insert(
+                    id,
+                    PadApertures {
+                        stop_mask,
+                        solder_paste,
+                    },
+                );
+            }
+        }
+        if !inverse.pads.is_empty() {
+            let fs = Arc::clone(package.directory().file_system());
+            let overlay = fs.snapshot_overlay();
+            apply_pad_apertures(package, &patch);
+            if let Err(error) = package.save() {
+                apply_pad_apertures(package, &inverse);
+                fs.restore_overlay(overlay);
+                return Err(error.into());
+            }
+        }
+        Ok(inverse)
+    }
+
     pub(crate) fn add_component(&mut self, component: Component) -> Result<()> {
         add_element(&mut self.directory, &mut self.components, component)
     }
@@ -214,6 +275,27 @@ impl ProjectLibrary {
 
     pub(crate) fn remove_device(&mut self, uuid: &Uuid) -> Result<Device> {
         remove_element(&mut self.devices, uuid)
+    }
+}
+
+fn apply_pad_apertures(package: &mut Package, patch: &FootprintApertures) {
+    // Both UUIDs were validated before editing. Setters never change either list.
+    let fp = package
+        .footprints_mut()
+        .by_uuid_mut(&patch.footprint)
+        .expect("validated footprint");
+    for (id, edit) in &patch.pads {
+        let pad = fp
+            .pads_mut()
+            .by_uuid_mut(id)
+            .expect("validated pad")
+            .pad_mut();
+        if let Some(config) = edit.stop_mask {
+            pad.set_stop_mask_config(config);
+        }
+        if let Some(config) = edit.solder_paste {
+            pad.set_solder_paste_config(config);
+        }
     }
 }
 

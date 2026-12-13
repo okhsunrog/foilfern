@@ -1469,7 +1469,7 @@ absolute `position` in mm and/or `rotation` in degrees. Include the traces that
 must change in `remove_traces` and provide their replacement paths. Unlisted
 traces and vias remain protected. The combined request allows up to 512
 placements, vias, paths, intermediate points, removals, planes, supplied
-outline vertices and required plane pads in total.
+outline vertices, required plane pads and aperture pad selections in total.
 Use `base_candidate` to add the explicit geometry to an earlier candidate,
 including a rejected route with a plane split. The combined patch is checked
 against the unchanged live board and remains independently previewable.
@@ -1518,6 +1518,31 @@ for a miss. Fragment numbers are local to one fill. A continuation rechecks
 the inherited planes and lists them first. The check is scoped to the
 candidate. Later independent edits can change the fill. Inspect necks,
 current paths, solder-mask openings and stencil data separately.
+
+#### Adjust SMT apertures alongside a pour
+
+API 79 also accepts `pad_apertures` in the same copper request or placement
+template. A solid pour can expose more copper through a mask opening than
+the isolated pad did. To match the mask opening to the original copper size
+while keeping the current paste setting, use
+
+```json
+{"pad_apertures": [{"pads": ["U1.A2", "U1.A3"], "stop_mask": 0.0}]}
+```
+
+Each group sets `stop_mask`, `solder_paste` or both. Omitted values stay
+unchanged. Use `"auto"` for board rules, `"off"` to omit the opening, or a
+signed offset in mm **per side**. Positive offsets enlarge the mask opening
+and shrink the paste aperture. A manual offset must leave a positive size.
+These settings edit the embedded footprint. All placements sharing a selected
+pad must be listed once with identical settings on the same board. The tool
+rejects through-hole and custom pads, sharing across boards, and separate
+polygon or circle artwork on the requested mask or paste layers. The package
+and copper change together on apply, undo and save.
+
+Review the actual Gerbers and registration allowances with the assembler.
+The offset alone cannot tell whether copper extends past the window on
+every side or whether the land pattern is suitable for the package.
 
 #### Escape SMT pads through vias
 

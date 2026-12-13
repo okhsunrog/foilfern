@@ -145,6 +145,9 @@ pub struct CopperAddition {
     /// Number of SMT pads escaped by this edit, also included in via/trace counts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pad_fanouts: Option<usize>,
+    /// Physical pads selected for embedded mask or stencil changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pad_apertures: Option<usize>,
     /// Final fills, including inherited planes first when refining a candidate.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub planes: Vec<PlaneFill>,

@@ -1290,7 +1290,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Prepare planes, traces, through vias and pad_fanouts as a checked routing candidate. Set require_pads on a plane to check that pad centers share one filled fragment. Escape SMT pads through centered or offset vias. Confirm via-in-pad fabrication separately. Optionally replace traces by UUID and continue builtin routing for selected nets. Traces can refer to new vias by label. Dimensions in mm. Review with routing_preview and apply in one undo step with routing_apply."
+        description = "Prepare planes, traces, through vias, pad_fanouts and embedded pad_apertures as a checked routing candidate. Set require_pads on a plane to check that pad centers share one filled fragment. Escape SMT pads through centered or offset vias. Confirm via-in-pad fabrication separately. Optionally replace traces by UUID and continue builtin routing for selected nets. Traces can refer to new vias by label. Dimensions in mm. Review with routing_preview and apply in one undo step with routing_apply."
     )]
     async fn routing_copper_prepare(
         &self,

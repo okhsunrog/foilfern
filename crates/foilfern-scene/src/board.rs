@@ -501,7 +501,8 @@ impl BoardScene {
                 dirty.units.insert(Unit::Device(*component));
             }
             Change::LibraryElementAdded { uuid, .. }
-            | Change::LibraryElementRemoved { uuid, .. } => {
+            | Change::LibraryElementRemoved { uuid, .. }
+            | Change::LibraryPadAperturesChanged(uuid) => {
                 dirty.library.insert(*uuid);
             }
             Change::Board { id, change } => {
