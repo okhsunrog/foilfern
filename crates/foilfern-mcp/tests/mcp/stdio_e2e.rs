@@ -5273,6 +5273,126 @@ async fn stdio_initial_legend_is_shared_by_declarative_and_automatic_placement()
 }
 
 #[tokio::test]
+async fn stdio_joint_legend_uses_all_final_poses_atomically() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--workspace").arg(tmp.path().join("ws"));
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call_ok(&client, "server_info", json!({})).await;
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    call_ok(&client, "library_rescan", json!({})).await;
+    call_ok(&client, "project_create", json!({"name":"Joint labels"})).await;
+    let mut placements = json!({});
+    let mut labels = json!({});
+    for i in 0..17 {
+        let name = format!("C{}", i + 1);
+        let x = f64::from(10 + (i % 6) * 13);
+        let y = f64::from(10 + (i / 6) * 13);
+        call_ok(
+            &client,
+            "component_add",
+            json!({"part":"C-0805","designator":name, "value":"1u"}),
+        )
+        .await;
+        placements[&name] = json!({"position":{"x":x,"y":y}});
+        labels[&name] = json!({"position":{"x":x,"y":y+4.0}});
+    }
+    let initial = call_ok(&client,"design_preview",json!({"version":1,"board_layout":{
+        "placements":placements,"pack_legend":{"height_mm":0.8,"stroke_width_mm":0.15,"labels":labels}
+    }})).await;
+    assert_eq!(initial["board_layout"]["applicable"], true);
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":initial["preview"]}),
+    )
+    .await;
+    let before = call_ok(&client, "board_legend_list", json!({})).await;
+    // Occupied destinations form a cycle. Every intermediate placement has a
+    // collision; all 17 labels are clear after the entire set moves.
+    let moves: Vec<_> = (0..17)
+        .map(|i| {
+            let name = format!("C{}", i + 1);
+            let target = before["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["component"] == name && t["rendered_text"] == name)
+                .unwrap();
+            let other = format!("C{}", (i + 1) % 17 + 1);
+            json!({"target":target["target"],"candidates":[labels[&other]]})
+        })
+        .collect();
+    let doc = json!({"version":1,"board_layout":{"legend_mode":"joint","legend_placements":moves}});
+    let mut invalid = doc.clone();
+    invalid["board_layout"]["legend_mode"] = json!("search");
+    let refused = call(&client, "design_preview", invalid).await;
+    assert_eq!(
+        refused.structured_content.unwrap()["error"]["kind"],
+        "invalid_argument"
+    );
+    let mut invalid = doc.clone();
+    invalid["board_layout"]["legend_placements"][0]["candidates"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"position":{"x":10,"y":20}}));
+    let refused = call(&client, "design_preview", invalid).await;
+    assert_eq!(
+        refused.structured_content.unwrap()["error"]["kind"],
+        "invalid_argument"
+    );
+    let mut blocked = doc.clone();
+    blocked["board_layout"]["legend_placements"][1]["candidates"] = moves[0]["candidates"].clone();
+    let blocked = call(&client, "design_preview", blocked)
+        .await
+        .structured_content
+        .unwrap();
+    let proposal = &blocked["result"]["board_layout"];
+    assert_eq!(proposal["applicable"], false);
+    for row in &proposal["legend_placements"].as_array().unwrap()[..2] {
+        assert_eq!(row["applicable"], false);
+        assert_eq!(row["attempts"][0]["checks"]["text_overlap"], true);
+        assert_eq!(row["final_checks"]["text_overlap"], true);
+    }
+    let refused = call(
+        &client,
+        "design_apply",
+        json!({"preview":blocked["result"]["preview"]}),
+    )
+    .await;
+    assert_eq!(refused.is_error, Some(true));
+    assert_eq!(
+        call_ok(&client, "board_legend_list", json!({})).await,
+        before
+    );
+    let ok = call_ok(&client, "design_preview", doc.clone()).await;
+    assert_eq!(ok["board_layout"]["applicable"], true);
+    assert_eq!(ok["diff"].as_array().unwrap().len(), 17);
+    for row in ok["board_layout"]["legend_placements"].as_array().unwrap() {
+        assert_eq!(row["applicable"], true);
+        assert_eq!(row["attempts"][0]["clear"], true);
+        assert_eq!(row["final_checks"], row["attempts"][0]["checks"]);
+    }
+    call_ok(&client, "design_apply", json!({"preview":ok["preview"]})).await;
+    let after = call_ok(&client, "board_legend_list", json!({})).await;
+    for item in moves {
+        let t = after["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["target"] == item["target"])
+            .unwrap();
+        assert_eq!(t["position"], item["candidates"][0]["position"]);
+    }
+    let replay = call_ok(&client, "design_preview", doc).await;
+    assert_eq!(replay["diff"], json!([]));
+    assert_eq!(replay["board_layout"]["applicable"], true);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn stdio_compact_legend_checks_fixed_labels_and_preserves_existing_work() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));

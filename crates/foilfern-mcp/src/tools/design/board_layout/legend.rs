@@ -97,6 +97,16 @@ impl NameLabel {
     }
 }
 
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Mode {
+    /// Search up to 16 labels, with up to 32 ordered candidates each.
+    #[default]
+    Search,
+    /// Stage up to 256 explicit positions and check their final geometry together.
+    Joint,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LegendPlacement {
@@ -123,14 +133,23 @@ fn geometry_error(error: foilfern_core::project::board::drc::Error) -> ToolError
 
 pub(super) fn apply(
     requests: Vec<LegendPlacement>,
+    mode: Mode,
     tx: &mut Transaction<'_>,
     id: BoardId,
     diff: &mut Vec<Value>,
     checkpoint: &mut impl FnMut() -> ToolResult<()>,
 ) -> ToolResult<Vec<Value>> {
-    if requests.len() > 16 {
+    if mode == Mode::Search && requests.len() > 16 {
         return Err(ToolError::invalid(
-            "At most 16 legend searches per document.",
+            "At most 16 legend searches per document. Use legend_mode=joint for up to 256 single-pose targets.",
+        ));
+    }
+    if mode == Mode::Joint
+        && (!(1..=256).contains(&requests.len())
+            || requests.iter().any(|r| r.candidates.len() != 1))
+    {
+        return Err(ToolError::invalid(
+            "Joint placement requires 1–256 legend targets with exactly one candidate each.",
         ));
     }
     let mut seen = BTreeSet::new();
@@ -199,8 +218,13 @@ pub(super) fn apply(
                 "Legend layer is configured for both sides; select unambiguous silkscreen layers first.",
             ));
         }
-        let obstacles =
-            LegendObstacles::new(project, board, old, device.as_ref()).map_err(geometry_error)?;
+        // Joint edits do not choose among alternatives. Only the detached
+        // final state is meaningful: staging a swap must not collide with
+        // the second label's old position. The final review is mandatory.
+        let obstacles = (mode == Mode::Search)
+            .then(|| LegendObstacles::new(project, board, old, device.as_ref()))
+            .transpose()
+            .map_err(geometry_error)?;
         let mut attempts = Vec::new();
         let mut chosen = None;
         for pose in request.candidates {
@@ -210,6 +234,10 @@ pub(super) fn apply(
             if let Some(rotation) = pose.rotation {
                 text.set_rotation(angle(rotation)?);
             }
+            let Some(obstacles) = &obstacles else {
+                chosen = Some(text);
+                break;
+            };
             let check = obstacles
                 .check(project, board, &text, device.as_ref())
                 .map_err(geometry_error)?;
@@ -220,10 +248,15 @@ pub(super) fn apply(
                 break;
             }
         }
-        let applicable = chosen.is_some();
         let mut report = json!({"target":{"board":id,"component":component,"uuid":uuid},
-            "applicable":applicable,"attempts":attempts,"outline_fallbacks":obstacles.outline_fallbacks,
-            "unknown_devices":obstacles.unknown_devices});
+            "applicable":false,"attempts":attempts});
+        if let Some(obstacles) = obstacles {
+            report["applicable"] = json!(chosen.is_some());
+            report["outline_fallbacks"] = json!(obstacles.outline_fallbacks);
+            report["unknown_devices"] = json!(obstacles.unknown_devices);
+        } else {
+            report["mode"] = json!("joint");
+        }
         if let Some(text) = chosen {
             report["text"] =
                 crate::tools::board_edit::legend_json(project, board, &text, device.as_ref())?;
@@ -263,9 +296,11 @@ pub(super) fn review(
     mut checkpoint: impl FnMut() -> ToolResult<()>,
 ) -> ToolResult<()> {
     let board = super::board(project, id)?;
+    let mut sides = BTreeMap::new();
     for report in reports {
         checkpoint()?;
-        if report["applicable"] != true {
+        let joint = report["mode"] == "joint";
+        if !joint && report["applicable"] != true {
             continue;
         }
         let target: BoardTextTarget = serde_json::from_value(report["target"].clone())
@@ -287,12 +322,26 @@ pub(super) fn review(
             .map_or(board.stroke_texts(), |d| d.stroke_texts())
             .get(&uuid)
             .ok_or_else(|| ToolError::not_found("Reviewed legend text disappeared."))?;
-        let obstacles =
-            LegendObstacles::new(project, board, text, device).map_err(geometry_error)?;
+        let top = board
+            .settings()
+            .silkscreen_layers_top
+            .contains(&text.layer());
+        let obstacles = match sides.entry(top) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => entry
+                .insert(LegendObstacles::for_side(project, board, top).map_err(geometry_error)?),
+        };
         let check = obstacles
             .check(project, board, text, device)
             .map_err(geometry_error)?;
-        report["applicable"] = json!(check.clear() && obstacles.unknown_devices.is_empty());
+        let clear = check.clear() && obstacles.unknown_devices.is_empty();
+        if joint {
+            report["attempts"] = json!([{"position":views::point(text.position()),
+                "rotation":text.rotation().to_deg(),"clear":clear,"checks":check}]);
+            report["outline_fallbacks"] = json!(obstacles.outline_fallbacks);
+            report["unknown_devices"] = json!(obstacles.unknown_devices);
+        }
+        report["applicable"] = json!(clear);
         report["final_checks"] = json!(check);
     }
     Ok(())

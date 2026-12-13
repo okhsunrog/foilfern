@@ -41,6 +41,9 @@ pub(super) struct BoardLayout {
     /// Bounded silkscreen-text searches; positions use board coordinates.
     #[serde(default)]
     legend_placements: Vec<legend::LegendPlacement>,
+    /// Search sequentially (default), or check all single-pose edits together.
+    #[serde(default)]
+    legend_mode: legend::Mode,
     /// Opt in to packing the printed name fields of new devices together.
     pack_legend: Option<legend::PackLegend>,
     /// Named rectangles for device origins, in board millimeters.
@@ -536,7 +539,14 @@ impl BoardLayout {
                     "after":text["edit"]["after"],"edit":text["edit"]}));
             }
         }
-        let legend = legend::apply(self.legend_placements, tx, id, diff, &mut checkpoint)?;
+        let legend = legend::apply(
+            self.legend_placements,
+            self.legend_mode,
+            tx,
+            id,
+            diff,
+            &mut checkpoint,
+        )?;
         // A new device's requested final lock also locks its texts. Apply it
         // after initial/explicit text placement, never unlock existing devices.
         for component in lock_new_devices {
@@ -739,7 +749,7 @@ impl AppliedLayout {
         if self
             .legend
             .iter()
-            .any(|report| report["applicable"] == false)
+            .any(|report| report["applicable"] != true)
         {
             blockers.push("no verified clear position for a legend text".to_owned());
         }

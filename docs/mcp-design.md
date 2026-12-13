@@ -1841,6 +1841,17 @@ The final board is rechecked after authorized routing repair. No valid pose
 blocks apply; the candidate image and evidence remain reviewable. Successful
 moves use the normal revision-bound patch, single undo group and replay behavior.
 
+For an already reviewed set of absolute poses, put `"legend_mode":"joint"`
+beside `legend_placements`. This accepts 1–256 distinct targets with exactly
+one candidate each. Device edits occur first. All requested texts are then
+staged in the detached preview, so labels can trade places without an
+intermediate collision. Each report includes `mode:"joint"`, its proposed
+text and edit, one attempt, and the final geometric checks on the complete
+layout. Both targets of an overlapping pair can fail. Check the whole
+preview's `applicable` flag before applying. A failed preview leaves all
+original poses in place. The default `"legend_mode":"search"` still tries
+ordered alternatives one target at a time under the 16-text limit.
+
 `plane_add` without `outline` copies the board's one closed outer contour,
 including native arcs and footprint-provided board contours. It refuses missing
 or multiple outer contours and asks for explicit vertices. Native cutouts stay

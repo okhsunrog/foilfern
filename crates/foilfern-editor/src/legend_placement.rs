@@ -63,6 +63,12 @@ fn add_area(geometry: &mut GeometryGenerator, path: &Path) -> Result<()> {
 }
 
 impl LegendObstacles {
+    /// Full immutable side for checking several texts in a final layout.
+    /// Each check skips only the matching scoped text. Rebuild after edits.
+    pub fn for_side(project: &Project, board: &Board, top: bool) -> Result<Self> {
+        Self::build(project, board, top, None)
+    }
+
     pub fn new(
         project: &Project,
         board: &Board,
