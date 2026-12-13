@@ -1969,6 +1969,31 @@ check and includes the reference in its digest. Neither call stores the
 reference in the project. Use `part_validate` with `save_reference:true`
 for later replays.
 
+For several new devices, pass their unmodified `result.apply` objects to
+`part_create_apply` in a single `parts` array (1–64 items). Omit the
+top-level `spec` and `digest` in this form. In a CLI batch, two preceding
+reviews can supply the arguments directly.
+
+```json
+{
+  "tool": "part_create_apply",
+  "arguments": {
+    "parts": [
+      {"$ref":"0#/structuredContent/result/apply"},
+      {"$ref":"1#/structuredContent/result/apply"}
+    ]
+  }
+}
+```
+
+Review the individual previews first. The server verifies all evidence,
+checks identities against a fresh library scan and stages the entire set
+in one filesystem transaction. A stale digest, duplicate device or
+conflict blocks the set. Results appear in input order under
+`result.parts`. A failed index refresh after saving reports a partial
+result with `installed:true`. Retry `library_rescan` in that case.
+Single-device requests keep the original argument and result shapes.
+
 For a leaded part, module or a package with a thermal pad, use
 `footprint` in place of `grid`. This example illustrates a synthetic
 package with four terminals and one exposed pad.

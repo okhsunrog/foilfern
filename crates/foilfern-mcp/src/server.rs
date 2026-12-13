@@ -254,7 +254,7 @@ impl FoilfernMcp {
 
     async fn create_part(
         &self,
-        request: ToolResult<part::create::Request>,
+        request: ToolResult<part::create::Batch<part::create::Request>>,
     ) -> Result<CallToolResult, McpError> {
         let prepared = match request {
             Ok(request) => request.prepare().await,
@@ -660,13 +660,13 @@ impl FoilfernMcp {
         Parameters(args): Parameters<part::create::Spec>,
     ) -> Result<CallToolResult, McpError> {
         let request = self
-            .blocking(move |s| part::create::capture(s, args, None))
+            .blocking(move |s| part::create::capture_preview(s, args))
             .await;
         self.create_part(request).await
     }
 
     #[tool(
-        description = "Install the four reviewed native elements atomically into Created Parts. Pass part_create_preview.result.apply unchanged. Refuses changed evidence or existing identities. No project edits."
+        description = "Install reviewed devices atomically into Created Parts. Pass part_create_preview.result.apply unchanged or put 1 to 64 such objects in parts for a single transaction. Refuses changed evidence, duplicate or existing identities. No project edits."
     )]
     async fn part_create_apply(
         &self,

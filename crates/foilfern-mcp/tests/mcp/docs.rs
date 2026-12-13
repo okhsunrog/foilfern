@@ -308,6 +308,91 @@ fn create_grid_rejects_bad_ball_maps_and_stale_reviews() {
 }
 
 #[test]
+fn install_reviewed_devices_in_one_transaction() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut spec = grid_spec(base);
+    let library = base.join("ws/data/libraries/local/CreatedParts.lplib");
+    let review = |spec: Value| {
+        let response = call(base, "part_create_preview", spec, 0);
+        assert!(response["result"]["apply"].is_object(), "{response}");
+        response["result"].clone()
+    };
+    let a = review(spec.clone());
+    spec["mpn"] = json!("TEST-6B");
+    let b = review(spec);
+    let apply = |args| call(base, "part_create_apply", args, 0);
+    let mut stale = b["apply"].clone();
+    stale["spec"]["signals"][0]["required"] = json!(false);
+    for bad in [stale, a["apply"].clone()] {
+        let error = apply(json!({"parts":[a["apply"],bad]}));
+        assert_eq!(error["error"]["kind"], "conflict", "{error}");
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("parts[1]")
+        );
+        assert!(!library.exists());
+    }
+    let mut mixed = a["apply"].clone();
+    mixed["parts"] = json!([b["apply"]]);
+    for args in [
+        mixed,
+        json!({"parts":[]}),
+        json!({"parts":vec![&a["apply"];65]}),
+    ] {
+        let error = apply(args);
+        assert_eq!(error["outcome"], "failed", "{error}");
+        assert!(!library.exists());
+    }
+    let done = apply(json!({"parts":[b["apply"],a["apply"]]}));
+    let results = done["result"]["parts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{done}"));
+    assert_eq!(results.len(), 2);
+    for (row, expected) in results.iter().zip([&b, &a]) {
+        assert_eq!(row["installed"], true);
+        assert_eq!(row["add_component"]["part"], expected["device"]);
+        let opened = call(
+            base,
+            "library_element",
+            json!({"kind":"device","uuid":expected["device"]}),
+            0,
+        );
+        assert_eq!(
+            opened["result"]["parts"][0]["mpn"], expected["mpn"],
+            "{opened}"
+        );
+    }
+    for kind in ["cmpcat", "pkgcat"] {
+        assert_eq!(fs::read_dir(library.join(kind)).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn existing_device_at_the_end_blocks_the_entire_installation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut spec = grid_spec(base);
+    let first = call(base, "part_create_preview", spec.clone(), 0);
+    spec["mpn"] = json!("TEST-6B");
+    let last = call(base, "part_create_preview", spec, 0);
+    let a = &first["result"]["apply"];
+    let b = &last["result"]["apply"];
+    let installed = call(base, "part_create_apply", b.clone(), 0);
+    assert_eq!(installed["result"]["installed"], true);
+    let blocked = call(base, "part_create_apply", json!({"parts":[a,b]}), 0);
+    assert_eq!(blocked["error"]["kind"], "conflict", "{blocked}");
+    let library = base.join("ws/data/libraries/local/CreatedParts.lplib");
+    for kind in ["sym", "cmp", "pkg", "dev"] {
+        assert_eq!(fs::read_dir(library.join(kind)).unwrap().count(), 1);
+    }
+    let result = call(base, "part_create_apply", json!({"parts":[a]}), 0);
+    assert_eq!(result["result"]["parts"][0]["installed"], true, "{result}");
+}
+
+#[test]
 fn create_grid_reopens_edits_and_reuses_categories() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();

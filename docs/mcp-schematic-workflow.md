@@ -112,7 +112,9 @@ with page references, `grid` or `footprint` dimensions and one pad group per sig
 For discrete parts, pass a local `symbol_template` with the exact pin mapping.
 Use `no_connect` for isolated pads and `grid.omitted` for absent balls.
 Check the mapping and both images before passing `result.apply` to
-`part_create_apply`. This installs an editable local device.
+`part_create_apply`. For several devices, pass the reviewed objects together
+as `parts` to share one library transaction and one index refresh.
+Each installed device is editable locally.
 
 Read the order table and pinout independently of the device.
 Use [`part_validate`](mcp-design.md#api-75--compare-a-part-with-a-datasheet-reference)

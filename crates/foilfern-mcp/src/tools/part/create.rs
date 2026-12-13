@@ -87,9 +87,41 @@ struct Group {
 /// Use exactly the apply object from part_create_preview.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Apply {
+struct Review {
     spec: Spec,
     digest: String,
+}
+
+/// Install one reviewed spec and digest, or a list of complete reviews.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Apply {
+    spec: Option<Spec>,
+    digest: Option<String>,
+    /// One to 64 part_create_preview.result.apply objects in input order.
+    /// Omit the top-level spec and digest when using this form.
+    parts: Option<Vec<Review>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Preview,
+    Install,
+    InstallBatch,
+}
+
+pub(crate) struct Batch<T> {
+    action: Action,
+    items: Vec<T>,
+}
+
+impl Action {
+    fn context(self, index: usize, mut error: ToolError) -> ToolError {
+        if self == Self::InstallBatch {
+            error.message = format!("parts[{index}]: {}", error.message);
+        }
+        error
+    }
 }
 
 pub(crate) struct Request {
@@ -114,11 +146,7 @@ fn fingerprint(bytes: &[u8]) -> String {
         .collect()
 }
 
-pub(crate) fn capture(
-    session: &Session,
-    spec: Spec,
-    digest: Option<String>,
-) -> ToolResult<Request> {
+fn capture(session: &Session, spec: Spec, digest: Option<String>) -> ToolResult<Request> {
     Ok(Request {
         data: session.workspace()?.data_path().clone(),
         target: docs::target(session, spec.directory.as_deref())?,
@@ -132,15 +160,37 @@ pub(crate) fn capture(
     })
 }
 
-pub(crate) fn capture_apply(session: &Session, args: Apply) -> ToolResult<Request> {
-    capture(session, args.spec, Some(args.digest))
+pub(crate) fn capture_preview(session: &Session, spec: Spec) -> ToolResult<Batch<Request>> {
+    Ok(Batch {
+        action: Action::Preview,
+        items: vec![capture(session, spec, None)?],
+    })
+}
+
+pub(crate) fn capture_apply(session: &Session, args: Apply) -> ToolResult<Batch<Request>> {
+    let (action, reviews) = match (args.spec, args.digest, args.parts) {
+        (Some(spec), Some(digest), None) => (Action::Install, vec![Review { spec, digest }]),
+        (None, None, Some(parts)) if (1..=64).contains(&parts.len()) => {
+            (Action::InstallBatch, parts)
+        }
+        _ => {
+            return Err(ToolError::invalid(
+                "Supply one reviewed spec and digest, or parts with 1 to 64 complete reviews.",
+            ));
+        }
+    };
+    let items = reviews
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| capture(session, r.spec, Some(r.digest)).map_err(|e| action.context(i, e)))
+        .collect::<ToolResult<_>>()?;
+    Ok(Batch { action, items })
 }
 
 pub(crate) struct Prepared {
     data: FilePath,
     native: build::Built,
     output: ToolOutput,
-    install: bool,
 }
 
 fn checks(element: &impl LibraryBaseElement, list: &mut Vec<Value>) -> ToolResult<()> {
@@ -162,13 +212,24 @@ fn checks(element: &impl LibraryBaseElement, list: &mut Vec<Value>) -> ToolResul
     Ok(())
 }
 
-impl Request {
-    pub(crate) async fn prepare(self) -> ToolResult<Prepared> {
-        tokio::task::spawn_blocking(move || self.build())
-            .await
-            .map_err(|e| ToolError::internal(e.to_string()))?
+impl Batch<Request> {
+    pub(crate) async fn prepare(self) -> ToolResult<Batch<Prepared>> {
+        tokio::task::spawn_blocking(move || {
+            let action = self.action;
+            let items = self
+                .items
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| r.build().map_err(|e| action.context(i, e)))
+                .collect::<ToolResult<_>>()?;
+            Ok(Batch { action, items })
+        })
+        .await
+        .map_err(|e| ToolError::internal(e.to_string()))?
     }
+}
 
+impl Request {
     fn build(self) -> ToolResult<Prepared> {
         let spec = self.spec;
         if [&spec.manufacturer, &spec.mpn, &spec.variant]
@@ -283,7 +344,7 @@ impl Request {
             output.result["mapping"] = json!(native.mapping);
             output.result["images"] = json!(["symbol", "footprint_top"]);
             if approved {
-                output.result["apply"] = json!(Apply { spec, digest });
+                output.result["apply"] = json!(Review { spec, digest });
             }
             output = output
                 .image(artwork.symbol_image)
@@ -293,37 +354,45 @@ impl Request {
             data: self.data,
             native,
             output,
-            install: self.digest.is_some(),
         })
     }
 }
 
-impl Prepared {
+impl Batch<Prepared> {
     pub(crate) fn finish(mut self, session: &Session) -> ToolResult<ToolOutput> {
         let ws = session.workspace()?;
-        if ws.data_path() != &self.data {
+        if self.items.iter().any(|item| ws.data_path() != &item.data) {
             return Err(conflict("Workspace changed during part creation."));
         }
-        let part = &mut self.native.part;
-        let id = part.device.metadata().uuid();
-        if self.install {
+        if self.action != Action::Preview {
             library::rescan(ws)?;
         }
         let db = ws.library_db();
-        for (kind, uuid) in [
-            (ElementKind::Device, id),
-            (ElementKind::Component, part.component.metadata().uuid()),
-            (ElementKind::Package, part.package.metadata().uuid()),
-            (ElementKind::Symbol, part.symbol.metadata().uuid()),
-        ] {
-            if db.latest(kind, uuid)?.is_some() {
-                return Err(conflict(format!(
-                    "Element {uuid} already exists. Reuse device {id} or review the existing library."
-                )));
+        let mut seen = BTreeSet::new();
+        for (i, item) in self.items.iter().enumerate() {
+            let part = &item.native.part;
+            let id = part.device.metadata().uuid();
+            for (kind, uuid) in [
+                (ElementKind::Device, id),
+                (ElementKind::Component, part.component.metadata().uuid()),
+                (ElementKind::Package, part.package.metadata().uuid()),
+                (ElementKind::Symbol, part.symbol.metadata().uuid()),
+            ] {
+                if !seen.insert(uuid) {
+                    return Err(self.action.context(
+                        i,
+                        conflict(format!("Repeated element {uuid} in this request.")),
+                    ));
+                }
+                if db.latest(kind, uuid)?.is_some() {
+                    return Err(self.action.context(i, conflict(format!(
+                        "Element {uuid} already exists. Reuse device {id} or review the existing library."
+                    ))));
+                }
             }
         }
-        if !self.install {
-            return Ok(self.output);
+        if self.action == Action::Preview {
+            return self.into_output();
         }
         let root = ws.local_libraries_path().path_to("CreatedParts.lplib");
         let path = root.as_path();
@@ -357,7 +426,7 @@ impl Prepared {
             None,
         )?);
         let mut directory = TransactionalDirectory::new(Arc::clone(&fs), "");
-        let create = if existing {
+        let mut create = if existing {
             Library::open(directory.subdir(""))?;
             if !fs.check_for_modifications()?.is_empty() {
                 return Err(conflict("Migrate the library before creating a device."));
@@ -370,31 +439,69 @@ impl Prepared {
                 "Parts created from reviewed datasheets.",
             )?)?)
         };
-        part.stage(&mut directory, create)
-            .map_err(|e| conflict(e.to_string()))?;
-        stage_category(&mut directory, &mut self.native.component_category)?;
-        stage_category(&mut directory, &mut self.native.package_category)?;
-        fs.save()?;
-        self.output.result["installed"] = json!(true);
-        self.output.summary = format!(
-            "Created {} in Created Parts ({id}).",
-            part.device.metadata().name().as_str()
-        );
-        if let Err(e) = library::rescan(ws) {
-            return Ok(self
-                .output
-                .partial()
-                .warn(format!("Installed but library scan failed: {e}")));
+        for (i, item) in self.items.iter_mut().enumerate() {
+            item.stage(&mut directory, create.take())
+                .map_err(|e| self.action.context(i, e))?;
         }
+        let output = self.into_output()?;
+        fs.save()?;
+        match library::rescan(ws) {
+            Ok(scan) => Ok(output.warnings(scan.warning())),
+            Err(e) => Ok(output
+                .partial()
+                .warn(format!("Installed but library scan failed: {e}"))),
+        }
+    }
+
+    fn into_output(self) -> ToolResult<ToolOutput> {
+        let mut parts = Vec::new();
+        let mut warnings = Vec::new();
+        for (i, item) in self.items.into_iter().enumerate() {
+            if self.action != Action::InstallBatch {
+                return Ok(item.output);
+            }
+            warnings.extend(
+                item.output
+                    .warnings
+                    .into_iter()
+                    .map(|w| format!("parts[{i}]: {w}")),
+            );
+            parts.push(item.output.result);
+        }
+        Ok(ToolOutput::new(
+            format!("Installed {} devices in Created Parts.", parts.len()),
+            json!({"installed":true, "parts":parts}),
+        )?
+        .warnings(warnings))
+    }
+}
+
+impl Prepared {
+    fn stage(
+        &mut self,
+        directory: &mut TransactionalDirectory,
+        create: Option<Library>,
+    ) -> ToolResult<()> {
+        let part = &mut self.native.part;
+        part.stage(directory, create)
+            .map_err(|e| conflict(e.to_string()))?;
+        stage_category(directory, &mut self.native.component_category)?;
+        stage_category(directory, &mut self.native.package_category)?;
+        let id = part.device.metadata().uuid();
         let selected = part
             .device
             .parts()
             .iter()
             .next()
             .ok_or_else(|| ToolError::internal("Generated device lost its part."))?;
+        self.output.result["installed"] = json!(true);
         self.output.result["add_component"] =
             json!({"part":id,"selected_part":super::part_details(selected)});
-        Ok(self.output)
+        self.output.summary = format!(
+            "Created {} in Created Parts ({id}).",
+            part.device.metadata().name().as_str()
+        );
+        Ok(())
     }
 }
 
