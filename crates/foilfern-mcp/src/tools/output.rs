@@ -29,6 +29,7 @@ use foilfern_core::project::{
 use foilfern_core::rule_check::Severity;
 use foilfern_core::types::Point;
 use foilfern_editor::routing_validation::drc_objects;
+use foilfern_scene::foilfern_canvas::kurbo::Affine;
 use foilfern_scene::{BoardSide, RenderOptions, RenderSize};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -525,8 +526,10 @@ pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
             let (index, id, s) = resolve::schematic(p, args.schematic.as_deref())?;
             image["schematic"] = json!(id);
             image["view"] = json!("schematic");
+            let (png, transform) = render_schematic_preview(p, s, width, height, region)?;
+            image["mm_to_px"] = json!(transform.as_coeffs());
             (
-                render_schematic_preview(p, s, width, height, region)?,
+                png,
                 format!("schematic page {index} \"{}\"", s.name().as_str()),
             )
         }
@@ -557,8 +560,17 @@ pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
             });
             image["mirrored"] = json!(side == BoardSide::Bottom);
             image["layer_selection"] = json!("board_visible_layers");
+            let mut scene = foilfern_scene::BoardScene::build(
+                p,
+                id,
+                side,
+                &foilfern_scene::ColorScheme::BOARD_DARK,
+            )?;
+            let (frame, transform) =
+                foilfern_scene::render_board_scene_with_transform(&mut scene, &options)?;
+            image["mm_to_px"] = json!(transform.as_coeffs());
             (
-                foilfern_scene::render_board_png(p, id, side, &options)?,
+                frame.to_png()?,
                 format!(
                     "board {index} \"{}\" ({})",
                     b.name().as_str(),
@@ -586,28 +598,23 @@ pub(crate) fn render_schematic_preview(
     width: u32,
     height: u32,
     region: Option<(Point, Point)>,
-) -> ToolResult<Vec<u8>> {
+) -> ToolResult<(Vec<u8>, Affine)> {
     if schematic.images().is_empty() {
-        if let Some((min, max)) = region {
-            let scene = foilfern_scene::SchematicScene::build(
-                project,
-                schematic.id(),
-                &foilfern_scene::ColorScheme::SCHEMATIC_LIGHT,
-            )?;
-            return Ok(
-                foilfern_scene::render_schematic_region(&scene, min, max, width, height)?
-                    .to_png()?,
-            );
-        }
-        let options = RenderOptions {
-            size: RenderSize::Fit { width, height },
-            ..RenderOptions::default()
-        };
-        return Ok(foilfern_scene::render_schematic_png(
+        let scene = foilfern_scene::SchematicScene::build(
             project,
             schematic.id(),
-            &options,
-        )?);
+            &foilfern_scene::ColorScheme::SCHEMATIC_LIGHT,
+        )?;
+        let (image, transform) = if let Some((min, max)) = region {
+            foilfern_scene::render_schematic_region_with_transform(&scene, min, max, width, height)?
+        } else {
+            let options = RenderOptions {
+                size: RenderSize::Fit { width, height },
+                ..RenderOptions::default()
+            };
+            foilfern_scene::render_schematic_scene_with_transform(&scene, &options)?
+        };
+        return Ok((image.to_png()?, transform));
     }
     let settings = foilfern_graphics::GraphicsSettings {
         background: foilfern_core::types::Color::WHITE,
@@ -615,17 +622,9 @@ pub(crate) fn render_schematic_preview(
     };
     let drawing = foilfern_graphics::schematic_drawing(project, schematic, &settings)
         .map_err(|error| ToolError::internal(error.to_string()))?;
-    let exporter = foilfern_graphics::GraphicsExport::default();
-    let result = if let Some((min, max)) = region {
-        exporter.render_region_png(&drawing, &settings, min, max, width, height)
-    } else {
-        exporter.render_png(
-            &foilfern_graphics::GraphicsPage { drawing, settings },
-            width,
-            height,
-        )
-    };
-    result.map_err(|error| ToolError::internal(error.to_string()))
+    foilfern_graphics::GraphicsExport::default()
+        .render_png_with_transform(&drawing, &settings, width, height, region)
+        .map_err(|error| ToolError::internal(error.to_string()))
 }
 
 pub(super) fn render_schematic_comparison(

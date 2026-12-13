@@ -1967,6 +1967,17 @@ labels, and identify rotation/mirroring. `symbol_pin_numbers` and
 and yield a warning/partial result. Generic library previews without device
 context keep their upstream placeholder semantics.
 
+The PNG from `render` includes `images[0].mm_to_px`. The same field is
+available under `design_review.render.images[0]`. It is an affine matrix
+`[a,b,c,d,e,f]` in SVG order. For a symbol pin from `schematic_get` or a pad
+from `board_get` at `(x,y)` millimeters, the image coordinates are
+`(a*x + c*y + e, b*x + d*y + f)` pixels from the top left. The transform
+includes the fitted margin, Y direction, crop offsets and any bottom-side
+reflection. Apply no additional flip. Keep only points inside a requested
+crop. When displaying a resized PNG, scale the image and its overlay together.
+Use the transform returned with each image, since content changes can move
+the viewport even at the same image dimensions.
+
 
 ### Routing check categories and status
 

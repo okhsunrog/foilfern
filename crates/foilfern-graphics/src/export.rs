@@ -45,7 +45,9 @@ impl Default for GraphicsExport {
 impl GraphicsExport {
     /// Renders a drawing to a fixed-size PNG, fitting it without stretching.
     pub fn render_png(&self, page: &GraphicsPage, width: u32, height: u32) -> Result<Vec<u8>> {
-        self.render_png_with_bounds(&page.drawing, &page.settings, width, height, None)
+        Ok(self
+            .render_png_with_transform(&page.drawing, &page.settings, width, height, None)?
+            .0)
     }
 
     /// Renders every page at the same scale and origin using their union bounds.
@@ -78,6 +80,7 @@ impl GraphicsExport {
             })?;
         Ok(drawings.iter().map(move |drawing| {
             self.render_png_with_bounds(drawing, settings, width, height, bounds)
+                .map(|(png, _)| png)
         }))
     }
 
@@ -91,6 +94,24 @@ impl GraphicsExport {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>> {
+        Ok(self
+            .render_png_with_transform(drawing, settings, width, height, Some((min, max)))?
+            .0)
+    }
+
+    /// Also return the mapping from model millimeters (Y up) to PNG
+    /// pixels (Y down), including the page layout and letterboxing.
+    pub fn render_png_with_transform(
+        &self,
+        drawing: &Drawing,
+        settings: &GraphicsSettings,
+        width: u32,
+        height: u32,
+        region: Option<(Point, Point)>,
+    ) -> Result<(Vec<u8>, Affine)> {
+        let Some((min, max)) = region else {
+            return self.render_png_with_bounds(drawing, settings, width, height, None);
+        };
         let bounds = Rect::new(min.x.to_mm(), -max.y.to_mm(), max.x.to_mm(), -min.y.to_mm());
         if bounds.width() <= 0. || bounds.height() <= 0. {
             return Err(Error::Dimensions);
@@ -114,7 +135,7 @@ impl GraphicsExport {
         width: u32,
         height: u32,
         bounds: Option<Rect>,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, Affine)> {
         if width == 0 || height == 0 || u64::from(width) * u64::from(height) > self.max_pixels {
             return Err(Error::Dimensions);
         }
@@ -133,9 +154,19 @@ impl GraphicsExport {
         let c = settings.background;
         pixmap.fill(resvg::tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a));
         resvg::render(&tree, transform, &mut pixmap.as_mut());
-        pixmap
+        let png = pixmap
             .encode_png()
-            .map_err(|error| Error::Image(error.to_string()))
+            .map_err(|error| Error::Image(error.to_string()))?;
+        // The SVG viewBox uses millimeters. The SVG tree uses CSS pixels
+        // and the enclosing pixel transform fits that tree to the PNG.
+        let mm_to_px = Affine::translate((f64::from(transform.tx), f64::from(transform.ty)))
+            * Affine::scale_non_uniform(
+                f64::from(scale) * f64::from(tree.size().width()) / layout.width,
+                f64::from(scale) * f64::from(tree.size().height()) / layout.height,
+            )
+            * layout.transform
+            * Affine::FLIP_Y;
+        Ok((png, mm_to_px))
     }
 
     /// Native output names, resolved before any drawing or filesystem access.

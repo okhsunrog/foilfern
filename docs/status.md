@@ -101,7 +101,8 @@ the next task merely because their last paragraph once said "next".
   Placement packs reference labels and reports
   rejected poses with named obstacles. Existing labels can move together
   under one final geometry check per side. Output jobs can produce a
-  standalone interactive board and parts list.
+  standalone interactive board and parts list. PNGs from `render` and
+  `design_review` include a millimeter-to-pixel transform for overlays.
 - **Component acquisition and editing (2026-12-13, API 73):**
   [Batch acquisition](mcp-design.md#api-73--exact-acquisition-in-batches)
   prepares exact supplier, official KiCad and installed devices for placement.

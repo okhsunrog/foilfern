@@ -1648,7 +1648,8 @@ impl FoilfernMcp {
 
     #[tool(
         description = "Render a schematic page or a board side as PNG. Set image_region for a \
-                       schematic close-up in sheet millimeters. Target defaults to board if board or side is given."
+                       schematic close-up in sheet millimeters. Target defaults to board if board or side is given. \
+                       images[].mm_to_px maps model millimeters to PNG pixels in SVG matrix order."
     )]
     async fn render(
         &self,

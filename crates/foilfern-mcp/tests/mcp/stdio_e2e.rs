@@ -3149,9 +3149,12 @@ async fn stdio_design_preview_reports_resolved_erc_without_changing_approvals() 
     )
     .await;
     assert_ne!(render.is_error, Some(true));
+    let result = &render.structured_content.as_ref().unwrap()["result"];
+    assert_eq!(result["image_region"], preview["image_region"]);
+    // The requested 40 x 20 mm crop is centered inside 1600 x 1200 px.
     assert_eq!(
-        render.structured_content.unwrap()["result"]["image_region"],
-        preview["image_region"]
+        result["images"][0]["mm_to_px"],
+        json!([40.0, 0.0, 0.0, -40.0, -800.0, 600.0])
     );
     let live_png = render.content.iter().find_map(|content| match content {
         ContentBlock::Image(image) => Some(image),
@@ -5596,6 +5599,11 @@ async fn stdio_render_distinguishes_layer_overlay_from_bottom_view() {
         assert_eq!(metadata["target"], "board");
         assert_eq!(metadata["side"], side);
         assert_eq!(metadata["mirrored"], side == "bottom");
+        let [a, b, c, d, _, _]: [f64; 6] =
+            serde_json::from_value(metadata["mm_to_px"].clone()).unwrap();
+        assert_eq!((b, c), (0., 0.));
+        assert_eq!(a < 0., side == "bottom");
+        assert!(d < 0. && a.abs() == d.abs());
         assert_eq!(
             metadata["view_from"],
             if side == "bottom" { "bottom" } else { "top" }

@@ -234,6 +234,11 @@ circuits and interfaces. Inspect each group before adding the next one. The
 
 ## Check, inspect and save
 
+To mark pins on the review PNG, use the symbol pin positions from
+`schematic_get` and the SVG matrix in `design_review.render.images[0].mm_to_px`.
+For a close-up use `render` with `image_region` in sheet millimeters and its
+own `images[0].mm_to_px`. Both coordinates include the PNG margins.
+
 After `design_apply`, save and run `design_review` on each page. A clean
 ERC does not establish readability or datasheet correctness. Confirm the
 rendered circuit follows the requested flow, local components belong together,

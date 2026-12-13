@@ -332,6 +332,11 @@ fn design_review_extracts_one_png_without_overwriting_files() {
     assert_eq!(result["png_path"], json!(png));
     assert_eq!(result["unsaved_changes"], false);
     assert_eq!(result["page"], "Main");
+    // Empty page, 10 mm fallback with 20 px margins.
+    assert_eq!(
+        result["render"]["images"][0]["mm_to_px"],
+        json!([20.0, 0.0, 0.0, -20.0, 160.0, 120.0])
+    );
     let bytes = std::fs::read(&png).unwrap();
     assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert_eq!(

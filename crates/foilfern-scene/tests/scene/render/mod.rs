@@ -234,3 +234,98 @@ fn device_symbols_respect_hidden_pin_names_without_hiding_pad_numbers() {
     assert!(numbered > line);
     assert!(named > numbered);
 }
+
+#[test]
+fn mm_to_px_matches_drawn_centers_in_fitted_cropped_and_mirrored_images() {
+    use foilfern_core::types::Point;
+    use foilfern_scene::foilfern_canvas::{
+        Item, Layer, LayerId, Scene, Style,
+        kurbo::{Affine, Circle, Point as P},
+    };
+    use foilfern_scene::{
+        render_board_scene_with_transform, render_schematic_region_with_transform,
+        render_schematic_scene_with_transform,
+    };
+    let markers = [
+        (P::new(1.13, 9.84), [252, 50, 0]),
+        (P::new(16.74, 3.28), [12, 14, 244]),
+    ];
+    let place = |scene: &mut Scene| {
+        scene.clear();
+        for (i, (p, [r, g, b])) in markers.into_iter().enumerate() {
+            let layer = LayerId(1000 + i as u16);
+            scene.set_layer(layer, Layer::new(Color::from_rgba8(r, g, b, 255)));
+            scene.insert(Item::new(layer, Circle::new(p, 0.6), Style::fill()));
+        }
+    };
+    let check = |(image, map): (RgbaImage, Affine), mirrored: bool| {
+        let png = image.to_png().unwrap();
+        let image = image::load_from_memory(&png).unwrap().to_rgb8();
+        let [a, b, c, d, tx, ty] = map.as_coeffs();
+        assert_eq!((b, c, tx.fract(), ty.fract()), (0., 0., 0., 0.));
+        assert_eq!(a < 0., mirrored);
+        assert!(d < 0.);
+        for (p, color) in markers {
+            let (mut x, mut y, mut count) = (0., 0., 0.);
+            for (px, py, rgb) in image.enumerate_pixels() {
+                if rgb.0 == color {
+                    x += f64::from(px) + 0.5;
+                    y += f64::from(py) + 0.5;
+                    count += 1.;
+                }
+            }
+            assert!(count > 40., "Missing marker at {p:?}");
+            let actual = P::new(x / count, y / count);
+            let expected = map * p;
+            assert!(
+                actual.distance(expected) < 0.2,
+                "{actual:?} vs {expected:?}"
+            );
+        }
+    };
+    let (project, _) = open(&projects_dir().join("Nested Planes"));
+    let options = RenderOptions {
+        size: RenderSize::Fit {
+            width: 509,
+            height: 385,
+        },
+        margin: 19.2,
+        background: None,
+    };
+    let mut scene = SchematicScene::build(
+        &project,
+        project.schematics()[0].id(),
+        &ColorScheme::SCHEMATIC_LIGHT,
+    )
+    .unwrap();
+    place(scene.scene_mut());
+    check(
+        render_schematic_scene_with_transform(&scene, &options).unwrap(),
+        false,
+    );
+    check(
+        render_schematic_region_with_transform(
+            &scene,
+            Point::from_nm(-1_000_000, 1_000_000),
+            Point::from_nm(22_000_000, 12_000_000),
+            405,
+            353,
+        )
+        .unwrap(),
+        false,
+    );
+    for side in [BoardSide::Top, BoardSide::Bottom] {
+        let mut scene = BoardScene::build(
+            &project,
+            project.boards()[0].id(),
+            side,
+            &ColorScheme::BOARD_DARK,
+        )
+        .unwrap();
+        place(scene.scene_mut());
+        check(
+            render_board_scene_with_transform(&mut scene, &options).unwrap(),
+            side == BoardSide::Bottom,
+        );
+    }
+}

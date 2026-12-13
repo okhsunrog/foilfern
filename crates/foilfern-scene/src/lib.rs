@@ -57,8 +57,9 @@ pub use error::{Error, Result};
 pub use footprint::{FootprintScene, FootprintSceneObject};
 pub use render::{
     MAX_IMAGE_SIZE, RenderOptions, RenderSize, RgbaImage, render_board_comparison,
-    render_board_png, render_board_scene, render_scene, render_schematic_png,
-    render_schematic_region, render_schematic_scene, visible_bounds,
+    render_board_png, render_board_scene, render_board_scene_with_transform, render_scene,
+    render_schematic_png, render_schematic_region, render_schematic_region_with_transform,
+    render_schematic_scene, render_schematic_scene_with_transform, visible_bounds,
 };
 pub use schematic::{SchematicObject, SchematicScene};
 pub use schematic_metrics::{

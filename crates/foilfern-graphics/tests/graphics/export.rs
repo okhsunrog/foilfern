@@ -303,3 +303,60 @@ fn reviewed_file_names_follow_native_page_numbering() {
         names
     );
 }
+
+#[test]
+fn mm_to_px_includes_svg_page_layout_and_crop_letterboxing() {
+    let mut page = page();
+    page.drawing = Drawing::new();
+    let markers = [
+        (kurbo::Point::new(-3.1, 4.9), [205, 2, 2]),
+        (kurbo::Point::new(12.4, -7.3), [0, 9, 180]),
+    ];
+    for (p, [r, g, b]) in markers {
+        page.drawing.area(
+            kurbo::Circle::new(p, 0.8).to_path(0.001),
+            Some(Color::rgb(r, g, b)),
+        );
+    }
+    page.settings.rotate = true;
+    page.settings.mirror = true;
+    page.settings.margins = [2., 5., 4., 3.];
+    let exporter = GraphicsExport::default();
+    for region in [
+        None,
+        Some((
+            Point::from_nm(-5_000_000, -10_000_000),
+            Point::from_nm(23_000_000, 9_000_000),
+        )),
+    ] {
+        let (png, map) = exporter
+            .render_png_with_transform(&page.drawing, &page.settings, 512, 413, region)
+            .unwrap();
+        let plain = match region {
+            Some((min, max)) => {
+                exporter.render_region_png(&page.drawing, &page.settings, min, max, 512, 413)
+            }
+            None => exporter.render_png(&page, 512, 413),
+        }
+        .unwrap();
+        assert_eq!(png, plain);
+        let image = image::load_from_memory(&png).unwrap().to_rgba8();
+        for (p, [r, g, b]) in markers {
+            let mut center = kurbo::Vec2::ZERO;
+            let mut count = 0.;
+            for (x, y, pixel) in image.enumerate_pixels() {
+                if pixel.0 == [r, g, b, 255] {
+                    center += kurbo::Vec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                    count += 1.;
+                }
+            }
+            assert!(count > 40.);
+            let center = (center / count).to_point();
+            let expected = map * p;
+            assert!(
+                center.distance(expected) < 0.2,
+                "{center:?} vs {expected:?}"
+            );
+        }
+    }
+}

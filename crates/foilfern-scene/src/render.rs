@@ -2,7 +2,7 @@
 //! MCP `render` tool and tests). No upstream counterpart (upstream exports
 //! images through `GraphicsExport` with Qt).
 
-use foilfern_canvas::kurbo::Rect;
+use foilfern_canvas::kurbo::{Affine, Rect};
 use foilfern_canvas::peniko::Color;
 use foilfern_canvas::{CpuRenderer, CpuRendererSettings, Renderer, Scene, View};
 use foilfern_core::project::{BoardId, Project, SchematicId};
@@ -196,13 +196,23 @@ pub fn render_schematic_scene(
     scene: &SchematicScene,
     options: &RenderOptions,
 ) -> Result<RgbaImage> {
-    render_scene(
+    Ok(render_schematic_scene_with_transform(scene, options)?.0)
+}
+
+/// Render and return the same millimeter-to-pixel transform as the CPU
+/// renderer, including its rounding of the translation to whole pixels.
+pub fn render_schematic_scene_with_transform(
+    scene: &SchematicScene,
+    options: &RenderOptions,
+) -> Result<(RgbaImage, Affine)> {
+    let (image, view) = render_scene_with_view(
         scene.scene(),
         scene.content_bounds(),
         false,
         options.background.unwrap_or(scene.background()),
         options,
-    )
+    )?;
+    Ok((image, view.snapped_device_transform().0))
 }
 
 /// Renders a schematic region in sheet coordinates. Pixels outside the
@@ -214,6 +224,18 @@ pub fn render_schematic_region(
     width: u32,
     height: u32,
 ) -> Result<RgbaImage> {
+    Ok(render_schematic_region_with_transform(scene, min, max, width, height)?.0)
+}
+
+/// Render a letterboxed sheet region and map sheet millimeters to pixels
+/// of the complete image, including the offset of the requested region.
+pub fn render_schematic_region_with_transform(
+    scene: &SchematicScene,
+    min: Point,
+    max: Point,
+    width: u32,
+    height: u32,
+) -> Result<(RgbaImage, Affine)> {
     let bounds = Rect::new(min.x.to_mm(), min.y.to_mm(), max.x.to_mm(), max.y.to_mm());
     if bounds.width() <= 0. || bounds.height() <= 0. {
         return Err(Error::InvalidRegion);
@@ -251,7 +273,7 @@ pub fn render_schematic_region(
             row[right..].fill(rgba);
         }
     }
-    Ok(image)
+    Ok((image, view.snapped_device_transform().0))
 }
 
 /// Renders a board seen from `side` with the default color scheme
@@ -269,16 +291,26 @@ pub fn render_board_png(
 
 /// Renders a board scene into an image, fitted to its content.
 pub fn render_board_scene(scene: &mut BoardScene, options: &RenderOptions) -> Result<RgbaImage> {
+    Ok(render_board_scene_with_transform(scene, options)?.0)
+}
+
+/// Render and map board millimeters to pixels, including the horizontal
+/// reflection for a bottom view.
+pub fn render_board_scene_with_transform(
+    scene: &mut BoardScene,
+    options: &RenderOptions,
+) -> Result<(RgbaImage, Affine)> {
     let background = options.background.unwrap_or(scene.background());
     // Hole fills are painted with the background color.
     scene.set_background(background);
-    render_scene(
+    let (image, view) = render_scene_with_view(
         scene.scene(),
         scene.content_bounds(),
         scene.side() == BoardSide::Bottom,
         background,
         options,
-    )
+    )?;
+    Ok((image, view.snapped_device_transform().0))
 }
 
 /// Render board candidates against one common board-coordinate viewport.

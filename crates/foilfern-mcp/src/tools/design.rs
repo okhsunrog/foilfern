@@ -1484,7 +1484,8 @@ fn prepare_one(
         output.images = images;
         output
     } else {
-        let image = super::output::render_schematic_preview(&project, schematic, 1600, 1200, None)?;
+        let (image, _) =
+            super::output::render_schematic_preview(&project, schematic, 1600, 1200, None)?;
         ToolOutput::new(summary, payload)?.image(image)
     };
     if let Some(images) = board_images {
