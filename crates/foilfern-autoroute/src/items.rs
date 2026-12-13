@@ -299,3 +299,47 @@ fn envelope(core: &Core) -> AABB<[i64; 2]> {
     let (lo, hi) = core.bounds();
     AABB::from_corners([lo.x, lo.y], [hi.x, hi.y])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn segment(x: i64, y: i64, length: i64, route: Option<RouteId>) -> Item {
+        Item {
+            core: Core::Segment(P::new(x, y), P::new(x + length, y + length)),
+            net: 0,
+            layers: 1,
+            copper_clearance: Some(200_000.0),
+            trace_keep: Some(300_000.0),
+            via_keep_other: Some(300_000.0),
+            via_keep_own: None,
+            route,
+        }
+    }
+
+    #[test]
+    fn insert_and_rip_up_after_bulk_loading_board_obstacles() {
+        // Mixed-depth bulk loads in rstar 0.13 could panic on insertion
+        // before the router ever had a chance to check the resulting path.
+        // Exercise the sizes around georust/rstar#256 with integer envelopes.
+        for count in [25, 26, 27, 97, 111, 385] {
+            let obstacles = (0..count)
+                .map(|i| segment(i % 20 * 1_000_000, i / 20 * 1_000_000, 500_000, None))
+                .collect();
+            let mut items = Items::new(vec![], obstacles, vec![200_000.0], 200_000.0);
+            for i in 0..50 {
+                let at = i * 300_000;
+                let id = items.insert(segment(at, at, 100_000, Some(0)));
+                let point = P::new(at, at);
+                let indexed =
+                    |items: &Items| items.candidates(point, point, 0.0).any(|(j, _)| j == id);
+                assert!(indexed(&items));
+                if i % 3 == 2 {
+                    items.remove(id);
+                    assert!(!indexed(&items));
+                }
+            }
+            assert_eq!(items.iter().count(), count as usize + 34);
+        }
+    }
+}

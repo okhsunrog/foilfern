@@ -3187,7 +3187,7 @@ version = "0.1.0"
 dependencies = [
  "foilfern-core",
  "foilfern-i18n",
- "rstar 0.13.0",
+ "rstar 0.14.0",
  "static_assertions",
  "thiserror 2.0.21",
 ]

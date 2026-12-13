@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 foilfern-core = { version = "0.1.0", path = "../foilfern-core" }
 foilfern-i18n = { version = "0.1.0", path = "../foilfern-i18n" }
-rstar = "0.13.0"
+rstar = "0.14.0"
 static_assertions = "1.1.0"
 thiserror = "2.0.21"
 
