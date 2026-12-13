@@ -330,7 +330,9 @@ def automatic(doc):
 
 def with_rotations(tasks):
     expanded = tasks.copy()
-    for name in ("clock", "buck", "bank"):
+    for name in ("clock", "buck", "bank", "power"):
+        if name not in tasks:
+            continue
         doc, target = tasks[name]
         for angle in (90, 180, 270):
             variant = deepcopy(doc)
@@ -366,7 +368,7 @@ def main():
     parser.add_argument(
         "--rotations",
         action="store_true",
-        help="Also rotate the fixed IC in clock, buck and bank. Requires --auto-layout.",
+        help="Also rotate the fixed IC in clock, buck, bank and optional power. Requires --auto-layout.",
     )
     parser.add_argument(
         "--patch",

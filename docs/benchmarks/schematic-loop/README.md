@@ -498,7 +498,7 @@ uv run --no-project python prepare.py "$bin" "$lib" "$TMPDIR/after" power
 ```
 
 Use the blind protocol above with `--task power` and `--events`. The
-rotation flag continues to rotate clock, buck and bank only. Omitting
+rotation flag also rotates power when included. Omitting
 `--power` keeps the original fixed suite comparable.
 
 One fresh isolated gpt-6.3-astra session per version, medium reasoning,

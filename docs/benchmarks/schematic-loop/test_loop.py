@@ -23,6 +23,13 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(len(doc["add_components"]), 15)
         self.assertEqual(len(nets), 15)
         self.assertEqual(len(nets["GND"]), 10)
+        variants = with_rotations({"power": (doc, nets)})
+        self.assertEqual(len(variants), 4)
+        for angle in (90, 180, 270):
+            variant, target = variants[f"power-{angle}"]
+            self.assertEqual(variant["add_components"]["U2"]["rotation"], angle)
+            self.assertEqual(nets, target)
+        self.assertNotIn("rotation", doc["add_components"]["U2"])
         self.assertEqual(measure(doc)["positions"], 1)
         buck, expected_nets = scenarios(True)["buck"]
         for name in ("C23", "L4"):
