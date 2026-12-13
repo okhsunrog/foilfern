@@ -143,9 +143,9 @@ the next task merely because their last paragraph once said "next".
   footprint pad must be selected. Assembly tolerances require separate review.
   [Per-segment widths](mcp-design.md#widen-a-path-after-a-narrow-escape)
   let a single continuous trace widen once clear of a fine-pitch pad.
-  [Plane avoidance](mcp-design.md#keep-signal-routes-away-from-power-planes)
+  [Plane and courtyard avoidance](mcp-design.md#keep-signal-routes-away-from-power-planes)
   projects selected outlines onto all routing layers for one search.
-  Access probes identify blocking planes by UUID.
+  Access probes identify the blocking plane or footprint shape and instance.
 - **SMT pad fanouts (2026-12-13, API 78)** —
   [Route named pads through vias](mcp-design.md#escape-smt-pads-through-vias)
   with an optional exit on another layer and builtin continuation. Trial

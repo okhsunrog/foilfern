@@ -232,6 +232,127 @@ fn pad_apertures_refuse_unselected_shared_pads_and_invalid_offsets() {
 }
 
 #[test]
+fn courtyard_avoidance_follows_a_bottom_device_and_reports_the_blocker() {
+    use foilfern_mcp::tools::layout::board_get;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    schematic_edit::component_add(
+        &mut session,
+        args(json!({"part":"R-0805","designator":"R3","value":"1k"})),
+    )
+    .unwrap();
+    let before = board_value(&session);
+    for name in ["missing", "R3"] {
+        assert!(
+            routing::routing_prepare(
+                &mut session,
+                args(json!({
+                    "nets":["A"],"avoid_courtyards":[name]
+                }))
+            )
+            .is_err(),
+            "{name}"
+        );
+    }
+    assert_eq!(board_value(&session), before);
+    // The resistor is on the other side. Rotating its courtyard makes
+    // the long axis extend along Y across the direct path of A.
+    board_edit::device_place(
+        &mut session,
+        args(json!({"component":"R3","position":{"x":10,"y":10},"side":"bottom","rotation":90})),
+    )
+    .unwrap();
+    let before = board_get(&session, Default::default()).unwrap().result;
+    let device = before["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["designator"] == "R3")
+        .unwrap();
+    let id = &device["component"];
+    let result = routing::routing_diagnose(
+        &session,
+        args(json!({
+            "net":"A","probe_length":4.8,"avoid_courtyards":["R3",id]
+        })),
+    )
+    .unwrap()
+    .result;
+    for endpoint in result["endpoints"].as_array().unwrap() {
+        assert!(
+            endpoint["straight_probes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|probe| {
+                    let obj = &probe["blocker"]["object"];
+                    probe["layer"] == "top_cu"
+                        && obj["kind"] == "courtyard"
+                        && &obj["device_uuid"] == id
+                        && obj["uuid"].is_string()
+                }),
+            "{endpoint:#}"
+        );
+    }
+    let direct =
+        routing::routing_prepare(&mut session, args(json!({"nets":["A"],"layers":["top"]})))
+            .unwrap()
+            .result;
+    let options = json!({"nets":["A"],"layers":["top"],"avoid_courtyards":[id]});
+    let protected = routing::routing_prepare(&mut session, args(options.clone()))
+        .unwrap()
+        .result;
+    assert_eq!(protected["validation"]["acceptable"], true, "{protected:#}");
+    assert_eq!(protected["routing"]["routed"], 1);
+    assert!(
+        protected["routing"]["traces"].as_u64().unwrap()
+            > direct["routing"]["traces"].as_u64().unwrap()
+    );
+    // Resolve the courtyard after the candidate's placement change.
+    let job = routing::prepare_copper_job(
+        &session,
+        args(json!({
+            "placements":[{"component":"R3","position":{"x":10,"y":16}}],
+            "route":options
+        })),
+    )
+    .unwrap();
+    let moved = routing::finish_prepare(&mut session, routing::run_job(job).unwrap())
+        .unwrap()
+        .result;
+    assert_eq!(
+        moved["route"]["routing"]["traces"],
+        direct["routing"]["traces"]
+    );
+    assert_eq!(
+        board_get(&session, Default::default()).unwrap().result,
+        before
+    );
+    routing::routing_apply(
+        &mut session,
+        args(json!({"candidate":protected["candidate"]})),
+    )
+    .unwrap();
+    let after = board_get(&session, Default::default()).unwrap().result;
+    assert_eq!(after["devices"], before["devices"]);
+    assert!(
+        after["traces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["net"] == "A")
+            .flat_map(|t| [&t["from"], &t["to"]])
+            .any(|end| !(8.4..=11.6).contains(&end["position"]["y"].as_f64().unwrap()))
+    );
+    write::undo_redo(&mut session, Default::default(), false).unwrap();
+    assert_eq!(
+        board_get(&session, Default::default()).unwrap().result,
+        before
+    );
+}
+
+#[test]
 fn avoided_plane_outlines_protect_other_layers_and_explain_detours() {
     let temp = tempfile::tempdir().unwrap();
     let mut session = board_session(temp.path());

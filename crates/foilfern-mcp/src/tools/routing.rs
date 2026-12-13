@@ -7,7 +7,7 @@ use foilfern_core::project::{BoardId, Mutation, PlaneId, Project};
 use foilfern_core::types::{Point, Uuid};
 use foilfern_editor::ProjectEditor;
 use foilfern_editor::commands::{
-    Autoroute, ConnectLocalVia, NetRef, PadNeckDown, RoutingOrder, StitchPlaneIsland,
+    Autoroute, ComponentRef, ConnectLocalVia, NetRef, PadNeckDown, RoutingOrder, StitchPlaneIsland,
 };
 use foilfern_editor::routing_service::{
     RegionalRoutingRequest, RoutingCandidate, RoutingCandidateDetails, RoutingCandidateInfo,
@@ -80,6 +80,9 @@ pub struct RoutingPrepareArgs {
     /// Net names/UUIDs whose plane outlines grid routes and vias must avoid on all layers.
     #[serde(default)]
     pub avoid_plane_nets: Vec<String>,
+    /// Placed component designators/UUIDs whose courtyards new routes and vias must avoid on all layers.
+    #[serde(default)]
+    pub avoid_courtyards: Vec<String>,
     #[serde(default)]
     /// Reject if the current live revision differs.
     pub expected_revision: Option<u64>,
@@ -329,6 +332,12 @@ fn net_refs(project: &Project, keys: &[String]) -> ToolResult<Vec<NetRef>> {
         .collect()
 }
 
+fn component_refs(project: &Project, keys: &[String]) -> ToolResult<Vec<ComponentRef>> {
+    keys.iter()
+        .map(|key| crate::resolve::component(project, key).map(|(id, _)| ComponentRef::Id(id)))
+        .collect()
+}
+
 fn via_cost(value: Option<f64>) -> ToolResult<Option<foilfern_core::types::Length>> {
     value
         .map(|value| board_edit::unsigned(value, "via_cost").map(|length| length.get()))
@@ -358,6 +367,7 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
     command.congestion_history = args.congestion_history;
     command.critical_nets = net_refs(project, &args.critical_nets)?;
     command.avoid_plane_nets = net_refs(project, &args.avoid_plane_nets)?;
+    command.avoid_courtyards = component_refs(project, &args.avoid_courtyards)?;
     Ok(command)
 }
 
@@ -887,6 +897,9 @@ pub struct RoutingDiagnoseArgs {
     /// Project these nets' plane outlines onto all layers when probing access.
     #[serde(default)]
     pub avoid_plane_nets: Vec<String>,
+    /// Project these components' courtyards onto all layers when probing access.
+    #[serde(default)]
+    pub avoid_courtyards: Vec<String>,
     /// Carry obstacle-aware retry into suggested regional routing requests.
     #[serde(default)]
     pub detour_search: bool,
@@ -935,6 +948,7 @@ pub fn routing_diagnose(session: &Session, args: RoutingDiagnoseArgs) -> ToolRes
     options.via_cost = via_cost(args.via_cost)?;
     options.pad_escape = args.pad_escape;
     options.avoid_plane_nets = net_refs(p, &args.avoid_plane_nets)?;
+    options.avoid_courtyards = component_refs(p, &args.avoid_courtyards)?;
     options.detour_search = args.detour_search;
     let extracted = extract_problem(p, board, &options, Some(&[net].into_iter().collect()))?;
     let problem = &extracted.problem;
@@ -1162,6 +1176,9 @@ pub struct RoutingEditRouteArgs {
     /// Net names/UUIDs whose plane outlines grid routes and vias must avoid on all layers.
     #[serde(default)]
     pub avoid_plane_nets: Vec<String>,
+    /// Placed component designators/UUIDs whose courtyards grid routes and vias must avoid on all layers.
+    #[serde(default)]
+    pub avoid_courtyards: Vec<String>,
 }
 
 impl RoutingEditRouteArgs {
@@ -1191,6 +1208,7 @@ impl RoutingEditRouteArgs {
         command.congestion_history = self.congestion_history;
         command.critical_nets = net_refs(project, &self.critical_nets)?;
         command.avoid_plane_nets = net_refs(project, &self.avoid_plane_nets)?;
+        command.avoid_courtyards = component_refs(project, &self.avoid_courtyards)?;
         Ok(command)
     }
 }

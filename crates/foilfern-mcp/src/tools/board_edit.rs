@@ -1492,6 +1492,7 @@ pub(crate) fn builtin_command(
         order: None,
         critical_nets: Vec::new(),
         avoid_plane_nets: Vec::new(),
+        avoid_courtyards: Vec::new(),
         region: None,
     })
 }

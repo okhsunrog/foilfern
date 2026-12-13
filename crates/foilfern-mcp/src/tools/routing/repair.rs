@@ -522,6 +522,7 @@ pub(super) fn suggest(
                 "via_cost":options.via_cost.map(|value| value.to_mm()),
                 "pad_escape":options.pad_escape,
                 "avoid_plane_nets":options.avoid_plane_nets,
+                "avoid_courtyards":options.avoid_courtyards,
                 "search_evidence":true,
                 "detour_search": options.detour_search,
             },

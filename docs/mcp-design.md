@@ -1504,18 +1504,30 @@ target board. Selecting a board-wide reference plane can block all routes.
   "nets": ["SDA", "SCL"],
   "layers": ["top_cu", "in2_cu"],
   "avoid_plane_nets": ["SW1", "SW2"],
+  "avoid_courtyards": ["L1"],
   "pad_escape": true,
   "grid_pitch": 0.125
 }
 ```
 
-The option applies to `routing_prepare`, comparisons, staged routing and the
+Use `avoid_courtyards` to protect the space under a part, including the gap
+between its pads. Supply designators or component instance UUIDs. The grid
+search projects each footprint courtyard polygon and circle through the
+board, using the candidate placement, rotation and side. Each shape
+encloses a solid area. The usual routing clearance applies outside the
+boundary. Select parts whose own connections are already in place, since
+new routes cannot reach pads inside those areas. The tool rejects missing
+or unplaced parts and footprints with no courtyard. An existing copper
+plane and a component can be protected independently.
+
+Both options apply to `routing_prepare`, comparisons, staged routing and the
 `route` continuation of copper or placement edits. In `routing_diagnose`,
 a straight probe blocked by an avoided plane reports its UUID with
-`object.kind` set to `plane`. The setting is local to the search. It leaves
-existing copper, explicit edits and board rules unchanged. Omit the list
-for normal refill around new routes. Check the finished fills and return
-paths after routing.
+`object.kind` set to `plane`. For a courtyard it reports `courtyard`,
+the shape UUID and the placed instance's `device_uuid`. These settings
+are local to the search. They leave existing copper, explicit edits and
+board rules unchanged. Omit both lists for ordinary routing. Check the
+finished fills and return paths after routing.
 
 #### Widen a path after a narrow escape
 

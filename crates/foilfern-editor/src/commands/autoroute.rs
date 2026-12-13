@@ -37,7 +37,7 @@ use foilfern_autoroute::{
 use foilfern_core::geometry::{
     NonEmptyPath, PadGeometry, Path, TraceAnchor, Via, ZoneLayers, ZoneRules,
 };
-use foilfern_core::project::board::drc::{BoardDrcData, DrcHole, DrcPad, DrcStrokeText};
+use foilfern_core::project::board::drc::{BoardDrcData, DrcDevice, DrcHole, DrcPad, DrcStrokeText};
 use foilfern_core::project::board::{AirWire, Board, BoardAirWiresBuilder};
 use foilfern_core::project::{BoardId, ComponentInstanceId, NetSignalId, Project};
 use foilfern_core::types::{Layer, Length, MaskConfig, Point, PositiveLength, Uuid};
@@ -45,7 +45,7 @@ use foilfern_core::utils::transform::Transform;
 use foilfern_i18n::tr;
 
 use super::board::{AddTrace, TraceEndpoint, add_via_connected, centered_smt_diameter};
-use super::{NetRef, resolve};
+use super::{ComponentRef, NetRef, resolve};
 use crate::editor::{Command, Transaction};
 use crate::error::{Error, Result};
 use foilfern_core::project::board_requirements::{Check, Requirements, Severity};
@@ -143,6 +143,10 @@ pub struct Autoroute {
     /// nets' planes on all layers, including the space below switch nodes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid_plane_nets: Vec<NetRef>,
+    /// Project these placed components' courtyards onto every copper layer
+    /// for new grid routes, including through vias.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avoid_courtyards: Vec<ComponentRef>,
     /// Limits new copper to a rectangular region.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<RoutingBounds>,
@@ -632,6 +636,7 @@ pub enum RoutingObjectKind {
     StrokeText,
     Zone,
     Plane,
+    Courtyard,
 }
 
 /// Identity of routing geometry in the board or its placed footprint.
@@ -1091,6 +1096,62 @@ impl Builder<'_> {
         }
     }
 
+    /// Use the actual footprint after placement edits. In particular, two
+    /// separated power pads do not describe the body of an inductor.
+    fn avoid_courtyard(&mut self, device: &DrcDevice) -> Result<()> {
+        let transform = device.transform();
+        let mut found = false;
+        let mut block = |shape, uuid, half_stroke| {
+            let mut obstacle = Obstacle::keepout(shape, LayerScope::All);
+            obstacle.clearance = Some(self.problem.rules.clearance + half_stroke);
+            self.add_obstacle(
+                obstacle,
+                RoutingObject::new(RoutingObjectKind::Courtyard, uuid, Some(device.uuid)),
+            );
+            found = true;
+        };
+        for polygon in &device.polygons {
+            if !polygon.layer.is_package_courtyard() {
+                continue;
+            }
+            // Like Polygon::path_for_rendering, courtyard paths enclose an
+            // area even when the last vertex is not a copy of the first.
+            let mut path = transform.map(&polygon.path);
+            path.close();
+            let points = polygon_points(&path);
+            if points.len() < 3 {
+                return Err(Error::InvalidArgument(format!(
+                    "Incomplete courtyard polygon {} on '{}'.",
+                    polygon.uuid, device.cmp_instance_name
+                )));
+            }
+            block(
+                Shape::Polygon(points),
+                polygon.uuid,
+                *polygon.line_width / 2,
+            );
+        }
+        for circle in &device.circles {
+            if circle.layer.is_package_courtyard() {
+                block(
+                    Shape::Circle {
+                        center: transform.map(&circle.center),
+                        diameter: circle.diameter,
+                    },
+                    circle.uuid,
+                    *circle.line_width / 2,
+                );
+            }
+        }
+        if !found {
+            return Err(Error::InvalidArgument(format!(
+                "No courtyard to avoid for '{}'.",
+                device.cmp_instance_name
+            )));
+        }
+        Ok(())
+    }
+
     fn add_keepout(
         &mut self,
         rules: ZoneRules,
@@ -1261,6 +1322,20 @@ fn extract_with_branches(
     builder.problem.region = region;
     if !options.avoid_plane_nets.is_empty() {
         builder.avoid_planes(p, b, &options.avoid_plane_nets)?;
+    }
+    let protected = options
+        .avoid_courtyards
+        .iter()
+        .map(|component| resolve::component(p, component))
+        .collect::<Result<BTreeSet<_>>>()?;
+    for component in protected {
+        let device = data.devices.get(&component.0).ok_or_else(|| {
+            Error::InvalidArgument(format!(
+                "Cannot avoid the courtyard of '{}': component is not placed on this board.",
+                resolve::component_name(p, component)
+            ))
+        })?;
+        builder.avoid_courtyard(device)?;
     }
 
     // Board items.
