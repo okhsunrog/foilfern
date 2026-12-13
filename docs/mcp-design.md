@@ -2569,7 +2569,13 @@ when the host permits uploads.
   text layer once, then renders only missing pages with nonblank text, in
   contiguous groups. `stats.extract_calls` counts document attempts and
   `stats.extracted_pages` counts published pages. Both are separate from
-  `ocr_calls` and `ocr_pages`. Repeat the request if the budget ran out.
+  `ocr_calls` and `ocr_pages`. A shared limit produces one warning per call.
+  `stats.extract_deferred` counts documents with work left due to the local
+  cap, including partially processed ones. Repeat local extraction while
+  this count is positive and the call made progress. `stats.ocr_deferred`
+  counts documents affected by the OCR cap or a disabled host budget.
+  `stats.needs_ocr` counts documents with that final status. A partial
+  result alone is insufficient reason to retry or enable paid OCR.
 - `details[].missing_page_count` and `missing_pages` give the total and
   first 20 unindexed page numbers. `needs_ocr` means a completed local
   pass found no text for the remaining pages. An unchanged document will

@@ -17,8 +17,11 @@ struct Stats {
     restored: usize,
     extract_calls: usize,
     extracted_pages: usize,
+    extract_deferred: usize,
+    needs_ocr: usize,
     ocr_calls: usize,
     ocr_pages: usize,
+    ocr_deferred: usize,
     ready: usize,
     pages: u64,
     images: usize,
@@ -304,8 +307,7 @@ impl Sync<'_> {
             && !needs_ocr
         {
             if self.local_remaining == 0 {
-                self.warnings
-                    .push(format!("{}: Local page budget exhausted.", source.id));
+                self.stats.extract_deferred += 1;
             } else {
                 match self.local_pages(&source, &bytes, count, &scan) {
                     Ok(selection) => {
@@ -314,8 +316,7 @@ impl Sync<'_> {
                             scan = catalog::scan(self.root, files.clone(), count, old)?;
                         }
                         if selection.limited {
-                            self.warnings
-                                .push(format!("{}: Local page budget exhausted.", source.id));
+                            self.stats.extract_deferred += 1;
                         } else {
                             needs_ocr = true;
                         }
@@ -329,10 +330,7 @@ impl Sync<'_> {
             for pages in missing.chunks(500) {
                 let take = pages.len().min(self.remaining as usize);
                 if take == 0 {
-                    self.warnings.push(format!(
-                        "{}: OCR disabled or page budget exhausted.",
-                        source.id
-                    ));
+                    self.stats.ocr_deferred += 1;
                     break;
                 }
                 let limited = take < pages.len();
@@ -364,8 +362,7 @@ impl Sync<'_> {
                 files.push((markdown, 0));
                 scan = catalog::scan(self.root, files.clone(), count, old)?;
                 if limited {
-                    self.warnings
-                        .push(format!("{}: OCR page budget exhausted.", source.id));
+                    self.stats.ocr_deferred += 1;
                     break;
                 }
             }
@@ -403,6 +400,8 @@ impl Sync<'_> {
         self.stats.images += entry.files.iter().map(|f| f.images.len()).sum::<usize>();
         if status == "ready" {
             self.stats.ready += 1;
+        } else if status == "needs_ocr" {
+            self.stats.needs_ocr += 1;
         }
         self.seen.insert(entry.sha256.clone(), entry.clone());
         Ok((entry, missing))
@@ -607,6 +606,17 @@ pub(super) fn run(target: Target, args: SyncArgs) -> ToolResult<ToolOutput> {
         }
     }
     index.save(&root)?;
+    // The per-document details already list missing pages. Report the shared
+    // budget once so callers can tell a continuable batch from a textless PDF.
+    if job.stats.extract_deferred != 0 {
+        job.warnings.push(
+            "Local page budget exhausted. Repeat docs_sync with extract_missing for deferred documents.".into(),
+        );
+    }
+    if job.stats.ocr_deferred != 0 {
+        job.warnings
+            .push("OCR disabled or page budget exhausted.".into());
+    }
     let partial = job.stats.ready < total || !missing.is_empty() || !job.warnings.is_empty();
     let out = ToolOutput::new(
         format!(

@@ -250,6 +250,8 @@ fn empty_layer_does_not_consume_render_budget_or_spin_on_resync() {
     let doc = &report["result"]["details"][0];
     assert_eq!(doc["status"], "needs_ocr", "{report}");
     assert_eq!(doc["missing_page_count"], 24);
+    assert_eq!(report["result"]["stats"]["needs_ocr"], 1);
+    assert_eq!(report["result"]["stats"]["extract_deferred"], 0);
     assert_eq!(doc["missing_pages"].as_array().unwrap().len(), 20);
     assert_eq!(doc["ocr"], json!([]));
     let repeated = call(base, "docs_sync", args, 99);
@@ -295,4 +297,55 @@ fn extraction_does_not_publish_siblings_on_figure_conflict() {
     assert_eq!(fs::read_to_string(existing).unwrap(), "Existing annotation");
     assert!(!dir.join("page-001.png").exists());
     assert!(!project.join("docs/ocr/sheet.md").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn one_budget_warning_counts_partial_and_unstarted_documents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let project = base.join("project");
+    for id in ["part1", "part2", "part3"] {
+        pdf(&project, id, 2);
+    }
+    fake_extractors(base, "Text A\x0cText B\x0c");
+    let first = call(
+        base,
+        "docs_sync",
+        json!({"directory":project,"extract_missing":true,"max_extract_pages":1}),
+        10,
+    );
+    assert_eq!(first["outcome"], "partial", "{first}");
+    assert_eq!(first["warnings"].as_array().unwrap().len(), 1, "{first}");
+    let stats = &first["result"]["stats"];
+    assert_eq!(stats["extract_deferred"], 3);
+    assert_eq!(stats["extract_calls"], 1);
+    assert_eq!(stats["needs_ocr"], 0);
+    assert_eq!(stats["ocr_deferred"], 0);
+    let details = first["result"]["details"].as_array().unwrap();
+    assert_eq!(details.len(), 3);
+    assert_eq!(details[0]["missing_pages"], json!([2]));
+    assert_eq!(details[1]["missing_pages"], json!([1, 2]));
+    let disabled = call(
+        base,
+        "docs_sync",
+        json!({"directory":project,"ocr_missing":true}),
+        0,
+    );
+    assert_eq!(
+        disabled["warnings"].as_array().unwrap().len(),
+        1,
+        "{disabled}"
+    );
+    assert_eq!(disabled["result"]["stats"]["ocr_deferred"], 3);
+    assert_eq!(disabled["result"]["stats"]["ocr_calls"], 0);
+    let complete = call(
+        base,
+        "docs_sync",
+        json!({"directory":project,"extract_missing":true}),
+        10,
+    );
+    assert_eq!(complete["outcome"], "complete", "{complete}");
+    assert_eq!(complete["result"]["stats"]["extract_deferred"], 0);
+    assert_eq!(complete["result"]["stats"]["ready"], 3);
 }
