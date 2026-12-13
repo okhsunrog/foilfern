@@ -32,6 +32,7 @@ use crate::session::Session;
 use crate::tools::write::Written;
 use crate::{resolve, units, units::PointMm, views};
 
+mod auto_layout;
 mod board_layout;
 mod erc;
 mod no_connect;
@@ -182,6 +183,11 @@ pub struct DesignDocument {
     place_text: Option<text_placement::PlaceText>,
     /// Bounded row/column placement of bound or newly added components.
     block: Option<SchematicBlock>,
+    /// Infer anchors, local wires and missing nets from add_components.connections.
+    /// Give one fixed IC a position. Supports GND shunts and one series part.
+    /// Omit anchors, wire_groups and support coordinates.
+    #[serde(default)]
+    auto_layout: bool,
     /// Place newly added components beside pins of placed parts, for example
     /// a decoupling capacitor at an IC supply pin. Applied in order, only when
     /// the component is created; replay keeps later moves.
@@ -191,7 +197,7 @@ pub struct DesignDocument {
     board_layout: Option<board_layout::BoardLayout>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PinAnchor {
     /// add_components key of the part to place. Omit its position; it must not
@@ -519,6 +525,7 @@ pub(crate) struct PreparedPreview {
     source_library: Arc<dyn LibraryElementSource>,
     preview: DesignPreview,
     output: ToolOutput,
+    score: auto_layout::Score,
 }
 
 /// Synchronous entry point for clients which already own the session lock.
@@ -556,10 +563,77 @@ pub(crate) fn prepare(
         source_project,
         source_library,
         snapshot,
-        document: doc,
+        document: mut doc,
     } = job;
+    if !doc.auto_layout {
+        return prepare_one(
+            source_project,
+            source_library,
+            snapshot,
+            &mut doc,
+            false,
+            checkpoint,
+        );
+    }
+    let plans = auto_layout::infer(&mut doc)?;
+    let mut best: Option<PreparedPreview> = None;
+    let mut evidence = Vec::new();
+    let mut selected = 0;
+    let mut error = None;
+    let mut snapshot = Some(snapshot);
+    let count = plans.len();
+    for (index, plan) in plans.into_iter().enumerate() {
+        checkpoint(Stage::Plan)?;
+        doc.anchors = plan.anchors;
+        let candidate = if index + 1 == count {
+            snapshot
+                .take()
+                .expect("last candidate owns the original snapshot")
+        } else {
+            snapshot
+                .as_ref()
+                .expect("original snapshot retained until last candidate")
+                .fork()?
+        };
+        match prepare_one(
+            source_project.clone(),
+            source_library.clone(),
+            candidate,
+            &mut doc,
+            plan.flip,
+            &checkpoint,
+        ) {
+            Ok(result) => {
+                evidence.push(json!({"score":result.score}));
+                if best.as_ref().is_none_or(|old| result.score < old.score) {
+                    selected = index;
+                    best = Some(result);
+                }
+            }
+            Err(err) if err.kind == ErrorKind::InvalidArgument => {
+                evidence.push(json!({"error":err.message}));
+                error = Some(err);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    let mut result = best.ok_or_else(|| {
+        error.unwrap_or_else(|| ToolError::invalid("No automatic layout candidate."))
+    })?;
+    result.output.result["auto_layout"] = json!({"selected":selected,"candidates":evidence});
+    Ok(result)
+}
+
+fn prepare_one(
+    source_project: Weak<parking_lot::Mutex<OpenProject>>,
+    source_library: Arc<dyn LibraryElementSource>,
+    snapshot: DesignPreviewJob,
+    doc: &mut DesignDocument,
+    flip: bool,
+    checkpoint: impl Fn(Stage) -> ToolResult<()> + Sync,
+) -> ToolResult<PreparedPreview> {
     let Some(schematic_selector) = &doc.schematic else {
-        let layout = doc.board_layout.ok_or_else(|| {
+        let layout = doc.board_layout.take().ok_or_else(|| {
             ToolError::invalid("Supply schematic or board_layout in the design document.")
         })?;
         if doc.create_schematic
@@ -622,6 +696,7 @@ pub(crate) fn prepare(
             source_project,
             source_library,
             preview,
+            score: Default::default(),
             output: super::board_edit::initial_legend_outcome(output),
         });
     };
@@ -1133,6 +1208,7 @@ pub(crate) fn prepare(
                 tx,
                 page,
                 &doc.anchors,
+                flip,
                 &doc.add_components,
                 &bindings,
                 &created,
@@ -1182,7 +1258,7 @@ pub(crate) fn prepare(
                 }
                 Ok::<_, ToolError>(evidence)
             }).transpose()?;
-            let placement = doc.board_layout.map(|layout| {
+            let placement = doc.board_layout.take().map(|layout| {
                 layout.apply(tx, &bindings, true, &mut added, || checkpoint(Stage::Plan))
             }).transpose()?;
             Ok((added, verified.len(), topology, text_placement, placement))
@@ -1352,6 +1428,15 @@ pub(crate) fn prepare(
         ));
     }
     Ok(PreparedPreview {
+        score: auto_layout::Score {
+            blockers,
+            defects: after_metrics.defects(),
+            overlaps: annotation_overlaps,
+            crossings: after_metrics.wires.crossings,
+            wire_um: (after_metrics.wires.total_length_mm * 1000.0).round() as u64,
+            bends: after_metrics.wires.bends,
+            off_grid_anchors: after_metrics.off_grid.junctions + after_metrics.off_grid.labels,
+        },
         source_project,
         source_library,
         preview,
@@ -1982,6 +2067,7 @@ fn place_anchors<'a>(
     tx: &mut Transaction<'_>,
     page: SchematicId,
     anchors: &[PinAnchor],
+    flip: bool,
     components: &BTreeMap<String, NewComponent>,
     bindings: &BTreeMap<&str, ComponentInstanceId>,
     created: &BTreeSet<&str>,
@@ -2092,6 +2178,7 @@ fn place_anchors<'a>(
             .first()
             .map(|side| side.direction())
             .unwrap_or(if horizontal { (0, -1) } else { (1, 0) });
+        let side = if flip { (-side.0, -side.1) } else { side };
         let net_of = |signal: ComponentSignalRef| {
             p.circuit()
                 .component_instance(signal.component)

@@ -878,7 +878,7 @@ async fn stdio_server_info_reports_embedded_build_identity() {
     cmd.current_dir(tmp.path()).env_remove("PATH");
     let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
     let info = call_ok(&client, "server_info", json!({})).await;
-    assert_eq!(info["api_capability_version"], 68);
+    assert_eq!(info["api_capability_version"], 69);
     let build = &info["build"];
     let commit = env!("FOILFERN_SOURCE_COMMIT");
     assert_eq!(
@@ -5941,6 +5941,48 @@ async fn stdio_design_anchors_place_parts_beside_pins() {
     )
     .await;
     let replay = call_ok(&client, "design_preview", bank).await;
+    assert_eq!(replay["diff"], json!([]));
+    // Just one fixed position, a series part and a shunt. No net list,
+    // groups, anchor hints or support coordinates are needed.
+    let mut fixed = part("R7", json!({"2":"SRC"}));
+    fixed["position"] = json!({"x":50.8,"y":152.4});
+    let automatic = json!({"version":1,"schematic":"Main","auto_layout":true,
+        "add_components":{"src":fixed,"link":part("R8",json!({"1":"SRC","2":"OUT"})),
+        "load":part("R9",json!({"1":"OUT","2":"GND"}))}});
+    let mut invalid = automatic.clone();
+    invalid["anchors"] = json!([{"component":"link","pin":"1","target":"src.2"}]);
+    assert_eq!(
+        call(&client, "design_preview", invalid).await.is_error,
+        Some(true)
+    );
+    let mut disconnected = automatic.clone();
+    disconnected["add_components"]["load"]["connections"]["1"] = json!("OTHER");
+    assert_eq!(
+        call(&client, "design_preview", disconnected).await.is_error,
+        Some(true)
+    );
+    let preview = call_ok(&client, "design_preview", automatic.clone()).await;
+    let choices = &preview["auto_layout"];
+    assert_eq!(choices["candidates"].as_array().unwrap().len(), 2);
+    let selected = choices["selected"].as_u64().unwrap() as usize;
+    assert_eq!(choices["candidates"][selected]["score"]["defects"], 0);
+    for name in ["SRC", "OUT"] {
+        assert!(
+            preview["connectivity"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|net| net["net"] == name && net["drawn"] == "continuous"),
+            "{preview}"
+        );
+    }
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":preview["preview"]}),
+    )
+    .await;
+    let replay = call_ok(&client, "design_preview", automatic).await;
     assert_eq!(replay["diff"], json!([]));
     client.cancel().await.unwrap();
 }

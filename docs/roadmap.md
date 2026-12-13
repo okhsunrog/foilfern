@@ -103,6 +103,9 @@ short design note agreed with the owner.
    and several anchors at one pin form a bank on one wire.
 8. **Narrow regression scenarios** with automatic netlist and metric checks:
    dense IC decoupling, a switching regulator, a crystal, moving a wired block.
+   **API 69:** [Replay](benchmarks/schematic-loop/README.md) IC support
+   circuits with explicit topology or inferred layout. Moving an already
+   wired block remains a separate scenario.
 9. **Electrical checks beyond structural ERC.** Bypass capacitors per supply
    pin, pull-ups on open-drain signals, LED current limiting, and explicitly
    intended single-pin nets without spurious warnings.

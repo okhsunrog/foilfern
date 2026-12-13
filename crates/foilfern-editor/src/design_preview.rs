@@ -89,6 +89,20 @@ impl DesignPreviewJob {
         self.detached.project()
     }
 
+    /// Independent candidate with the same live revision and source identity.
+    pub fn fork(&self) -> Result<Self> {
+        Ok(Self {
+            detached: ProjectEditor::with_source(
+                self.project().snapshot()?,
+                self.detached.source().clone(),
+            ),
+            revision: self.revision,
+            project_uuid: self.project_uuid,
+            path: self.path.clone(),
+            saved_at: self.saved_at,
+        })
+    }
+
     /// Executes the plan and returns the exact patch, baseline and proposed model.
     pub fn prepare<T, E: From<Error> + From<foilfern_core::project::Error>>(
         self,

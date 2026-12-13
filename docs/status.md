@@ -76,6 +76,10 @@ the next task merely because their last paragraph once said "next".
   name the blocking parts, fields, nets or notes.
 - **Anchor banks (2026-12-12, API 68):** anchors can hang parts across the
   wire from a pin, and several anchors at one pin form a bank on one wire.
+- **Automatic support circuits (2026-12-13, API 69):** `auto_layout` infers
+  local nets, anchors and branches for one fixed IC, GND shunts and at most
+  one series component. The preview compares up to four placements. See
+  [schematic replays](benchmarks/schematic-loop/README.md).
 
 - **Small binary-only schematic workflows (2026-11-16, API 63):** automatic
   local wire groups can form three-pin branches, with native junctions and

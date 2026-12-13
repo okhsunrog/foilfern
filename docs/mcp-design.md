@@ -1848,3 +1848,24 @@ from the target. Anchors sharing a `target` must be across, use one side and
 be created in one document; they are placed in document order, each beyond
 the previous one, and joined to the target by one wire carrying the net label
 on its first stretch. `anchor_position` reports the orientation.
+
+API 69 adds opt-in `auto_layout: true` to schematic design documents. Supply
+one positioned component and one or more unpositioned support components
+in `add_components`. The planner uses their `connections` to create missing
+nets. It keeps separate labeled stubs on the exact net `GND`. Each support
+component must have one non-ground connection, except that one series part
+may have two on distinct nets. Every branch must lead to the fixed part.
+Only the fixed part may specify rotation. Omit `assign_only`, `anchors`,
+`wire_groups`, `block` and `board_layout`. Use explicit topology for other
+circuits. Existing documents default to the previous placement behavior.
+
+For each eligible end of the series part the planner tries the default
+branch side and its reflection if there are transverse branches. It runs
+up to four detached previews with the original revision and budget. Only
+the winning patch is published. The result includes `auto_layout.selected`
+(a zero-based index) and `auto_layout.candidates` in trial order. Each entry
+contains an error or a score. Lower scores win lexicographically by blockers,
+page defects, annotation overlaps, crossings, total wire length in micrometers,
+bends and off-grid junctions plus labels. The first equal candidate wins.
+The regular diff and review findings describe the winner. Review it before
+apply, since a best available placement can still have defects.

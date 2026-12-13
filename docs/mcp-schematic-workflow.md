@@ -6,7 +6,19 @@ and a saved native project. Initial free-space placement is a draft.
 
 ## Start with the connections
 
-For IC support circuits, give only the fixed IC a position. Let the editor
+For a new IC support circuit, first try `"auto_layout":true` in a version 1
+document with `schematic` and `add_components`. Give only the IC a position.
+Use the exact **physical pad numbers** from the task for each device's
+`connections` (for example `{"B24":"XC1"}`, not `{"XC1":"XC1"}`).
+Omit anchors, distances, wire groups, paths and support rotations. Missing
+nets are created automatically. This covers GND shunts, banks and one
+series part such as a crystal or an inductor. Each GND pin gets its own
+labeled stub. Inspect the selected preview before applying.
+
+## Explicit topology
+
+For other circuits, or to override the automatic choice, omit `auto_layout`.
+Give only the fixed IC a position. Let the editor
 place the passives and draw the branches in the first `design_preview`.
 Start with a document like this fragment, substituting your keys and pin names.
 
