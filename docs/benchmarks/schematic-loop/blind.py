@@ -1,11 +1,39 @@
-"""Audit the combined task after a blind run, independently of the agent's answer."""
+"""Audit a saved task after a blind run, independently of the agent's answer."""
 
 import json
 from argparse import ArgumentParser
+from collections import Counter
 from pathlib import Path
 
-from loop import CASES, audit, batch, document, expected
+from loop import audit, batch, scenarios
 from measure import measure
+
+
+def is_preview(data):
+    if isinstance(data, list):
+        return any(
+            isinstance(item, dict) and item.get("tool") == "design_preview"
+            for item in data
+        )
+    return isinstance(data, dict) and (
+        data.get("tool") == "design_preview"
+        or (data.get("version") == 1 and "add_components" in data)
+    )
+
+
+def request_metrics(paths):
+    rows = []
+    total = Counter()
+    for path in paths:
+        scan = path.is_dir()
+        for file in sorted(path.glob("*.json")) if scan else [path]:
+            data = json.loads(file.read_text())
+            if scan and not is_preview(data):
+                continue
+            counts = measure(data)
+            rows.append({"file": file.name, **counts})
+            total.update(counts)
+    return rows, total
 
 
 def main():
@@ -14,7 +42,10 @@ def main():
     parser.add_argument("project", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("requests", nargs="*", type=Path)
+    tasks = scenarios(True)
+    parser.add_argument("--task", choices=tasks, default="combined")
     args = parser.parse_args()
+    doc, target = tasks[args.task]
     args.output.mkdir(parents=True)
     nets, sheet, review, components = batch(
         args.binary.resolve(),
@@ -28,25 +59,25 @@ def main():
         ],
         args.project,
     )
-    report = audit(expected(CASES["combined"]), nets, review, sheet, True)
+    report = audit(target, nets, review, sheet, True)
     checks = report["checks"]
-    parts = document(CASES["combined"], True)["add_components"]
+    parts = doc["add_components"]
     checks["parts"] = {
         row["designator"]: (row["value"], row["library_component"]["uuid"])
         for row in components["components"]
     } == {
         name: (part["value"], part["library_component"]) for name, part in parts.items()
     }
-    checks["fixed_mcu"] = any(
-        item["name"] == "U1" and item["position"] == {"x": 91.44, "y": 77.47}
-        for item in sheet["symbols"]
+    positions = {item["name"]: item["position"] for item in sheet["symbols"]}
+    checks["fixed_positions"] = all(
+        positions.get(part["designator"]) == part["position"]
+        for part in parts.values()
+        if "position" in part
     )
+    report["task"] = args.task
     checks["no_crossings"] = report["metrics"]["wires"]["crossings"] == 0
     report["ok"] = all(checks.values())
-    report["requests"] = [
-        {"file": path.name, **measure(json.loads(path.read_text()))}
-        for path in args.requests
-    ]
+    report["requests"], report["totals"] = request_metrics(args.requests)
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
     return int(not report["ok"])

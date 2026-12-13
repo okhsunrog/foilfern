@@ -195,3 +195,68 @@ Release reports under `~/tmp_zfs/codex_tmp/foilfern-loop3`:
 - `after` (continuous) and `split` used `target/release/foilfern-mcp`,
   built on 1685fd0 with this placement change, API 68, SHA-256
   `9af0ece2c23c1a38becc1717a84872498efeda99de781cf0380cb819261b91d2`.
+
+## Repeat a blind layout trial
+
+Use the same library and release binary as the fixed replay. From this
+directory prepare a fresh folder per trial. For example, with the variables
+from the replay section:
+
+```sh
+task=clock # or buck
+d="$TMPDIR/blind-$task"
+uv run --no-project python prepare.py "$bin" "$lib" "$d" "$task"
+```
+
+Mount `$d/case` writable at `/home/case` and `$d/foilfern-mcp` read-only at
+`/home/foilfern-mcp` in a fresh session. Give the worker `$d/prompt` as its
+only task input. Keep the repository, expected nets, replay documents and
+earlier runs outside that session. After it exits, pass the request directory
+to the checker. It scans top-level JSON files for version 1 additions,
+design_preview calls and batches. Check the reported filenames against the
+session log. Supply explicit filenames for other formats or repeated calls
+using the same file.
+
+```sh
+uv run --no-project python blind.py --task "$task" "$d/foilfern-mcp" "$d/case/project" "$d/audit" "$d/case"
+```
+
+The audit also works without request files. In that case it verifies the
+saved schematic only. It checks values and library component UUIDs. Device
+selection on a physical board is outside this schematic exercise.
+
+### First blind trials with chained placement (2026-12-13)
+
+One fresh Codex CLI session per task, gpt-6.3-astra with medium reasoning,
+240 s per task, no access to the repository or the reference documents.
+The release binary matches the chained replay above. Prompts reproduced by
+`prepare.py` matched both trial inputs byte for byte. Local evidence is under
+`~/tmp_zfs/codex_tmp/foilfern-loop3/{clock,buck}` in `events.jsonl`, `case/`
+and `final/report.json`. Counts include failed previews and replays for save.
+
+Clock passed readback. The worker read the guide but chose explicit geometry.
+Request 11 used signal names instead of device pads, 12 exposed annotation
+overlaps, 13 revised the layout and 14 repeated the preview in the save batch.
+The final document set all four positions and six wire vertices. Across all
+four previews that was 16 positions and 28 vertices. The saved result aligned
+the two capacitors with three bends and 144.78 mm of wire. The automatic
+replay used one fixed position, three anchors, zero distances and zero wire
+vertices. Its shorter route had one more bend, two off-grid junctions and
+one off-grid label. Both layouts had 18 off-grid pins.
+
+Buck passed readback. Request 02 anchored L4 at U2.5 and C23 across L4.2.
+Request 03 repeated that document unchanged for apply and save. Each preview
+specified only U2's position and used no distances or paths. The result
+matched the replay at 40.64 mm, one bend and zero crossings. Review reported
+45 off-grid pins, two off-grid junctions and three off-grid labels.
+
+| Task | Wall time | Shell calls | Previews | Output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Clock | 108 s | 18 | 4 | 3529 |
+| Buck | 60 s | 13 | 2 | 1735 |
+
+Shell calls count completed command execution events. These single runs
+show which features were used. Different circuits and a single observation
+per task cannot establish a speedup. The next experiment should test whether
+the clock can start from pin assignments alone, keeping physical pad names
+from the task and deriving the branch placement before any manual paths.

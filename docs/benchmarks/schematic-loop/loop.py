@@ -79,6 +79,7 @@ def geometry(doc):
         "parts": len(parts),
         "positions": sum("position" in p for p in parts.values()),
         "anchors": len(doc.get("anchors", [])),
+        "distances": sum(a.get("distance") is not None for a in doc.get("anchors", [])),
         "groups": len(doc.get("wire_groups", [])),
         "explicit_groups": sum(
             bool(g.get("paths")) for g in doc.get("wire_groups", [])
@@ -223,6 +224,17 @@ def run(binary, library, folder, doc, target, continuous):
     return result
 
 
+def scenarios(continuous):
+    tasks = {
+        name: (document(refs, continuous), expected(refs))
+        for name, refs in CASES.items()
+    }
+    for name in ("clock", "buck"):
+        fixture = json.loads(Path(__file__).with_name(name + ".json").read_text())
+        tasks[name] = fixture["document"], fixture["expected"]
+    return tasks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -254,13 +266,7 @@ def main():
         "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "cases": {},
     }
-    tasks = {
-        name: (document(refs, args.continuous), expected(refs))
-        for name, refs in CASES.items()
-    }
-    for name in ("clock", "buck"):
-        fixture = json.loads(Path(__file__).with_name(name + ".json").read_text())
-        tasks[name] = fixture["document"], fixture["expected"]
+    tasks = scenarios(args.continuous)
     for name, (doc, target) in tasks.items():
         row = run(binary, args.library, root / name, doc, target, args.continuous)
         report["cases"][name] = row

@@ -1,18 +1,38 @@
 import unittest
 from copy import deepcopy
 
+from blind import is_preview
 from compare import compare
 from loop import check_segments, document, expected
 from measure import measure
+from prepare import prompt
 
 
 class ReplayTests(unittest.TestCase):
+    def test_preview_discovery(self):
+        doc = document(["C5"], True)
+        self.assertTrue(is_preview(doc))
+        self.assertTrue(is_preview([{"tool": "design_preview", "arguments": doc}]))
+        self.assertFalse(is_preview({"uuid": "symbol"}))
+        self.assertFalse(is_preview([{"tool": "project_save"}]))
+
+    def test_blind_task_omits_layout_hints(self):
+        doc = document(["C5"], True)
+        doc["add_components"]["C5"]["rotation"] = 90
+        text = prompt(doc["add_components"])
+        self.assertIn("91.44", text)
+        self.assertIn("DEC1", text)
+        self.assertNotIn("rotation", text)
+        self.assertNotIn("anchor", text)
+
     def test_explicit_coordinates_and_retries(self):
         doc = document(["C5"], False)
+        doc["anchors"][0]["distance"] = 5.08
         doc["wire_groups"] = [{"paths": [["C5.1", {"x": 0, "y": 2}, "U1.C1"]]}]
         call = {"tool": "design_preview", "arguments": doc}
         counts = measure([call, call, {"tool": "design_apply"}])
         self.assertEqual(counts["positions"], 2)
+        self.assertEqual(counts["distances"], 2)
         self.assertEqual(counts["vertices"], 2)
         self.assertEqual(counts["parts"], 4)
         self.assertEqual(counts["explicit_groups"], 2)
