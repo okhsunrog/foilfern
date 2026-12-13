@@ -139,6 +139,15 @@ widths. An explicit value applies to all selected nets. A net class sets
 the default for future routing, so use `trace_update` or reroute selected
 connections to change existing copper. Check DRC after resizing.
 
+Before spending time on routing a dense grid, inspect
+[`pad_escape`](mcp-design.md#board-manufacturing-profile). For an enclosed
+round pad in a square array, `trace_blocked` rules out even a minimum-width
+trace at nominal dimensions. If `via_center_excluded` is also true, adding
+layers alone leaves both restrictions in place. Compare process options
+with `design_rules_preview`. A `zero_trace_margin` finding deserves review
+with the fabricator even if a test segment passes DRC. An empty list covers
+only the rings counted in `checked_rings`.
+
 Use `board_polygon_add` for graphics or cutouts: pass a LibrePCB board layer
 ID such as `top_legend` or `brd_cutouts` and at least three vertices in
 millimeters. The path closes automatically. `board_get` reports the geometry

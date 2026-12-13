@@ -25,6 +25,8 @@ use crate::resolve;
 use crate::session::Session;
 use crate::units::mm;
 
+mod pad_escape;
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SizeMm {
@@ -452,9 +454,14 @@ pub fn get(session: &Session, args: BoardArgs) -> ToolResult<ToolOutput> {
     let project = session.project()?.project();
     let (_, id, board) = resolve::board(project, args.board.as_deref())?;
     let mut report = readback(board.settings());
+    let escape = pad_escape::analyze(project, board, board.settings());
+    report["pad_escape"] = json!(escape);
     report["board"] = json!(id);
     report["revision"] = json!(project.revision());
-    ToolOutput::new("Read the board manufacturing profile.", report)
+    ToolOutput::new(
+        escape.summary("Read the board manufacturing profile."),
+        report,
+    )
 }
 
 fn command(board: BoardId, settings: BoardSettings) -> EditBoardSettings {
@@ -486,10 +493,12 @@ pub fn set(session: &mut Session, args: DesignRulesSetArgs) -> ToolResult<ToolOu
         .board(id)
         .ok_or_else(|| ToolError::not_found("Updated board was not found."))?;
     let mut result = readback(board.settings());
+    let escape = pad_escape::analyze(open.project(), board, board.settings());
+    result["pad_escape"] = json!(escape);
     result["board"] = json!(id);
     done.output(
         open,
-        "Read back board manufacturing settings after apply.",
+        escape.summary("Read back board manufacturing settings after apply."),
         result,
     )
 }
@@ -580,6 +589,8 @@ pub(crate) fn run_preview(job: PreviewJob) -> ToolResult<PreviewResult> {
         .ok_or_else(|| ToolError::not_found("Preview board was not found."))?;
     let before = profile(layout.settings());
     let after = profile(&next);
+    let escape_before = pad_escape::analyze(&project, layout, layout.settings());
+    let escape_after = pad_escape::analyze(&project, layout, &next);
     let approvals = layout.drc_approvals().clone();
     let changes: BTreeMap<_, _> = after
         .iter()
@@ -604,12 +615,13 @@ pub(crate) fn run_preview(job: PreviewJob) -> ToolResult<PreviewResult> {
     let after_findings = findings(checked_after, &approvals);
     let checks_complete = checked_before.is_complete() && checked_after.is_complete();
     let mut report = ToolOutput::new(
-        "Previewed board manufacturing settings and checked the board.",
+        escape_after.summary("Previewed board manufacturing settings and checked the board."),
         json!({
             "board": board,
             "base_revision": revision,
             "profile_changes": changes,
             "profile": after,
+            "pad_escape":{"before":escape_before,"after":escape_after},
             "drc": {
                 "complete": checks_complete,
                 "before": counts(&before_findings), "after": counts(&after_findings),

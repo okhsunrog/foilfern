@@ -265,7 +265,7 @@ echo '![a](missing.png)' >> "$7"
     assert!(root.join("docs/datasheets/demo.pdf").exists());
 }
 
-fn grid_spec(base: &Path) -> Value {
+pub(super) fn grid_spec(base: &Path) -> Value {
     let root = base.join("project");
     pdf(&root, "vendor", 2);
     let sync = call(

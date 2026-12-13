@@ -1127,6 +1127,40 @@ permitted thicknesses, layer count and colors describe manufacturing
 capabilities stored in the native profile. The DRC preview reports checks
 implemented by native board DRC.
 
+The read and apply results also contain `pad_escape`. A preview returns
+`pad_escape.before` and `pad_escape.after`. This diagnostic uses nominal
+distances in integer nanometers, independently of native DRC, its curve
+tolerances, and route search. It has no effect on approvals or edits.
+
+- A checked ring is a connected, round SMT land with eight equally sized
+  round neighbors in a square grid on the same side of one footprint.
+  The grid axes must align with the board axes, its pitch must exceed
+  the copper diameter, and none of the neighbors may be on the center
+  net. An unassigned neighbor still counts as copper. Coincident round
+  lands are ambiguous. `skipped_devices` counts unresolved footprints.
+- `findings` lists up to 64 constrained centers with their nets, positions
+  and geometry. `neighbors` and `clearances_mm` start at positive X and run
+  counterclockwise in board coordinates. The clearance at each neighbor
+  is the maximum required by the board, the two net classes and the
+  neighbor's own copper clearance. Width and drill use the stricter
+  board or source net class minimum.
+- `best_trace_margin_mm` is the largest of the eight gaps after subtracting
+  both neighboring clearances and one minimum trace width from the gap
+  between copper edges. A negative result closes every exit through this
+  ring. Zero leaves only a nominal tangent path at the tightest point.
+  The entire report counts `trace_blocked` and `zero_trace_margin` even
+  when `truncated` is true.
+- Every point inside this square is within one pitch of a neighbor.
+  `via_diameter_margin_upper_bound_mm` equals twice the pitch minus the
+  pad diameter, twice the smallest clearance and the minimum via diameter
+  (drill plus twice the minimum annular ring). A negative value excludes
+  even an in-pad center under those rules. The count of blocked traces
+  with this additional restriction is `trace_blocked_and_via_center_excluded`.
+
+A nonnegative bound cannot establish a legal drill location or a route.
+Other patterns, existing copper, mask, paste, process tolerances, drill
+keepouts and the need for an external connection require separate checks.
+
 `design_rules_preview` and `design_rules_set` accept the same flat patch.
 For example, for a process that supports the following limits, pass
 `{"min_silkscreen_width":0.12,"min_pth_slot_width":0.6}`.

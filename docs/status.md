@@ -122,6 +122,12 @@ the next task merely because their last paragraph once said "next".
   use a verified PDF, including diagrams with no text. Queries withhold
   changed figure previews. Paid OCR needs a separate
   opt-in, an external CLI and an explicit host page budget.
+- **Ball grid escape (2026-12-13, API 77)** —
+  [Manufacturing profiles](mcp-design.md#board-manufacturing-profile) report
+  blocked and zero-margin trace exits in square rings of round SMT pads.
+  Profile previews compare the gap and a conservative via diameter bound
+  before and after the patch. Both checks use nominal dimensions. Actual
+  route geometry and process tolerances need separate verification.
 - **Ball grid creation (2026-12-13, API 76)** —
   [Create a native device](mcp-design.md#api-76--create-a-ball-grid-device)
   from a page-cited full WLCSP or BGA grid with explicit signal groups.

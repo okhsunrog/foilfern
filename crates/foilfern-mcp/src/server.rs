@@ -1144,7 +1144,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Read the board manufacturing profile in millimeters, including native design defaults, fabrication DRC constraints and current stackup selections."
+        description = "Read the board manufacturing profile in millimeters, including native design defaults, fabrication DRC constraints and current stackup selections. Inspect pad_escape for blocked or zero-margin trace exits in regular square arrays of round SMD pads."
     )]
     async fn design_rules_get(
         &self,
@@ -1155,7 +1155,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Preview a manufacturing profile patch without editing the board. Returns changed fields and the full-board DRC delta. Apply the same fields with design_rules_set and expected_revision from the preview."
+        description = "Preview a manufacturing profile patch without editing the board. Returns changed fields, the full-board DRC delta and before/after pad_escape margins for regular square arrays of round SMD pads. Apply the same fields with design_rules_set and expected_revision from the preview."
     )]
     async fn design_rules_preview(
         &self,

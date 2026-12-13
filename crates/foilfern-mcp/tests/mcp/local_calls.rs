@@ -494,3 +494,79 @@ fn saved_patch_replays_reviewed_geometry_without_workspace_and_rejects_stale_inp
         dev["uuid"]
     );
 }
+
+#[test]
+fn profile_reports_closed_and_zero_margin_pad_escapes_separately_from_drc() {
+    use super::docs::{call, grid_spec};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut spec = grid_spec(root);
+    spec["grid"] = json!({"rows":"ABC","columns":3,"pitch_mm":0.5,"body_mm":[1.8,1.8],
+        "copper_mm":0.2,"mask_mm":0.3});
+    spec["variant"] = json!("Sample-9");
+    spec["signals"] = json!([
+        {"name":"SIG","pads":"B2","side":"left","role":"input","required":false},
+        {"name":"OUTER","pads":"A1:A3,B1,B3,C1:C3","side":"right","role":"passive","required":false}
+    ]);
+    let preview = call(root, "part_create_preview", spec, 0);
+    assert_eq!(preview["outcome"], "complete", "{preview}");
+    let installed = call(
+        root,
+        "part_create_apply",
+        preview["result"]["apply"].clone(),
+        0,
+    );
+    let device = installed["result"]["device"].as_str().unwrap();
+    let output = batch(
+        &root.join("grid.json"),
+        json!([
+            {"tool":"project_create","arguments":{"name":"Grid","directory":root.join("board")}},
+            {"tool":"component_add","arguments":{"part":device,"designator":"U1","position":{"x":35.56,"y":35.56}}},
+            {"tool":"component_add","arguments":{"part":device,"designator":"U2","position":{"x":86.36,"y":35.56}}},
+            {"tool":"connect","arguments":{"pins":["U1.SIG","U2.SIG","U2.OUTER"],"net":"SENSE","assign_only":true}},
+            {"tool":"device_place","arguments":{"component":"U1","device":device,"position":{"x":30,"y":15},"side":"bottom","rotation":90}},
+            {"tool":"device_place","arguments":{"component":"U2","device":device,"position":{"x":50,"y":15}}},
+            {"tool":"design_rules_set","arguments":{"min_copper_width":0.2,"min_copper_clearance":0.2,"min_drill_diameter":0.3,"min_annular_ring":0.2}},
+            {"tool":"design_rules_get"},
+            {"tool":"design_rules_preview","arguments":{"min_copper_width":0.1,"min_copper_clearance":0.1}},
+            {"tool":"design_rules_preview","arguments":{"min_copper_width":0.09,"min_copper_clearance":0.1}},
+            {"tool":"design_rules_preview","arguments":{"min_annular_ring":0.07,"min_drill_diameter":0.15}},
+            {"tool":"design_rules_get"},
+            {"tool":"project_save"}
+        ]),
+        &["--workspace", root.join("ws").to_str().unwrap()],
+    );
+    let rows = records(&output);
+    assert!(
+        output.status.success(),
+        "{:?} {}",
+        rows.last(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = |i: usize| &rows[i]["response"]["structuredContent"]["result"];
+    assert_eq!(report(7), report(11));
+    let base = &report(7)["pad_escape"];
+    assert_eq!(base, &report(6)["pad_escape"]);
+    assert_eq!(base, &report(8)["pad_escape"]["before"]);
+    assert_eq!(base["checked_rings"], 1, "{base}");
+    assert_eq!(base["trace_blocked_and_via_center_excluded"], 1);
+    let pad = &base["findings"][0];
+    assert_eq!(pad["pad"], "U1.B2");
+    assert_eq!(pad["net"], "SENSE");
+    assert_eq!(pad["layer"], "bot_cu");
+    assert_eq!(pad["position"], json!({"x":30.0,"y":15.0}));
+    assert_eq!(pad["neighbors"].as_array().unwrap().len(), 8);
+    assert_eq!(pad["best_trace_margin_mm"], -0.3);
+    assert_eq!(pad["via_diameter_margin_upper_bound_mm"], -0.3);
+    let tangent = &report(8)["pad_escape"]["after"];
+    assert_eq!(tangent["zero_trace_margin"], 1);
+    assert_eq!(tangent["trace_blocked"], 0);
+    assert_eq!(tangent["findings"][0]["best_trace_margin_mm"], 0.0);
+    let spare = &report(9)["pad_escape"]["after"];
+    assert_eq!(spare["checked_rings"], 1);
+    assert_eq!(spare["findings"], json!([]));
+    let via = &report(10)["pad_escape"]["after"];
+    assert_eq!(via["trace_blocked"], 1);
+    assert_eq!(via["trace_blocked_and_via_center_excluded"], 0);
+    assert_eq!(via["findings"][0]["via_center_excluded"], false);
+}
