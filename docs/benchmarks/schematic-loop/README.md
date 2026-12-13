@@ -375,3 +375,60 @@ positions, anchors or wire paths. Independent `blind.py` checks passed
 (`review-check/`). Wire lengths remained 93.98 and 40.64 mm with zero
 crossings. Imported electrical metadata still limits coverage. The buck
 fragment has a single GND pin and retains its expected ERC warning.
+
+## Exact preview replay across processes
+
+Add `--patch` to a replay to run `design_preview`, `design_apply --save`
+and `design_review` in three fresh processes. The input document and binary
+patch are retained in the case directory. In addition to the independent
+netlist and sheet checks, the harness compares the preview PNG byte for
+byte with the render after reopening and checks that the apply process ran
+only apply and save. Use a fresh directory for each run.
+
+```sh
+uv run --no-project python loop.py "$bin" "$lib" "$TMPDIR/patches" --auto-layout --rotations --patch
+uv run --no-project python compare.py "$TMPDIR/batch/report.json" "$TMPDIR/patches/report.json"
+```
+
+Generate the batch reference with the same options except `--patch`. The two
+reports share request hashes. They differ in process boundaries and the
+additional PNG check. Keep these files private because they contain exact
+project operations and may embed library elements.
+
+### Blind comparison with the API 70 batch workflow
+
+Repeated the two API 70 tasks above with byte-identical prompts, the same
+model, reasoning effort and time limit, and one fresh isolated session per
+task. Both found the local flags without a prompt change. Each ran one
+preview with `--patch` and `--png`, applied that patch with `--save`, then
+reopened the project for `design_review`. Previously each ran a second
+preview in the save batch.
+
+| Task | Shell calls before → after | Previews | Output tokens |
+| --- | ---: | ---: | ---: |
+| Clock | 9 → 7 | 2 → 1 | 1430 → 1295 |
+| Buck | 10 → 6 | 2 → 1 | 1551 → 1009 |
+
+Counts include a failed image utility invocation in buck. Its outer timing
+wrapper was interrupted, but the session recorded a completed turn and
+saved all outputs. No speed comparison is inferred. Both `blind.py` and
+`review.py` passed. Only the required IC position was specified. Neither
+task supplied anchors or paths. Preview and saved PNGs matched byte for
+byte in each task. Wire lengths remained 93.98 and 40.64 mm respectively,
+with zero crossings. Electrical metadata coverage remains incomplete.
+
+Local evidence under `~/tmp_zfs/codex_tmp/foilfern-loop6/` includes the
+`clock/` and `buck/` event logs, `final/` and `recheck/` per task, and the
+16-case rotation replay in `auto/`. All used copies of the release build
+`target/release/foilfern-mcp` archived as `first` (SHA-256
+`c367316534a6b1d4a84c7d1b78bb25fe6a275ade3e500f0dbd0ac1ab1e396f2e`).
+This build used 0ead1f0 with the changes in bc73b5f before the UUID
+directory fix for external library imports. These cases already had their
+library elements inside the project.
+
+Repeated both modes with the final code in bc73b5f (built before commit
+on 0ead1f0, dirty, release `target/release/foilfern-mcp`, SHA-256
+`6b6ea05e41b9045c8e0f1a403c6d8e1a8643a65435c58a8e55412deedd16d61b`).
+The `batch/` and `verified/` reports passed 16/16 with matching library
+and request hashes and identical saved schematic metrics across modes.
+All 16 preview PNGs in `verified/` matched their reopened renders exactly.

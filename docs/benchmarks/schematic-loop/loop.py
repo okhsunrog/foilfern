@@ -166,7 +166,47 @@ def audit(target, nets, review, sheet, continuous):
     }
 
 
-def run(binary, library, folder, doc, target, continuous):
+def saved_patch(binary, folder, doc):
+    request = folder / "document.json"
+    request.write_text(json.dumps(doc, indent=2) + "\n")
+    patch = folder / "layout.ffpatch"
+
+    def call(tool, *args):
+        process = subprocess.run(
+            [binary, "--project", folder / "project", "call", tool, *args],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        (folder / f"{tool}.jsonl").write_text(process.stdout)
+        rows = [json.loads(line) for line in process.stdout.splitlines()]
+        if process.returncode:
+            raise ToolError(process.stderr or process.stdout[:500])
+        expected = [tool, "project_save"] if tool == "design_apply" else [tool]
+        if [row["tool"] for row in rows] != expected:
+            raise ToolError("Unexpected CLI call sequence")
+        return rows[0]["response"]["structuredContent"]["result"]
+
+    preview = call(
+        "design_preview",
+        f"@{request}",
+        "--patch",
+        patch,
+        "--png",
+        folder / "preview.png",
+    )
+    call("design_apply", "--patch", patch, "--save")
+    call(
+        "design_review",
+        json.dumps({"schematic": doc["schematic"]}),
+        "--png",
+        folder / "saved.png",
+    )
+    return preview
+
+
+def run(binary, library, folder, doc, target, continuous, patch=False):
     folder.mkdir()
     project = folder / "project"
     batch(
@@ -193,22 +233,25 @@ def run(binary, library, folder, doc, target, continuous):
         ).hexdigest(),
     }
     try:
-        preview, _, _ = batch(
-            binary,
-            folder,
-            "edit",
-            [
-                {"tool": "design_preview", "arguments": doc},
-                {
-                    "tool": "design_apply",
-                    "arguments": {
-                        "preview": {"$ref": "0#/structuredContent/result/preview"}
+        if patch:
+            preview = saved_patch(binary, folder, doc)
+        else:
+            preview, _, _ = batch(
+                binary,
+                folder,
+                "edit",
+                [
+                    {"tool": "design_preview", "arguments": doc},
+                    {
+                        "tool": "design_apply",
+                        "arguments": {
+                            "preview": {"$ref": "0#/structuredContent/result/preview"}
+                        },
                     },
-                },
-                {"tool": "project_save"},
-            ],
-            project,
-        )
+                    {"tool": "project_save"},
+                ],
+                project,
+            )
         nets, sheet, review = batch(
             binary,
             folder,
@@ -221,6 +264,11 @@ def run(binary, library, folder, doc, target, continuous):
             project,
         )
         result.update(audit(target, nets, review, sheet, continuous))
+        if patch:
+            result["checks"]["identical_png"] = (
+                folder / "preview.png"
+            ).read_bytes() == (folder / "saved.png").read_bytes()
+            result["patch_bytes"] = (folder / "layout.ffpatch").stat().st_size
         if doc.get("auto_layout"):
             fixed = next(p for p in doc["add_components"].values() if "position" in p)
             result["checks"]["fixed_ic"] = any(
@@ -234,7 +282,7 @@ def run(binary, library, folder, doc, target, continuous):
             result["checks"]["no_crossings"] = (
                 result["metrics"]["wires"]["crossings"] == 0
             )
-            result["ok"] = all(result["checks"].values())
+        result["ok"] = all(result["checks"].values())
     except ToolError as error:
         result.update(ok=False, error=str(error))
     return result
@@ -318,6 +366,11 @@ def main():
         action="store_true",
         help="Also rotate the fixed IC in clock, buck and bank. Requires --auto-layout.",
     )
+    parser.add_argument(
+        "--patch",
+        action="store_true",
+        help="Run preview, apply and review in separate processes and compare PNGs.",
+    )
     args = parser.parse_args()
     if args.rotations and not args.auto_layout:
         parser.error("--rotations requires --auto-layout")
@@ -337,6 +390,7 @@ def main():
     report = {
         "library_sha256": digest.hexdigest(),
         "continuous": args.continuous,
+        "patch": args.patch,
         "binary": str(binary),
         "build": info["build"],
         "api": info["api_capability_version"],
@@ -352,7 +406,9 @@ def main():
         elif args.connections_only:
             doc.pop("anchors")
             doc.pop("wire_groups")
-        row = run(binary, args.library, root / name, doc, target, args.continuous)
+        row = run(
+            binary, args.library, root / name, doc, target, args.continuous, args.patch
+        )
         report["cases"][name] = row
         print(name, row.get("error", row.get("checks")), flush=True)
     (root / "report.json").write_text(json.dumps(report, indent=2) + "\n")
