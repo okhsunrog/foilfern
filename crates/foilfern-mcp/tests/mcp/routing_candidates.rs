@@ -280,6 +280,75 @@ fn pad_fanout_checks_ambiguous_edits_and_layer_geometry_without_touching_the_boa
 }
 
 #[test]
+fn restricted_layer_routes_from_attached_vias_even_when_air_wires_end_at_smt_pads() {
+    use foilfern_mcp::tools::layout::board_get;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    // Both fanouts point away from the destination. The shortest air wire
+    // still joins the two top pads even though the vias reach the bottom.
+    let job = routing::prepare_copper_job(
+        &session,
+        args(json!({"pad_fanouts":[
+            {"pads":["R1.1"],"via_offset":{"x":-1.5,"y":0},"width":0.2,"size":0.7,"drill":0.3},
+            {"pads":["R2.1"],"via_offset":{"x": 1.5,"y":0},"width":0.2,"size":0.7,"drill":0.3}
+        ]})),
+    )
+    .unwrap();
+    let trial = routing::finish_prepare(&mut session, routing::run_job(job).unwrap())
+        .unwrap()
+        .result;
+    routing::routing_apply(&mut session, args(json!({"candidate":trial["candidate"]}))).unwrap();
+    let before = board_get(&session, Default::default()).unwrap().result;
+    let air_wire = before["air_wires"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["net"] == "A")
+        .unwrap();
+    assert!(air_wire["from"]["pad"].is_string() && air_wire["to"]["pad"].is_string());
+    let request = json!({"nets":["A","B"],"layers":["bottom"],"trace_width":0.2});
+    let bounded = routing::prepare_regional_job(
+        &session,
+        args(json!({
+            "region":{"min":{"x":4,"y":5},"max":{"x":16,"y":15}}, "route":request
+        })),
+    )
+    .unwrap();
+    let bounded = routing::finish_prepare(&mut session, routing::run_job(bounded).unwrap())
+        .unwrap()
+        .result;
+    assert_eq!(bounded["routing"]["routed"], 0);
+    assert_eq!(bounded["mutation_count"], 0);
+
+    let full = routing::routing_prepare(&mut session, args(request))
+        .unwrap()
+        .result;
+    assert_eq!(full["routing"]["routed"], 1, "{}", full["routing"]);
+    assert_eq!(full["routing"]["failed_requests"][0]["net_name"], "B");
+    assert_eq!(full["routing"]["failed_requests"][0]["reason"], "no_access");
+    assert_eq!(full["validation"]["after"]["unrouted"], 1);
+    routing::routing_apply(&mut session, args(json!({"candidate":full["candidate"]}))).unwrap();
+    let after = board_get(&session, Default::default()).unwrap().result;
+    // The two via segments were merged. Both physical vias must be preserved.
+    let vias = after["vias"].as_array().unwrap();
+    assert_eq!(vias.len(), 2);
+    for old in before["vias"].as_array().unwrap() {
+        assert!(vias.iter().any(|v| v["uuid"] == old["uuid"]
+            && v["position"] == old["position"]
+            && v["net"] == old["net"]));
+    }
+    assert_eq!(after["air_wires"][0]["net"], "B");
+    assert!(
+        after["traces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["net"] == "A" && t["layer"] == "bot_cu")
+    );
+}
+
+#[test]
 fn centered_via_links_check_both_anchors_and_allow_reverse_order() {
     use foilfern_mcp::tools::layout::board_get;
 

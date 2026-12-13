@@ -1518,6 +1518,13 @@ geometry. A drill in a solderable land may require filling, capping and
 planarization. Confirm the process with the fabricator and assembler.
 The candidate does not change board rules or library apertures.
 
+When a layer restriction excludes an air wire's SMT pad, builtin routing
+can start at a via already linked directly to that pad by a trace. The via
+must reach an allowed layer and the new trace must fit inside the routing
+region. The search prefers the eligible via closest to the opposite end.
+An unattached via on the same net does not qualify. Explicit repair branch
+endpoints stay fixed. Failure reports retain the original air wire.
+
 #### Compare placements with routing
 
 `routing_placement_compare` accepts one or two explicitly authorized unlocked

@@ -858,6 +858,77 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    /// Air wires minimize geometric distance without considering the layers
+    /// selected for this run. An SMT pad on an excluded layer can still be
+    /// reached through its existing fanout. Only follow an actual copper link,
+    /// never a nearby via that merely shares the net name.
+    fn air_wire_terminal(
+        &self,
+        board: &Board,
+        anchor: TraceAnchor,
+        target: Point,
+    ) -> Option<TerminalId> {
+        let id = *self.terminals_by_anchor.get(&anchor)?;
+        let TraceAnchor::FootprintPad { device, pad } = anchor else {
+            return Some(id);
+        };
+        let terminal = &self.problem.terminals[id.0];
+        let rules = &self.problem.rules;
+        let allowed = |layer: &Layer| {
+            rules
+                .allowed_layers
+                .as_ref()
+                .is_none_or(|ls| ls.contains(layer))
+                && rules
+                    .net_layers
+                    .get(&terminal.net)
+                    .is_none_or(|ls| ls.contains(layer))
+        };
+        let LayerScope::Only(layers) = &terminal.layers else {
+            return Some(id);
+        };
+        if layers.iter().any(allowed) {
+            return Some(id);
+        }
+        let Some(segment) = board
+            .footprint_pad_segment(ComponentInstanceId(device), pad)
+            .and_then(|s| board.net_segment(s))
+        else {
+            return Some(id);
+        };
+        let width = rules.trace_width_of(&terminal.net).to_nm();
+        let radius = Length::new(width / 2 + width % 2);
+        let via = segment
+            .traces_at(anchor)
+            .filter_map(|trace| {
+                let other = if trace.p1() == anchor {
+                    trace.p2()
+                } else {
+                    trace.p1()
+                };
+                let TraceAnchor::Via(uuid) = other else {
+                    return None;
+                };
+                let via = segment.vias().get(&uuid)?;
+                let position = via.position();
+                if self
+                    .problem
+                    .region
+                    .is_some_and(|r| !r.contains(position, radius))
+                    || !self
+                        .copper_layers
+                        .iter()
+                        .any(|l| allowed(l) && via.is_on_layer(*l))
+                {
+                    return None;
+                }
+                let terminal = *self.terminals_by_anchor.get(&other)?;
+                Some(((target - position).length(), position, terminal))
+            })
+            .min();
+        Some(via.map_or(id, |(_, _, terminal)| terminal))
+    }
+
     fn layer_scope(&self, layers: impl IntoIterator<Item = Layer>) -> LayerScope {
         let layers: BTreeSet<Layer> = layers
             .into_iter()
@@ -1360,11 +1431,11 @@ fn extract_with_branches(
     let mut unsupported = Vec::new();
     for wire in air_wires {
         match (
-            builder.terminals_by_anchor.get(&wire.p1()),
-            builder.terminals_by_anchor.get(&wire.p2()),
+            builder.air_wire_terminal(b, wire.p1(), wire.p2_position()),
+            builder.air_wire_terminal(b, wire.p2(), wire.p1_position()),
         ) {
             (Some(a), Some(b)) if a != b => {
-                builder.problem.connect(*a, *b);
+                builder.problem.connect(a, b);
                 request_wires.push(wire);
             }
             (Some(_), Some(_)) => {}
