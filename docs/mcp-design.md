@@ -1434,6 +1434,10 @@ the board and applicable net-class minimum widths. It captures an isolated nativ
 the host locks, runs builtin search and before/after DRC, and retains the exact
 mutation candidate only if its source project session and revision still match.
 It does not edit the live board or its revision, dirty state, undo/redo or files.
+The builtin grid search starts each ordinary air wire at the smaller terminal
+position in X, then Y order. Recreating the same vias and junctions with
+fresh UUIDs can reverse the native air wire. This ordering keeps the search
+direction stable without changing native air wires or explicit repair branches.
 The builtin router connects coincident same-net round-rect SMT pads of a
 single footprint before grid routing. It uses the pad's copper layer and a
 native trace between the two pad UUIDs when the trace width fits within both

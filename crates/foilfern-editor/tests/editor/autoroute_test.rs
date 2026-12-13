@@ -328,6 +328,59 @@ fn build_unrouted(editor: &mut ProjectEditor) -> BoardId {
 }
 
 #[test]
+fn generated_air_wires_search_in_the_same_direction_after_replaying_copper() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut editor = create_editor(&tmp.path().join("project"));
+    let board = build_unrouted(&mut editor);
+    // Same physical problem, different insertion and UUID order. Explicit
+    // branch requests are directional and do not use this ordering.
+    let mut reference = None;
+    for mut sites in [[mm(13.0, 7.0), mm(23.0, 12.0), mm(27.0, 13.0)]; 2] {
+        if reference.is_some() {
+            sites.reverse();
+        }
+        for position in sites {
+            editor
+                .execute(AddVia {
+                    board: Some(board),
+                    position,
+                    net: Some("MID".into()),
+                    start_layer: None,
+                    end_layer: None,
+                    drill_diameter: Some(positive(0.3)),
+                    size: Some(positive(0.6)),
+                    exposure: None,
+                })
+                .unwrap();
+        }
+        let extracted =
+            autoroute::extract_problem(editor.project(), board, &Autoroute::default(), None)
+                .unwrap();
+        let problem = &extracted.problem;
+        let mut pairs = problem
+            .connections
+            .iter()
+            .map(|connection| {
+                let autoroute::RoutingConnection::Terminals(a, b) = connection else {
+                    panic!("Expected an explicit pair of terminals")
+                };
+                (
+                    problem.terminals[a.0].position,
+                    problem.terminals[b.0].position,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(pairs.len(), 6);
+        assert!(pairs.iter().all(|(start, end)| start <= end), "{pairs:?}");
+        pairs.sort_unstable();
+        assert_eq!(&pairs, reference.get_or_insert_with(|| pairs.clone()));
+        for _ in sites {
+            assert!(editor.undo().unwrap());
+        }
+    }
+}
+
+#[test]
 fn repair_scope_budget_keeps_blockers_and_pad_attachments() {
     use foilfern_editor::routing_service::RegionalRepairProposal;
     use std::collections::BTreeSet;

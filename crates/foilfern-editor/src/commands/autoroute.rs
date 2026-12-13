@@ -1479,7 +1479,17 @@ fn extract_with_branches(
             builder.air_wire_terminal(b, wire.p2(), wire.p1_position()),
         ) {
             (Some(a), Some(b)) if a != b => {
-                builder.problem.connect(a, b);
+                // The native tree is undirected. Its endpoint order can
+                // change when replay gives an identical stub new UUIDs.
+                // A* breaks ties differently in reverse. Orient only the
+                // grid request, keeping the board and reporting order intact.
+                let position = |id: TerminalId| builder.problem.terminals[id.0].position;
+                let (from, to) = if position(a) <= position(b) {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                builder.problem.connect(from, to);
                 request_wires.push(wire);
             }
             (Some(_), Some(_)) => {}
