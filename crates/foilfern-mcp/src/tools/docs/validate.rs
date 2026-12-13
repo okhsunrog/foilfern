@@ -6,13 +6,8 @@ use super::{
     BTreeMap, BTreeSet, Deserialize, Index, JsonSchema, Serialize, Session, Target, ToolError,
     ToolOutput, ToolResult, Value, conflict, directory, json, store,
 };
-use crate::{
-    resolve::required_uuid,
-    tools::library::ElementSource,
-    units::{length, mm},
-};
+use crate::{resolve::required_uuid, tools::library::ElementSource};
 use foilfern_core::{
-    geometry::{ComponentSide, PadShape},
     library::{
         LibraryBaseElement,
         cmp::Component,
@@ -58,65 +53,14 @@ pub(crate) struct Reference {
     notes: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Pattern {
-    page: u32,
-    /// Counterclockwise rotation from native footprint axes to drawing axes about (0,0).
-    /// Use a multiple of 90 degrees. Both views are from above with positive Y upwards.
-    rotation_deg: i32,
-    /// Explicit comparison tolerance per coordinate and size in millimeters.
-    tolerance_mm: f64,
-    /// Pad number to [center x, center y, copper width, copper height] in drawing axes, mm.
-    pads: BTreeMap<String, [f64; 4]>,
-}
+mod copper;
+use copper::{CopperIssue, Geometry, Pattern};
 
 struct Pin {
     signal: Option<String>,
     role: Option<&'static str>,
     required: Option<bool>,
-    copper: Result<Geometry, CopperIssue>,
-}
-
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum CopperIssue {
-    MissingPhysicalPad,
-    MultiplePhysicalPads,
-    UnsupportedGeometry,
-}
-
-#[derive(Clone, Copy)]
-struct Geometry {
-    rect: [f64; 4],
-    turns: i32,
-}
-
-impl Geometry {
-    fn in_drawing(self, turns: i32) -> [f64; 4] {
-        let [x, y, w, h] = self.rect;
-        let (x, y) = rotate(x, y, turns);
-        let (w, h) = dimensions(w, h, turns + self.turns);
-        [x, y, w, h]
-    }
-
-    fn in_native(self, expected: [f64; 4], turns: i32) -> Value {
-        let [x, y, w, h] = expected;
-        let (x, y) = rotate(x, y, -turns);
-        let (width, height) = dimensions(w, h, turns + self.turns);
-        json!({"position":{"x":x,"y":y},"width":width,"height":height})
-    }
-}
-fn rotate(x: f64, y: f64, turns: i32) -> (f64, f64) {
-    match turns.rem_euclid(4) {
-        0 => (x, y),
-        1 => (-y, x),
-        2 => (-x, -y),
-        _ => (y, -x),
-    }
-}
-fn dimensions(w: f64, h: f64, turns: i32) -> (f64, f64) {
-    if turns % 2 == 0 { (w, h) } else { (h, w) }
+    copper: Result<Vec<Geometry>, CopperIssue>,
 }
 
 pub(crate) struct Check {
@@ -206,35 +150,7 @@ impl Snapshot {
                         .ok_or_else(|| conflict(format!("Broken signal for pad {name}.")))
                 })
                 .transpose()?;
-            let mut items = fp
-                .pads()
-                .iter()
-                .filter(|p| p.package_pad_uuid() == Some(pad.uuid()));
-            let copper = match (items.next(), items.next()) {
-                (None, _) => Err(CopperIssue::MissingPhysicalPad),
-                (_, Some(_)) => Err(CopperIssue::MultiplePhysicalPads),
-                (Some(item), None) => {
-                    let p = item.pad();
-                    let angle = p.rotation().to_micro_deg();
-                    if p.shape() == PadShape::Custom
-                        || p.is_tht()
-                        || p.component_side() != ComponentSide::Top
-                        || angle % 90_000_000 != 0
-                    {
-                        Err(CopperIssue::UnsupportedGeometry)
-                    } else {
-                        Ok(Geometry {
-                            rect: [
-                                mm(p.position().x),
-                                mm(p.position().y),
-                                mm(p.width()),
-                                mm(p.height()),
-                            ],
-                            turns: angle / 90_000_000,
-                        })
-                    }
-                }
-            };
+            let copper = Geometry::capture(fp, pad.uuid());
             pins.insert(
                 name.to_owned(),
                 Pin {
@@ -302,10 +218,15 @@ impl Check {
             );
             return Ok(ToolOutput::new("No saved reference. Read the selected datasheet with docs_query and supply independent evidence.",result)?.partial());
         };
-        let doc = super::original(&root, &index, &reference.document, &reference.sha256)?;
-        let out = self.snapshot.evaluate(&reference, doc, result)?;
+        let citation = super::Citation::new(root, index, &reference.document, &reference.sha256)?;
+        let out = self.snapshot.evaluate(&reference, &citation, result)?;
         if self.args.save_reference {
-            store::write(&root, &file, &serde_json::to_vec_pretty(&reference)?, false)?;
+            store::write(
+                &citation.root,
+                &file,
+                &serde_json::to_vec_pretty(&reference)?,
+                false,
+            )?;
         }
         Ok(out)
     }
@@ -318,7 +239,7 @@ impl Reference {
         variant: &str,
         native: &foilfern_import::easyeda::NativePart,
     ) -> ToolResult<ToolOutput> {
-        let doc = &citation.0;
+        let doc = &citation.doc;
         if self.variant != variant || self.document != doc.source.id || self.sha256 != doc.sha256 {
             return Err(conflict(
                 "Reference and creation must cite the same variant and original PDF.",
@@ -338,85 +259,18 @@ impl Reference {
             false,
         )?;
         let result = json!({"device":snapshot.device,"footprint":snapshot.footprint,"source":snapshot.source});
-        snapshot.evaluate(self, doc, result)
+        snapshot.evaluate(self, citation, result)
     }
 }
 
 impl Snapshot {
-    fn compare_copper(
-        &self,
-        r: &Reference,
-        result: &mut Value,
-        differences: &mut Vec<Value>,
-        unchecked: &mut Vec<Value>,
-    ) -> ToolResult<(usize, BTreeMap<String, Value>)> {
-        let mut patch = BTreeMap::new();
-        let mut checked_pads = 0;
-        if let Some(pattern) = &r.land_pattern {
-            let turns = pattern.rotation_deg / 90;
-            let tolerance = length(pattern.tolerance_mm)?.to_nm();
-            if pattern.rotation_deg % 90 != 0
-                || pattern.tolerance_mm < 0.
-                || pattern.pads.is_empty()
-            {
-                return Err(ToolError::invalid(
-                    "Expected quarter turns, non-negative tolerance and a nonempty copper reference.",
-                ));
-            }
-            for (name, expected) in &pattern.pads {
-                if !r.pins.contains_key(name)
-                    || length(expected[2])?.to_nm() <= 0
-                    || length(expected[3])?.to_nm() <= 0
-                {
-                    return Err(ToolError::invalid(
-                        "Dimensioned pads need a pin mapping and positive copper dimensions.",
-                    ));
-                }
-                let Some(pin) = self.pins.get(name) else {
-                    continue;
-                };
-                match pin.copper {
-                    Err(CopperIssue::MissingPhysicalPad) => continue,
-                    Err(kind) => unchecked.push(json!({"pad":name,"kind":kind})),
-                    Ok(geometry) => {
-                        let actual = geometry.in_drawing(turns);
-                        let mut fields = Vec::new();
-                        let mut proposed = actual;
-                        for (i, key) in ["x", "y", "width", "height"].iter().enumerate() {
-                            if length(actual[i])?
-                                .to_nm()
-                                .abs_diff(length(expected[i])?.to_nm())
-                                > tolerance as u64
-                            {
-                                fields.push(key);
-                                proposed[i] = expected[i];
-                            }
-                        }
-                        checked_pads += 1;
-                        if !fields.is_empty() {
-                            differences.push(json!({"pad":name,"kind":"copper","fields":fields,"actual":actual,"expected":expected,"page":pattern.page}));
-                            patch.insert(name.clone(), geometry.in_native(proposed, turns));
-                        }
-                    }
-                }
-            }
-            for number in r.pins.keys().filter(|n| !pattern.pads.contains_key(*n)) {
-                unchecked.push(json!({"pad":number,"kind":"no_dimensions"}));
-            }
-            result["copper"] = json!({"checked":checked_pads,"rotation_deg":pattern.rotation_deg,
-                "page":pattern.page,"tolerance_mm":pattern.tolerance_mm});
-        } else {
-            unchecked.push(json!({"kind":"no_land_pattern"}));
-        }
-        Ok((checked_pads, patch))
-    }
-
     fn evaluate(
         &self,
         r: &Reference,
-        doc: &super::catalog::Entry,
+        citation: &super::Citation,
         mut result: Value,
     ) -> ToolResult<ToolOutput> {
+        let doc = &citation.doc;
         if r.mpn.trim().is_empty() || !self.parts.contains(&r.mpn) {
             return Err(conflict(
                 "Reference MPN does not match an exact orderable part on this device.",
@@ -431,7 +285,6 @@ impl Snapshot {
             || r.pin_pages
                 .iter()
                 .copied()
-                .chain(r.land_pattern.iter().map(|p| p.page))
                 .any(|p| !(1..=doc.pages).contains(&p))
         {
             return Err(ToolError::invalid(
@@ -462,8 +315,8 @@ impl Snapshot {
             }
         }
         let (checked_pads, patch) =
-            self.compare_copper(r, &mut result, &mut differences, &mut unchecked)?;
-        if !doc.source.binds(&r.mpn) && !doc.source.id.eq_ignore_ascii_case(&r.mpn) {
+            self.compare_copper(r, citation, &mut result, &mut differences, &mut unchecked)?;
+        if !citation.binds(&r.mpn) {
             unchecked.push(json!({"kind":"no_exact_document_binding","parts":doc.source.parts}));
         }
         let status = if !differences.is_empty() {
@@ -488,6 +341,7 @@ impl Snapshot {
             && matched == r.pins.len()
             && unchecked.is_empty()
             && !patch.is_empty()
+            && patch.len() == differences.len()
         {
             result["library_edit_preview"] =
                 json!({"device":self.device,"footprint":self.footprint,"pads":patch});

@@ -572,3 +572,69 @@ fn preview_checks_native_mapping_against_an_independent_reference_before_writing
     assert_eq!(saved["result"]["installed"], true, "{saved}");
     assert_eq!(saved["result"]["validation"], good["result"]["validation"]);
 }
+
+#[test]
+fn separate_package_drawing_uses_its_own_page_count_hash_and_part_binding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut spec = grid_spec(base);
+    let root = base.join("project");
+    pdf(&root, "drawing", 3);
+    let sync = |part| {
+        call(
+            base,
+            "docs_sync",
+            json!({
+                "directory":root,"documents":[{"id":"drawing","pdf":"datasheets/drawing.pdf","parts":[part]}]
+            }),
+            0,
+        )
+    };
+    assert_eq!(sync("OTHER")["result"]["documents"], 1);
+    let index: Value =
+        serde_json::from_slice(&fs::read(root.join("docs/index.json")).unwrap()).unwrap();
+    spec["reference"] = json!({
+        "mpn":"TEST-6","document":"vendor","sha256":spec["sha256"],"variant":"WLCSP-6",
+        "pin_pages":[1],"pins":{"A1":"VDD","A2":"VDD","A3":"IO","C1":"VDD","C2":"VDD","C3":"GND"},
+        "land_pattern":{"document":"drawing","sha256":index["documents"]["drawing"]["sha256"],
+          "page":3,"rotation_deg":0,"tolerance_mm":0.0,"pads":{
+            "A1":[-0.5,0.25,0.24,0.24],"A2":[0,0.25,0.24,0.24],"A3":[0.5,0.25,0.24,0.24],
+            "C1":[-0.5,-0.25,0.24,0.24],"C2":[0,-0.25,0.24,0.24],"C3":[0.5,-0.25,0.24,0.24]
+        }}
+    });
+    let preview = |v| call(base, "part_create_preview", v, 0);
+    let unbound = preview(spec.clone());
+    assert_eq!(
+        unbound["result"]["validation"]["unchecked"][0]["kind"], "no_exact_drawing_binding",
+        "{unbound}"
+    );
+    assert!(unbound["result"]["apply"].is_null());
+    sync("TEST-6");
+    for (field, bad) in [
+        ("document", Value::Null),
+        ("sha256", Value::Null),
+        ("page", json!(4)),
+    ] {
+        let mut wrong = spec.clone();
+        wrong["reference"]["land_pattern"][field] = bad;
+        assert_eq!(preview(wrong)["outcome"], "failed");
+    }
+    let review = preview(spec);
+    let result = &review["result"]["validation"];
+    assert_eq!(result["status"], "matches_reference", "{review}");
+    assert_eq!(result["copper"]["document"], "drawing");
+    assert_eq!(result["copper"]["page"], 3);
+    pdf(&root, "drawing", 4);
+    let apply = call(
+        base,
+        "part_create_apply",
+        review["result"]["apply"].clone(),
+        0,
+    );
+    assert_eq!(apply["error"]["kind"], "conflict", "{apply}");
+    assert!(
+        !base
+            .join("ws/data/libraries/local/CreatedParts.lplib")
+            .exists()
+    );
+}

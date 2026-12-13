@@ -199,15 +199,24 @@ pub(crate) async fn search(target: Target, args: Query) -> ToolResult<ToolOutput
         .map_err(|e| ToolError::internal(e.to_string()))?
 }
 
-pub(crate) struct Citation(catalog::Entry);
+pub(crate) struct Citation {
+    root: PathBuf,
+    index: Index,
+    doc: catalog::Entry,
+}
 
 impl Citation {
+    fn new(root: PathBuf, index: Index, document: &str, sha256: &str) -> ToolResult<Self> {
+        let doc = original(&root, &index, document, sha256)?.clone();
+        Ok(Self { root, index, doc })
+    }
+
     pub(crate) fn url(&self) -> Option<&str> {
-        self.0.source.url.as_deref()
+        self.doc.source.url.as_deref()
     }
 
     pub(crate) fn binds(&self, mpn: &str) -> bool {
-        self.0.source.binds(mpn) || self.0.source.id.eq_ignore_ascii_case(mpn)
+        self.doc.source.binds(mpn) || self.doc.source.id.eq_ignore_ascii_case(mpn)
     }
 }
 
@@ -241,11 +250,15 @@ pub(crate) fn cited_pdf(
 ) -> ToolResult<Citation> {
     let root = directory(target, false)?;
     let index = Index::load(&root)?;
-    let doc = original(&root, &index, document, sha256)?;
-    if pages.is_empty() || pages.iter().any(|page| !(1..=doc.pages).contains(page)) {
+    let citation = Citation::new(root, index, document, sha256)?;
+    if pages.is_empty()
+        || pages
+            .iter()
+            .any(|page| !(1..=citation.doc.pages).contains(page))
+    {
         return Err(ToolError::invalid(
             "Cite one or more original PDF pages in range.",
         ));
     }
-    Ok(Citation(doc.clone()))
+    Ok(citation)
 }

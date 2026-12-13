@@ -2091,6 +2091,19 @@ with Y upwards. No mirroring, translation or automatic best fit occurs.
 The tolerance applies independently to each measurement. It describes the
 comparison precision, without implying any manufacturing tolerance.
 
+For a split land, supply all its physical sites under the same package
+pad, for example `"9":[[-1,0,1.3,1.3],[1,0,1.3,1.3]]`. Use a list of 2–1024
+rectangles with distinct centers. The order is irrelevant. Every site
+must have exactly one matching counterpart within tolerance. A single
+rectangle covering several physical sites is incomplete. Inspect
+`copper.checked` for the logical pad count and `copper.sites` for the
+physical count. Split-land differences have no automatic edit proposal.
+
+If the package drawing is distributed separately, set `document` and
+`sha256` inside `land_pattern` and cite its own `page`. Bind the exact
+MPN to both sources in `docs_sync`. Validation checks both originals,
+including on replay and between creation preview and installation.
+
 Missing evidence, a missing exact MPN binding in the index, or unsupported
 geometry can produce `incomplete`. Differences and incomplete coverage
 return a partial outcome. Changed PDF hashes, mismatched orderable MPNs
