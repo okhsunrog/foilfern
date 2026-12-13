@@ -934,7 +934,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Find overlaps of annotations with each other, with schematic wires and with drawn symbol artwork, and return an actionable repair hint. Optionally focus on a list of components. Also returns whole-page layout metrics: overlapping symbols, wires of different nets drawn as connected, wires through symbols, crossings, bends, wire length, label-split nets, pin spread and off-grid anchors. Read-only."
+        description = "Find overlaps of annotations with each other, with schematic wires and with drawn symbol artwork, and return an actionable repair hint. Optionally focus on a list of components. Use check_export_fields for contacts in the export font. Also returns whole-page layout metrics: overlapping symbols, wires of different nets drawn as connected, wires through symbols, crossings, bends, wire length, label-split nets, pin spread and off-grid anchors. Read-only."
     )]
     async fn schematic_review(
         &self,
@@ -944,7 +944,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Read-only final check after saving. One call returns component values, device and library UUIDs, positions, connected pin groups and labels, layout metrics, project ERC and a schematic PNG. Local CLI: call design_review @review.json --png Main.png to save the image separately."
+        description = "Read-only final check after saving. One call returns component values, device and library UUIDs, positions, connected pin groups and labels, layout metrics, project ERC and a schematic PNG. Use check_export_fields to include export-font contacts. Local CLI: call design_review @review.json --png Main.png to save the image separately."
     )]
     async fn design_review(
         &self,

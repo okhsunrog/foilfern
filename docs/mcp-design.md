@@ -335,6 +335,18 @@ document component keys to that review.
 overlaps. Matching uses the two annotation identities regardless of their order
 or position. `annotation_overlaps` lists all findings in the proposed sheet.
 
+For a print review pass `check_export_fields:true` to `schematic_review` or
+`design_review`. The schematic editor and the exporter use different fonts.
+One export drawing per sheet checks the visible symbol fields with the local
+export fonts and default graphics settings. `export_fields.checked` counts
+visible fields in scope. Each entry in `export_fields.contacts` identifies
+the component, symbol, field UUID and placement, its export `bounds_mm`, and
+whether those bounds meet drawn paths (including wires) or a text/image box.
+The `components` filter selects fields to report, keeping the whole sheet as
+obstacles. Contacts return `partial` for visual review. These conservative
+checks are separate from the editor metrics and do not test every glyph,
+custom layer setting or font on another computer.
+
 `schematic_review.metrics` measures the whole page regardless of `components`:
 `symbols`, `content` (visible bounds, width and height in mm), `symbol_fill`
 (symbol body area over content area), `wires` (`lines`, `total_length_mm`,
@@ -531,8 +543,9 @@ clearance. Otherwise the planner checks a grid from the lower corner,
 including the upper edges, in order of distance from the current anchor.
 Ties use X then Y. The default step is 0.635 mm and the default clearance
 from visible geometry is 0.5 mm. A grid may contain up to 4096 positions.
-The search runs after other edits in the document and checks the resulting
-schematic scene. Supply a text UUID for multi-gate components. A field can
+The search runs after other edits in the document and checks both the resulting
+schematic scene and the local export drawing, including on sheets without
+images. Supply a text UUID for multi-gate components. A field can
 use either `place_text` or an explicit `text_positions` entry.
 
 `text_placement` reports the field UUID, position, trials and status (`moved`,

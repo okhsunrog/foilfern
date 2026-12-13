@@ -100,6 +100,52 @@ fn field_placement_accounts_for_export_text_inside_an_outline() {
     .unwrap();
     assert!(!geometry.fits(text.position(), p(425, 425), p(401, 401), p(449, 449), 1.));
     assert!(geometry.fits(text.position(), p(420, 415), p(401, 401), p(449, 449), 1.));
+
+    // The full-sheet check must see the same obstacles as a local placement
+    // and must exclude exactly this instance of the field.
+    let check = |project: &foilfern_core::project::Project| {
+        let sheet = project.schematic(reference.schematic).unwrap();
+        foilfern_graphics::schematic_field_checks(project, sheet, &GraphicsSettings::default())
+            .unwrap()
+            .into_iter()
+            .find(|f| f.symbol == symbol && f.text == text.uuid())
+            .unwrap()
+    };
+    let moved = |position| {
+        let mut text = text.clone();
+        text.set_position(position);
+        Mutation::Schematic(SchematicMutation::UpdateSymbolText {
+            symbol: reference,
+            text,
+        })
+    };
+    project.apply(moved(p(425, 425))).unwrap();
+    assert!(check(&project).text_or_image);
+    project.apply(moved(p(420, 415))).unwrap();
+    let clear = check(&project);
+    assert!(!clear.text_or_image && !clear.drawing);
+    let [left, bottom, right, top] = clear.bounds_mm;
+    let center = (bottom + top) * 0.5;
+    let line = Path::line(
+        Point::from_mm(left - 1., center).unwrap(),
+        Point::from_mm(right + 1., center).unwrap(),
+        foilfern_core::types::Angle::DEG0,
+    );
+    project
+        .apply(Mutation::Schematic(SchematicMutation::AddPolygon {
+            schematic: reference.schematic,
+            polygon: Polygon::new(
+                Uuid::new_random(),
+                Layer::SCHEMATIC_DOCUMENTATION,
+                Length::new(200_000).try_into().unwrap(),
+                false,
+                false,
+                line,
+            ),
+        }))
+        .unwrap();
+    let crossed = check(&project);
+    assert!(crossed.drawing && !crossed.text_or_image);
 }
 
 #[test]

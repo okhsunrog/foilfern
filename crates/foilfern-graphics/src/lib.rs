@@ -25,4 +25,7 @@ pub use board::board_drawing;
 pub use jobs::{ProjectGraphicsExporter, graphics_job_files};
 pub use library::{default_stroke_font, footprint_drawing, symbol_drawing};
 pub use realistic_board::realistic_board_drawing;
-pub use schematic::{SchematicFieldGeometry, schematic_drawing, schematic_field_geometry};
+pub use schematic::{
+    SchematicFieldCheck, SchematicFieldGeometry, schematic_drawing, schematic_field_checks,
+    schematic_field_geometry,
+};

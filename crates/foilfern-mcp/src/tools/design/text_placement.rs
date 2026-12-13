@@ -128,28 +128,20 @@ impl PlaceText {
             schematic: page,
             symbol,
         };
-        let graphics = if sheet.images().is_empty() {
-            None
-        } else {
-            let settings = GraphicsSettings {
-                background: Color::WHITE,
-                ..Default::default()
-            };
-            let Some(geometry) =
-                schematic_field_geometry(project, sheet, symbol_ref, uuid, &settings)
-                    .map_err(|error| ToolError::internal(error.to_string()))?
-            else {
-                evidence["status"] = json!("not_visible");
-                return Ok(evidence);
-            };
-            checkpoint()?;
-            Some(geometry)
+        let settings = GraphicsSettings {
+            background: Color::WHITE,
+            ..Default::default()
         };
+        let Some(graphics) = schematic_field_geometry(project, sheet, symbol_ref, uuid, &settings)
+            .map_err(|error| ToolError::internal(error.to_string()))?
+        else {
+            evidence["status"] = json!("not_visible");
+            return Ok(evidence);
+        };
+        checkpoint()?;
         let fits = |candidate: Point| {
             placement.fits(candidate, min, max, clearance.to_mm())
-                && graphics.as_ref().is_none_or(|geometry| {
-                    geometry.fits(current, candidate, min, max, clearance.to_mm())
-                })
+                && graphics.fits(current, candidate, min, max, clearance.to_mm())
         };
         let mut trials = 1;
         if fits(current) {

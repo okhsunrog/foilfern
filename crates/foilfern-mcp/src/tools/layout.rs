@@ -43,6 +43,9 @@ pub struct SchematicReviewArgs {
     /// Report overlaps involving these component designators or UUIDs. Omit for the whole sheet.
     #[serde(default)]
     components: Vec<String>,
+    /// Also check visible symbol fields with the local export fonts and artwork.
+    #[serde(default)]
+    check_export_fields: bool,
 }
 
 /// One read-only review of the selected sheet and project ERC.
@@ -51,6 +54,9 @@ pub struct SchematicReviewArgs {
 pub struct DesignReviewArgs {
     /// Schematic page name, index or UUID (default first page).
     schematic: Option<String>,
+    /// Also check visible symbol fields with the local export fonts and artwork.
+    #[serde(default)]
+    check_export_fields: bool,
     /// PNG width in pixels (default 1600, clamped to 64..4096).
     width: Option<u32>,
     /// PNG height in pixels (default 1200, clamped to 64..4096).
@@ -224,6 +230,48 @@ pub fn schematic_get(session: &Session, args: SchematicGetArgs) -> ToolResult<To
     )
 }
 
+/// The canvas uses stroke glyphs. Export fonts may extend beyond these
+/// bounds, even when the editor reports a clear field.
+fn export_field_review(
+    project: &Project,
+    schematic: &Schematic,
+    components: &BTreeSet<ComponentInstanceId>,
+) -> ToolResult<Value> {
+    let settings = foilfern_graphics::GraphicsSettings {
+        background: foilfern_core::types::Color::WHITE,
+        ..Default::default()
+    };
+    let fields = foilfern_graphics::schematic_field_checks(project, schematic, &settings)
+        .map_err(|error| ToolError::internal(error.to_string()))?;
+    let mut checked = 0;
+    let mut contacts = Vec::new();
+    for field in fields {
+        let symbol = schematic
+            .symbols()
+            .get(&field.symbol)
+            .ok_or_else(|| ToolError::internal("Export field symbol missing."))?;
+        if !components.is_empty() && !components.contains(&symbol.component()) {
+            continue;
+        }
+        checked += 1;
+        if field.drawing || field.text_or_image {
+            let text = symbol
+                .texts()
+                .get(&field.text)
+                .ok_or_else(|| ToolError::internal("Export field text missing."))?;
+            contacts.push(json!({
+                "component": resolve::designator(project, symbol.component()),
+                "symbol": field.symbol,
+                "field": symbol_text_json(text),
+                "bounds_mm": field.bounds_mm,
+                "drawing": field.drawing,
+                "text_or_image": field.text_or_image,
+            }));
+        }
+    }
+    Ok(json!({"checked": checked, "contacts": contacts}))
+}
+
 /// `schematic_review`.
 pub fn schematic_review(session: &Session, args: SchematicReviewArgs) -> ToolResult<ToolOutput> {
     let open = session.project()?;
@@ -255,12 +303,25 @@ pub fn schematic_review(session: &Session, args: SchematicReviewArgs) -> ToolRes
         "{} schematic annotation overlap(s).",
         findings.entries.len()
     );
+    let mut export_contacts = 0;
+    if args.check_export_fields {
+        let fields = export_field_review(project, schematic, &components)?;
+        export_contacts = fields["contacts"].as_array().map_or(0, Vec::len);
+        summary.push_str(&format!(
+            " {export_contacts} potential export contact(s) in {} visible field(s).",
+            fields["checked"]
+        ));
+        result["export_fields"] = fields;
+    }
     if defects > 0 {
         summary.push_str(&format!(
             " {defects} layout defect(s): overlapping symbols, wires drawn through symbols, or wires of different nets drawn as connected."
         ));
     }
     let mut output = ToolOutput::new(summary, result)?;
+    if export_contacts > 0 {
+        output = output.partial().warn("Inspect export_fields.contacts in the rendered sheet. Use design_preview with place_text to move an affected field.");
+    }
     if !findings.entries.is_empty() {
         output = output.partial().warn("Use schematic_tidy for a checked whole-page relayout, or design_preview for local text and placement edits. Inspect the rendered result.");
     }
@@ -281,6 +342,7 @@ pub fn design_review(session: &Session, args: DesignReviewArgs) -> ToolResult<To
         SchematicReviewArgs {
             schematic: args.schematic.clone(),
             components: Vec::new(),
+            check_export_fields: args.check_export_fields,
         },
     )?;
     let mut parts = BTreeMap::new();

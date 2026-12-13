@@ -3963,6 +3963,32 @@ async fn stdio_places_one_symbol_field_within_bounds() {
     let history = call_ok(&client, "history", json!({})).await;
     let request = json!({"version":1,"schematic":"Main","components":{"part":{"designator":"R1"}},
         "place_text":{"component":"part","text":"name","min":{"x":5,"y":4},"max":{"x":15,"y":12}}});
+    let standard = call(&client, "schematic_review", json!({}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(standard["outcome"], "partial");
+    assert!(standard["result"].get("export_fields").is_none());
+    let focused = call(
+        &client,
+        "schematic_review",
+        json!({"components":["R1"],"check_export_fields":true}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(focused["outcome"], "partial");
+    let contacts = focused["result"]["export_fields"]["contacts"]
+        .as_array()
+        .unwrap();
+    assert!(!contacts.is_empty());
+    assert!(contacts.iter().all(|contact| contact["component"] == "R1"));
+    let active = contacts
+        .iter()
+        .find(|c| c["field"]["layer"] == "sym_names")
+        .unwrap();
+    assert_eq!(active["text_or_image"], true);
+    assert_eq!(active["bounds_mm"].as_array().unwrap().len(), 4);
     let mut too_dense = request.clone();
     too_dense["place_text"]["step_mm"] = json!(0.001);
     let refused = call(&client, "design_preview", too_dense).await;
@@ -4019,6 +4045,23 @@ async fn stdio_places_one_symbol_field_within_bounds() {
     call_ok(&client, "project_open", json!({"path":project["path"]})).await;
     let repeated = call_ok(&client, "design_preview", request).await;
     assert_eq!(repeated["text_placement"]["status"], "unchanged");
+    let exported = call_ok(
+        &client,
+        "design_review",
+        json!({"check_export_fields":true}),
+    )
+    .await;
+    assert!(exported["export_fields"]["checked"].as_u64().unwrap() >= 2);
+    assert!(
+        exported["export_fields"]["contacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(
+                |item| item["field"]["uuid"] != proposed["text_placement"]["text"]
+                    || item["component"] != "R1"
+            )
+    );
     assert_eq!(repeated["diff"], json!([]));
     assert_eq!(call_ok(&client, "schematic_get", json!({})).await, after);
     client.cancel().await.unwrap();

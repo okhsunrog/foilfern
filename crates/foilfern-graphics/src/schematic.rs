@@ -7,16 +7,18 @@ use foilfern_core::{
     geometry::{Image, NetLineAnchor},
     library::{LibraryBaseElement, sym::SymbolPin},
     project::{
-        Project, ProjectAttributeLookup, SymbolRef,
+        Project, ProjectAttributeLookup, SymbolId, SymbolRef,
         schematic::{
             Schematic,
             import_appearance::{ImportAppearance, cross, symbol_cross},
         },
     },
-    types::{Alignment, Angle, Color, HAlign, Point, VAlign},
+    types::{Alignment, Angle, Color, HAlign, Point, Uuid, VAlign},
     utils::transform::Transform,
 };
 use kurbo::{Point as GraphicsPoint, Rect};
+use std::collections::BTreeMap;
+
 fn placed_image(
     drawing: &mut Drawing,
     image: &Image,
@@ -45,11 +47,38 @@ pub fn schematic_drawing(
     build_schematic_drawing(project, schematic, settings, None)
 }
 
-/// One placed field and the other visible elements of the exported schematic.
-pub struct SchematicFieldGeometry {
-    field: Rect,
+type FieldKey = (SymbolId, Uuid);
+
+/// Geometry shared by all fields on a sheet. The grouped field IDs are
+/// internal to this pass and never appear in the actual graphics export.
+#[derive(Default)]
+struct FieldScene {
+    fields: BTreeMap<FieldKey, Rect>,
     text_and_images: Vec<Rect>,
     shapes: Vec<Item>,
+}
+
+impl FieldScene {
+    fn overlaps_text_or_image(&self, target: FieldKey, area: Rect) -> bool {
+        self.fields
+            .iter()
+            .any(|(key, bounds)| *key != target && bounds.overlaps(area))
+            || self
+                .text_and_images
+                .iter()
+                .any(|bounds| bounds.overlaps(area))
+    }
+
+    fn overlaps_drawing(&self, area: Rect) -> bool {
+        self.shapes.iter().any(|item| item.intersects_rect(area))
+    }
+}
+
+/// One placed field and the other visible elements of the exported schematic.
+pub struct SchematicFieldGeometry {
+    key: FieldKey,
+    field: Rect,
+    scene: FieldScene,
 }
 
 impl SchematicFieldGeometry {
@@ -61,14 +90,8 @@ impl SchematicFieldGeometry {
         let region = Rect::from_points(min.to_mm(), max.to_mm());
         let clearance = bounds.inflate(clearance_mm, clearance_mm);
         region.contains_rect(bounds)
-            && !self
-                .text_and_images
-                .iter()
-                .any(|other| other.overlaps(clearance))
-            && !self
-                .shapes
-                .iter()
-                .any(|item| item.intersects_rect(clearance))
+            && !self.scene.overlaps_text_or_image(self.key, clearance)
+            && !self.scene.overlaps_drawing(clearance)
     }
 }
 
@@ -77,10 +100,59 @@ pub fn schematic_field_geometry(
     project: &Project,
     schematic: &Schematic,
     symbol: SymbolRef,
-    text: foilfern_core::types::Uuid,
+    text: Uuid,
     settings: &GraphicsSettings,
 ) -> Result<Option<SchematicFieldGeometry>> {
-    let drawing = build_schematic_drawing(project, schematic, settings, Some((symbol, text)))?;
+    if schematic.id() != symbol.schematic {
+        return Ok(None);
+    }
+    let scene = field_scene(project, schematic, settings)?;
+    let key = (symbol.symbol, text);
+    Ok(scene
+        .fields
+        .get(&key)
+        .copied()
+        .map(|field| SchematicFieldGeometry { key, field, scene }))
+}
+
+/// Conservative contacts of one visible field's export bounds in sheet coordinates.
+#[derive(Debug)]
+pub struct SchematicFieldCheck {
+    pub symbol: SymbolId,
+    pub text: Uuid,
+    pub bounds_mm: [f64; 4],
+    pub text_or_image: bool,
+    pub drawing: bool,
+}
+
+/// Check every visible symbol field against the resolved export drawing.
+/// Text and image boxes are conservative. Paths use their painted geometry.
+pub fn schematic_field_checks(
+    project: &Project,
+    schematic: &Schematic,
+    settings: &GraphicsSettings,
+) -> Result<Vec<SchematicFieldCheck>> {
+    let scene = field_scene(project, schematic, settings)?;
+    Ok(scene
+        .fields
+        .iter()
+        .map(|(&key, &rect)| SchematicFieldCheck {
+            symbol: key.0,
+            text: key.1,
+            bounds_mm: [rect.x0, rect.y0, rect.x1, rect.y1],
+            text_or_image: scene.overlaps_text_or_image(key, rect),
+            drawing: scene.overlaps_drawing(rect),
+        })
+        .collect())
+}
+
+fn field_scene(
+    project: &Project,
+    schematic: &Schematic,
+    settings: &GraphicsSettings,
+) -> Result<FieldScene> {
+    let mut ids = BTreeMap::new();
+    let drawing = build_schematic_drawing(project, schematic, settings, Some(&mut ids))?;
     let source = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"1000\" height=\"1000\">{}</svg>",
         drawing.body()
@@ -96,25 +168,22 @@ pub fn schematic_field_geometry(
             -f64::from(r.top()),
         )
     };
-    let Some(field) = tree.node_by_id("placement_field").map(bounds) else {
-        return Ok(None);
-    };
-    let mut text_and_images = Vec::new();
-    let mut shapes = Vec::new();
+    let mut scene = FieldScene::default();
     fn add_obstacle(
         node: &resvg::usvg::Node,
         bounds: &impl Fn(&resvg::usvg::Node) -> Rect,
-        text_and_images: &mut Vec<Rect>,
-        shapes: &mut Vec<Item>,
+        ids: &BTreeMap<String, FieldKey>,
+        scene: &mut FieldScene,
     ) {
-        if node.id() == "placement_field" {
+        if let Some(key) = ids.get(node.id()) {
+            scene.fields.insert(*key, bounds(node));
             return;
         }
         use resvg::{tiny_skia::PathSegment, usvg::Node};
         match node {
             Node::Group(group) => {
                 for child in group.children() {
-                    add_obstacle(child, bounds, text_and_images, shapes);
+                    add_obstacle(child, bounds, ids, scene);
                 }
             }
             Node::Path(path) => {
@@ -143,28 +212,26 @@ pub fn schematic_field_geometry(
                 if path.fill().is_some() {
                     style.fill = Style::fill().fill;
                 }
-                shapes.push(Item::new(Default::default(), geometry, style));
+                scene
+                    .shapes
+                    .push(Item::new(Default::default(), geometry, style));
             }
-            Node::Image(image) if image.is_visible() => text_and_images.push(bounds(node)),
-            Node::Text(_) => text_and_images.push(bounds(node)),
+            Node::Image(image) if image.is_visible() => scene.text_and_images.push(bounds(node)),
+            Node::Text(_) => scene.text_and_images.push(bounds(node)),
             Node::Image(_) => {}
         }
     }
     for node in tree.root().children() {
-        add_obstacle(node, &bounds, &mut text_and_images, &mut shapes);
+        add_obstacle(node, &bounds, &ids, &mut scene);
     }
-    Ok(Some(SchematicFieldGeometry {
-        field,
-        text_and_images,
-        shapes,
-    }))
+    Ok(scene)
 }
 
 fn build_schematic_drawing(
     project: &Project,
     schematic: &Schematic,
     settings: &GraphicsSettings,
-    placement: Option<(SymbolRef, foilfern_core::types::Uuid)>,
+    mut fields: Option<&mut BTreeMap<String, FieldKey>>,
 ) -> Result<Drawing> {
     let mut drawing = Drawing::new();
     let ctx = project.view();
@@ -325,14 +392,15 @@ fn build_schematic_drawing(
         for text in symbol.texts().values() {
             let start = drawing.elements.len();
             drawing.text(text, &lookup.substitute(text.text()), settings);
-            if placement
-                .is_some_and(|(target, uuid)| target.symbol == symbol.id() && uuid == text.uuid())
+            if let Some(ids) = fields.as_deref_mut()
                 && drawing.elements.len() > start
             {
+                let id = format!("placement_field_{}", ids.len());
+                ids.insert(id.clone(), (symbol.id(), text.uuid()));
                 let elements = drawing.elements.split_off(start).join("\n");
                 drawing
                     .elements
-                    .push(format!("<g id=\"placement_field\">{elements}</g>"));
+                    .push(format!("<g id=\"{id}\">{elements}</g>"));
             }
         }
     }
