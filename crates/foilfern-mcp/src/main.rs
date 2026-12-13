@@ -28,12 +28,17 @@ const SCHEMATIC_HELP: &str = r#"Schematic quick start (existing sheet and librar
 
   foilfern-mcp --project project call design_preview @design.json --patch layout.ffpatch --png draft.png
 
-  Inspect draft.png and response.structuredContent.result before saving.
+  Open draft.png directly in your image viewer. No image library is needed.
+  Inspect response.structuredContent.result (verified_pins, layout_metrics).
   Apply only your own trusted patch, then check the reopened sheet and PNG.
 
   foilfern-mcp --project project call design_apply @apply.json --patch layout.ffpatch --save &&
   foilfern-mcp --project project call design_review @review.json --png saved.png
 
+  Output is JSON Lines. Apply with --save prints TWO records (apply, save).
+  Check both for response.isError. Review prints one record. Inspect its
+  response.structuredContent.result for unsaved_changes, metrics, components,
+  connectivity and erc. Compare the PNGs with cmp draft.png saved.png.
   More workflows: guide schematic. Full schema: tools design_preview."#;
 
 /// Foilfern tool server and local calls for LibrePCB-compatible projects and libraries.
