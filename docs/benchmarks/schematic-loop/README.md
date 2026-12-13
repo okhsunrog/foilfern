@@ -329,3 +329,49 @@ failing rotations now records a single label move in the selected diff.
 The two saved blind preview requests were replayed on this binary in
 `final-clock` and `final-buck` with unchanged lengths and zero crossings.
 The blind session times above belong to the earlier build.
+
+## Single-call review (API 70, 2026-12-13)
+
+For a saved single-sheet trial with sheet Main, compare the CLI report
+against the separate tools with a fresh output directory:
+
+```sh
+uv run --no-project python review.py "$bin" "$d/case/project" "$d/review-check"
+```
+
+The check compares component identities and values, symbol poses, segment
+membership and label counts, layout findings and metrics, project ERC counts,
+metadata gap status, sampled messages and the exact PNG. It uses
+`schematic_get`, `schematic_review`, `component_list`, `erc_run` and `render`
+as the reference. Keep using `blind.py` to validate against the task itself.
+
+All 16 saved API 69 rotation-suite projects matched. The release executable
+was built from 5809988 with the review changes in d097fd5. Local artifacts
+are in `~/tmp_zfs/codex_tmp/foilfern-loop5` under `verified/`, `clock/` and
+`buck/`. Both isolated sessions used a copy of `target/release/foilfern-mcp`
+with SHA-256 `8c4f705a6c1ae8b2507f40faba7c1072a5bf22b2a93f267b076e1380d7e4dbc5`.
+In the reference run the clock report shrank from 22,162 to 3,405 bytes and
+buck from 14,099 to 3,118 bytes. Counts exclude the PNG base64 payload and
+include JSON envelopes. The compact result includes the PNG path and omits
+individual wire coordinates and unused pin details.
+
+### Blind comparison with API 69
+
+One new gpt-6.3-astra session with medium reasoning per task, same 240 s
+limit and byte-identical task prompts. Shell calls count completed command
+execution events, including failed commands. The comparison includes the
+updated embedded guide and tool descriptions. With a single run per build,
+the timing and token counts are observations only.
+
+| Task | Shell calls 69 → 70 | Wall time 69 → 70 | Output tokens 69 → 70 |
+| --- | ---: | ---: | ---: |
+| Clock | 22 → 9 | 81 → 58 s | 2271 → 1430 |
+| Buck | 11 → 10 | 63 → 54 s | 1735 → 1551 |
+
+Both sessions used `call design_review` with `--png Main.png` after saving.
+Both repeated their preview to apply the layout. Neither specified passive
+positions, anchors or wire paths. Independent `blind.py` checks passed
+(`final/report.json` in each task), as did `review.py` comparisons
+(`review-check/`). Wire lengths remained 93.98 and 40.64 mm with zero
+crossings. Imported electrical metadata still limits coverage. The buck
+fragment has a single GND pin and retains its expected ERC warning.
