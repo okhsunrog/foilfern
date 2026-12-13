@@ -237,3 +237,150 @@ echo '![a](missing.png)' >> "$7"
     assert!(!root.join("docs/ocr/demo.md").exists());
     assert!(root.join("docs/datasheets/demo.pdf").exists());
 }
+
+fn grid_spec(base: &Path) -> Value {
+    let root = base.join("project");
+    pdf(&root, "vendor", 2);
+    let sync = call(
+        base,
+        "docs_sync",
+        json!({
+            "directory":root, "documents":[{"id":"vendor","pdf":"datasheets/vendor.pdf","parts":["TEST-6","TEST-6B"]}]
+        }),
+        0,
+    );
+    assert_eq!(sync["result"]["documents"], 1, "{sync}");
+    let index: Value =
+        serde_json::from_slice(&fs::read(root.join("docs/index.json")).unwrap()).unwrap();
+    json!({
+        "directory":root, "document":"vendor","sha256":index["documents"]["vendor"]["sha256"],"pages":[1,2],
+        "mpn":"TEST-6","manufacturer":"Test","variant":"WLCSP-6",
+        "grid":{"rows":"AC","columns":3,"pitch_mm":0.5,"body_mm":[2.0,1.5],"copper_mm":0.24,"mask_mm":0.33},
+        "signals":[
+            {"name":"VDD","pads":"A1:C2","side":"left","role":"power","required":true},
+            {"name":"IO","pads":"A3","side":"right","role":"inout","required":false},
+            {"name":"GND","pads":"C3","side":"right","role":"power","required":true}
+        ]
+    })
+}
+
+#[test]
+fn create_grid_rejects_bad_ball_maps_and_stale_reviews() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let spec = grid_spec(base);
+    for (path, value) in [
+        ("/grid/rows", json!("AA")),
+        ("/grid/mask_mm", json!(0.24)),
+        ("/grid/mask_mm", json!(0.5)),
+        ("/grid/body_mm/0", json!(1.1)),
+        ("/signals/0/pads", json!("A1:B2")),
+        ("/signals/0/pads", json!("A1,A2,C1")),
+        ("/signals/0/pads", json!("A1:C2,C3")),
+        ("/signals/0/pads", json!("C2:A1")),
+        ("/signals/1/name", json!("VDD")),
+        ("/pages", json!([3])),
+    ] {
+        let mut bad = spec.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        let result = call(base, "part_create_preview", bad, 0);
+        assert_eq!(result["outcome"], "failed", "{path} {result}");
+    }
+    let review = call(base, "part_create_preview", spec, 0);
+    let apply = &review["result"]["apply"];
+    assert!(apply["digest"].is_string(), "{review}");
+    let mut changed = apply.clone();
+    changed["spec"]["signals"][1]["required"] = json!(true);
+    assert_eq!(
+        call(base, "part_create_apply", changed, 0)["error"]["kind"],
+        "conflict"
+    );
+    pdf(&base.join("project"), "vendor", 3);
+    assert_eq!(
+        call(base, "part_create_apply", apply.clone(), 0)["error"]["kind"],
+        "conflict"
+    );
+    assert!(
+        !base
+            .join("ws/data/libraries/local/CreatedParts.lplib")
+            .exists()
+    );
+}
+
+#[test]
+fn create_grid_reopens_edits_and_reuses_categories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut spec = grid_spec(base);
+    let library = base.join("ws/data/libraries/local/CreatedParts.lplib");
+    let review = call(base, "part_create_preview", spec.clone(), 0);
+    assert_eq!(
+        review["result"]["mapping"],
+        json!({
+            "A1":"VDD","A2":"VDD","A3":"IO","C1":"VDD","C2":"VDD","C3":"GND"
+        }),
+        "{review}"
+    );
+    assert!(!library.exists());
+    let apply = &review["result"]["apply"];
+    let saved = call(base, "part_create_apply", apply.clone(), 0);
+    let id = &review["result"]["device"];
+    assert_eq!(saved["result"]["add_component"]["part"], *id, "{saved}");
+    let get = || {
+        call(
+            base,
+            "library_element",
+            json!({"uuid":id,"kind":"device"}),
+            0,
+        )
+    };
+    let opened = get();
+    let pads = opened["result"]["footprints"][0]["pads"]
+        .as_array()
+        .unwrap();
+    assert_eq!(pads.len(), 6);
+    assert_eq!(pads[0]["name"], "A1");
+    assert_eq!(pads[0]["position"], json!({"x":-0.5,"y":0.25}));
+    assert_eq!(pads[5]["position"], json!({"x":0.5,"y":-0.25}));
+    for p in pads {
+        assert_eq!(p["function"], "bga");
+        assert_eq!(p["corner_radius_ratio"], 1.0);
+        assert_eq!(p["width"], 0.24);
+        assert_eq!(p["height"], 0.24);
+        assert_eq!(p["stop_mask"], 0.045);
+        assert_eq!(p["solder_paste"], "auto");
+    }
+    let edit = call(
+        base,
+        "library_edit_preview",
+        json!({"device":id,"pads":{"A1":{"stop_mask":0.04}}}),
+        0,
+    );
+    let edited = call(
+        base,
+        "library_edit_apply",
+        edit["result"]["apply"].clone(),
+        0,
+    );
+    assert_eq!(edited["result"]["applied"], true, "{edit} {edited}");
+    assert_eq!(
+        call(base, "part_create_apply", apply.clone(), 0)["error"]["kind"],
+        "conflict"
+    );
+    spec["mpn"] = json!("TEST-6B");
+    let second = call(base, "part_create_preview", spec, 0);
+    let added = call(
+        base,
+        "part_create_apply",
+        second["result"]["apply"].clone(),
+        0,
+    );
+    assert_eq!(added["result"]["installed"], true, "{second} {added}");
+    assert_eq!(
+        get()["result"]["footprints"][0]["pads"][0]["stop_mask"],
+        0.04
+    );
+    for kind in ["cmpcat", "pkgcat"] {
+        assert_eq!(fs::read_dir(library.join(kind)).unwrap().count(), 1);
+    }
+}

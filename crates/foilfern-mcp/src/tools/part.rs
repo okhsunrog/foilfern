@@ -23,6 +23,7 @@ use crate::outcome::ToolOutput;
 use crate::session::Session;
 
 pub mod batch;
+pub mod create;
 mod preview;
 
 /// Supplier snapshot selection.

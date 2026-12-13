@@ -110,6 +110,10 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    pub(crate) fn root_path(&self) -> &Path {
+        &self.root
+    }
+
     pub fn for_parts(mut self, parts: BTreeMap<String, Option<String>>) -> Self {
         self.parts = parts;
         self.batch_only = true;
@@ -193,4 +197,37 @@ pub(crate) async fn search(target: Target, args: Query) -> ToolResult<ToolOutput
     tokio::task::spawn_blocking(move || query::run(&directory(&target, false)?, args))
         .await
         .map_err(|e| ToolError::internal(e.to_string()))?
+}
+
+/// Resolve a cited original outside the session lock. An indexed family name
+/// alone does not assert an exact purchasing identity.
+pub(crate) fn cited_pdf(
+    target: &Target,
+    document: &str,
+    sha256: &str,
+    pages: &BTreeSet<u32>,
+    mpn: &str,
+) -> ToolResult<(Option<String>, bool)> {
+    let root = directory(target, false)?;
+    let index = Index::load(&root)?;
+    let doc = index
+        .documents
+        .get(document)
+        .ok_or_else(|| ToolError::not_found("Unknown document. Run docs_sync first."))?;
+    if pages.is_empty() || pages.iter().any(|page| !(1..=doc.pages).contains(page)) {
+        return Err(ToolError::invalid(
+            "Cite one or more original PDF pages in range.",
+        ));
+    }
+    if doc.sha256 != sha256
+        || store::sha(&store::read(&root, &doc.source.pdf(), store::PDF_LIMIT)?) != sha256
+    {
+        return Err(conflict(
+            "Original PDF and cited SHA-256 differ. Review the document again.",
+        ));
+    }
+    Ok((
+        doc.source.url.clone(),
+        doc.source.binds(mpn) || doc.source.id.eq_ignore_ascii_case(mpn),
+    ))
 }

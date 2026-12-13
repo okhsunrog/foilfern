@@ -106,7 +106,13 @@ run [`docs_sync`](mcp-design.md#api-74--project-datasheets) once. Check
 `docs_query` by part, phrase or PDF page before selecting a package.
 Inspect `missing` and incomplete documents before requesting more work.
 
-Read the order table and pinout independently of the imported device.
+If no CAD exists for a fully populated WLCSP or BGA, use
+[`part_create_preview`](mcp-design.md#api-76--create-a-ball-grid-device)
+with page references, grid dimensions and one ball group per signal.
+Check the mapping and both images before passing `result.apply` to
+`part_create_apply`. This installs an editable local device.
+
+Read the order table and pinout independently of the device.
 Use [`part_validate`](mcp-design.md#api-75--compare-a-part-with-a-datasheet-reference)
 with the exact revision and drawing. Save the reference once and replay it
 after edits. Inspect the scope and unchecked items before placement.

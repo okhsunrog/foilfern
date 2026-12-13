@@ -1,0 +1,351 @@
+//! Produce all four editable native elements from the same checked ball map.
+use super::{BTreeMap, Side, Spec, ToolError, ToolResult, grid::Layout};
+use foilfern_core::{
+    attribute::AttributeList,
+    geometry::{
+        Circle, ComponentSide, Pad, PadFunction, PadHoleList, PadShape, Path, Polygon, StrokeText,
+        Text,
+    },
+    library::{
+        BaseMetadata, LibraryBaseElement, LibraryElement, Resource,
+        cat::{ComponentCategory, PackageCategory},
+        cmp::{
+            Component, ComponentPinSignalMapItem, ComponentPrefix, ComponentSignal,
+            ComponentSymbolVariant, ComponentSymbolVariantItem, NormDependentPrefixMap,
+        },
+        dev::{Device, DevicePadSignalMapItem, Part},
+        pkg::{AssemblyType, Footprint, FootprintPad, Package, PackagePad},
+        sym::{Symbol, SymbolPin},
+    },
+    types::{
+        Alignment, Angle, CircuitIdentifier, ElementName, HAlign, Layer, Length, MaskConfig, Point,
+        PositiveLength, Ratio, SimpleString, UnsignedLength, UnsignedLimitedRatio, Uuid, VAlign,
+    },
+};
+use foilfern_import::{UuidGenerator, easyeda::NativePart};
+
+pub(super) struct Built {
+    pub part: NativePart,
+    pub component_category: ComponentCategory,
+    pub package_category: PackageCategory,
+    pub labels: BTreeMap<Uuid, String>,
+    pub mapping: BTreeMap<String, String>,
+}
+
+fn width(nm: i64) -> ToolResult<UnsignedLength> {
+    Ok(UnsignedLength::new(Length::new(nm))?)
+}
+fn size(nm: i64) -> ToolResult<PositiveLength> {
+    Ok(PositiveLength::new(Length::new(nm))?)
+}
+
+pub(super) fn metadata(id: Uuid, name: &str, description: &str) -> ToolResult<BaseMetadata> {
+    Ok(BaseMetadata::new(
+        id,
+        "0.1"
+            .parse()
+            .map_err(|e| ToolError::internal(format!("Library version: {e}")))?,
+        "Foilfern",
+        std::time::SystemTime::now().into(),
+        ElementName::new(name)?,
+        description,
+        "",
+    ))
+}
+
+pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResult<Built> {
+    let layout = spec.grid.layout()?;
+    if spec.signals.is_empty() || spec.signals.len() > layout.balls.len() {
+        return Err(ToolError::invalid("Supply one group per distinct signal."));
+    }
+    let ids = UuidGenerator::stable(format!("{namespace}/"));
+    let description = format!(
+        "{} {} · {} · {} pp. {:?} · SHA-256 {}",
+        spec.manufacturer, spec.mpn, spec.variant, spec.document, spec.pages, spec.sha256
+    );
+    let symbol_id = ids.generate();
+    let component_id = ids.generate();
+    let package_id = ids.generate();
+    let device_id = ids.generate();
+    let mut symbol = Symbol::new(metadata(symbol_id, &spec.mpn, &description)?)?;
+    let mut component = Component::new(metadata(component_id, &spec.mpn, &description)?)?;
+    let mut package = Package::new(
+        metadata(package_id, &spec.variant, &description)?,
+        AssemblyType::Smt,
+    )?;
+    let mut device = Device::new(
+        metadata(device_id, &spec.mpn, &description)?,
+        component_id,
+        package_id,
+    )?;
+    let categories = UuidGenerator::stable("FoilfernGrid/v1/categories/".into());
+    let component_category =
+        ComponentCategory::new(metadata(categories.generate(), "Ball Grid ICs", "")?)?;
+    let package_category =
+        PackageCategory::new(metadata(categories.generate(), "Ball Grid Arrays", "")?)?;
+    let category = component_category.metadata().uuid();
+    symbol
+        .element_metadata_mut()
+        .set_categories([category].into());
+    component
+        .element_metadata_mut()
+        .set_categories([category].into());
+    device
+        .element_metadata_mut()
+        .set_categories([category].into());
+    package
+        .element_metadata_mut()
+        .set_categories([package_category.metadata().uuid()].into());
+    symbol
+        .element_metadata_mut()
+        .set_generated_by(format!("{namespace}/symbol"));
+    component
+        .element_metadata_mut()
+        .set_generated_by(format!("{namespace}/component"));
+    package
+        .element_metadata_mut()
+        .set_generated_by(format!("{namespace}/package"));
+    device
+        .element_metadata_mut()
+        .set_generated_by(format!("{namespace}/device"));
+    if let Some(url) = url {
+        let mut resources = foilfern_core::library::ResourceList::new();
+        resources.push(Resource::new(
+            ElementName::new("Datasheet")?,
+            "application/pdf",
+            url,
+        ));
+        device.element_metadata_mut().set_resources(resources);
+    }
+    device.parts_mut().push(Part::new(
+        SimpleString::new(&spec.mpn)?,
+        SimpleString::new(&spec.manufacturer)?,
+        AttributeList::new(),
+    ));
+    component.set_prefixes(NormDependentPrefixMap::new(ComponentPrefix::new("U")?));
+    component.set_default_value("{{ MPN or DEVICE }}".to_owned());
+    let mut variant =
+        ComponentSymbolVariant::new(ids.generate(), "", ElementName::new("default")?, "");
+    let mut gate = ComponentSymbolVariantItem::new(
+        ids.generate(),
+        symbol_id,
+        Point::ORIGIN,
+        Angle::DEG0,
+        true,
+        Default::default(),
+    );
+    let mut footprint = Footprint::new(ids.generate(), ElementName::new("default")?, String::new());
+
+    let mut labels = BTreeMap::new();
+    let mut mapping = BTreeMap::new();
+    let mut signal_ids = BTreeMap::new();
+    let mut counts = [0i64; 2];
+    let mut longest = [0i64; 2];
+    for group in &spec.signals {
+        let i = group.side as usize;
+        counts[i] += 1;
+        longest[i] = longest[i].max(group.name.chars().count() as i64);
+    }
+    let rows = counts[0].max(counts[1]);
+    let half_height = (rows / 2 + 1) * STEP;
+    let half_width = (((longest[0] + longest[1] + 4) * 1_000_000 + STEP - 1) / STEP).max(4) * STEP;
+    let mut slots = [0i64; 2];
+    let name_length = width(3 * STEP)?;
+    for group in &spec.signals {
+        let signal = ids.generate();
+        let pin = ids.generate();
+        let name = CircuitIdentifier::new(&group.name)?;
+        if signal_ids.insert(group.name.clone(), signal).is_some() {
+            return Err(ToolError::invalid(format!(
+                "Duplicate signal {}. Combine its pad groups.",
+                group.name
+            )));
+        }
+        for ball in spec.grid.expand(&group.pads)? {
+            if mapping.insert(ball.clone(), group.name.clone()).is_some() {
+                return Err(ToolError::invalid(format!(
+                    "Ball {ball} assigned more than once."
+                )));
+            }
+        }
+        let i = group.side as usize;
+        let y = (counts[i] / 2 - slots[i]) * STEP;
+        slots[i] += 1;
+        let (x, rotation) = match group.side {
+            Side::Left => (-half_width - 3 * STEP, Angle::DEG0),
+            Side::Right => (half_width + 3 * STEP, Angle::DEG180),
+        };
+        // Long, non-contiguous lists would dominate the drawing bounds.
+        // Keep the full assignment in the structured mapping.
+        let label = group
+            .pads
+            .split(',')
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(",");
+        let label = if label.len() > 10 {
+            format!("{}…", &label[..9]) // expand() validated ASCII ball names.
+        } else {
+            label
+        };
+        labels.insert(pin, label);
+        symbol.pins_mut().push(SymbolPin::new(
+            pin,
+            name.clone(),
+            Point::from_nm(x, y),
+            name_length,
+            rotation,
+            SymbolPin::default_name_position(name_length),
+            Angle::DEG0,
+            SymbolPin::default_name_height(),
+            SymbolPin::default_name_alignment(),
+        ));
+        component.signals_mut().push(ComponentSignal::new(
+            signal,
+            name,
+            group.role.parse()?,
+            "",
+            group.required,
+            group.negated,
+            false,
+        ));
+        gate.pin_signal_map_mut()
+            .push(ComponentPinSignalMapItem::new(
+                pin,
+                Some(signal),
+                Default::default(),
+            ));
+    }
+    variant.symbol_items_mut().push(gate);
+    component.symbol_variants_mut().push(variant);
+    symbol_art(&mut symbol, &ids, half_width, half_height)?;
+    let diameter = PositiveLength::new(layout.copper)?;
+    for (name, point) in &layout.balls {
+        let signal = mapping
+            .get(name)
+            .and_then(|s| signal_ids.get(s))
+            .ok_or_else(|| ToolError::invalid(format!("Missing signal for ball {name}.")))?;
+        let pad = ids.generate();
+        package
+            .pads_mut()
+            .push(PackagePad::new(pad, CircuitIdentifier::new(name)?));
+        let copper = Pad::new(
+            ids.generate(),
+            *point,
+            Angle::DEG0,
+            PadShape::RoundedRect,
+            diameter,
+            diameter,
+            UnsignedLimitedRatio::new(Ratio::new(1_000_000))?,
+            Path::default(),
+            MaskConfig::Manual(layout.expansion),
+            MaskConfig::Automatic,
+            width(0)?,
+            ComponentSide::Top,
+            PadFunction::BgaPad,
+            PadHoleList::new(),
+        );
+        footprint
+            .pads_mut()
+            .push(FootprintPad::new(copper, Some(pad)));
+        device
+            .pad_signal_map_mut()
+            .push(DevicePadSignalMapItem::new(pad, Some(*signal), false));
+    }
+    footprint_art(&mut footprint, &ids, &layout)?;
+    package.footprints_mut().push(footprint);
+    Ok(Built {
+        component_category,
+        package_category,
+        part: NativePart {
+            symbol,
+            component,
+            package,
+            device,
+            warnings: Vec::new(),
+        },
+        labels,
+        mapping,
+    })
+}
+
+const STEP: i64 = 2_540_000;
+
+fn symbol_art(symbol: &mut Symbol, ids: &UuidGenerator, w: i64, h: i64) -> ToolResult<()> {
+    symbol.polygons_mut().push(Polygon::new(
+        ids.generate(),
+        Layer::SYMBOL_OUTLINES,
+        width(254_000)?,
+        false,
+        true,
+        Path::rect(Point::from_nm(-w, -h), Point::from_nm(w, h)),
+    ));
+    for (layer, label, y, align) in [
+        (Layer::SYMBOL_NAMES, "{{NAME}}", h + 500_000, VAlign::Bottom),
+        (Layer::SYMBOL_VALUES, "{{VALUE}}", -h - 500_000, VAlign::Top),
+    ] {
+        symbol.texts_mut().push(Text::new(
+            ids.generate(),
+            layer,
+            label,
+            Point::from_nm(0, y),
+            Angle::DEG0,
+            size(2_540_000)?,
+            Alignment::new(HAlign::Center, align),
+            false,
+        ));
+    }
+    Ok(())
+}
+
+fn footprint_art(fp: &mut Footprint, ids: &UuidGenerator, layout: &Layout) -> ToolResult<()> {
+    let w = layout.half_width.to_nm();
+    let h = layout.half_height.to_nm();
+    for (layer, margin, line) in [
+        (Layer::TOP_DOCUMENTATION, 0, 100_000),
+        (Layer::TOP_PACKAGE_OUTLINES, 0, 0),
+        (Layer::TOP_COURTYARD, 250_000, 0),
+    ] {
+        fp.polygons_mut().push(Polygon::new(
+            ids.generate(),
+            layer,
+            width(line)?,
+            false,
+            layer == Layer::TOP_DOCUMENTATION,
+            Path::rect(
+                Point::from_nm(-w - margin, -h - margin),
+                Point::from_nm(w + margin, h + margin),
+            ),
+        ));
+    }
+    fp.circles_mut().push(Circle::new(
+        ids.generate(),
+        Layer::TOP_LEGEND,
+        width(0)?,
+        true,
+        false,
+        Point::from_nm(-w - 450_000, h),
+        size(300_000)?,
+    ));
+    for (layer, label, y, align) in [
+        (Layer::TOP_NAMES, "{{NAME}}", h + 550_000, VAlign::Bottom),
+        (Layer::TOP_VALUES, "{{VALUE}}", -h - 550_000, VAlign::Top),
+    ] {
+        fp.stroke_texts_mut().push(StrokeText::new(
+            ids.generate(),
+            layer,
+            label,
+            Point::from_nm(0, y),
+            Angle::DEG0,
+            size(1_000_000)?,
+            width(180_000)?,
+            Default::default(),
+            Default::default(),
+            Alignment::new(HAlign::Center, align),
+            false,
+            true,
+            false,
+        ));
+    }
+    Ok(())
+}

@@ -1,0 +1,336 @@
+//! Review and install a native device when a supplier has no CAD. The
+//! original is checked on both calls. No pending state is kept in the server.
+use super::{
+    FilePath, Library, LibraryBaseElement, Session, ToolError, ToolOutput, ToolResult, library,
+    preview,
+};
+use crate::tools::docs;
+use foilfern_core::{
+    fileio::{FileSystem, RestoreMode, TransactionalDirectory, TransactionalFileSystem},
+    rule_check::Severity,
+    workspace::ElementKind,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+mod build;
+mod grid;
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Spec {
+    /// Existing project directory containing docs, defaults to the open project.
+    directory: Option<String>,
+    /// Document ID, PDF hash and original page numbers from docs_query.
+    document: String,
+    sha256: String,
+    pages: BTreeSet<u32>,
+    manufacturer: String,
+    mpn: String,
+    /// Exact package or drawing identifier.
+    variant: String,
+    grid: grid::Grid,
+    /// One pin per logical signal. List in top-to-bottom order on each side.
+    signals: Vec<Group>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Side {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Group {
+    name: String,
+    /// Comma-separated balls or inclusive rectangles, e.g. A1:B9 or F5:F9,G5:G9.
+    pads: String,
+    side: Side,
+    /// passive, power, input, output, inout or opendrain. Choose from the datasheet.
+    role: String,
+    /// Explicit circuit connection requirement for ERC.
+    required: bool,
+    #[serde(default)]
+    negated: bool,
+}
+
+/// Use exactly the apply object from part_create_preview.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Apply {
+    spec: Spec,
+    digest: String,
+}
+
+pub(crate) struct Request {
+    data: FilePath,
+    target: docs::Target,
+    spec: Spec,
+    digest: Option<String>,
+}
+
+fn conflict(message: impl Into<String>) -> ToolError {
+    ToolError::new(crate::ErrorKind::Conflict, message)
+}
+fn hash(data: &impl Serialize) -> ToolResult<String> {
+    Ok(Sha256::digest(serde_json::to_vec(data)?)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+pub(crate) fn capture(
+    session: &Session,
+    spec: Spec,
+    digest: Option<String>,
+) -> ToolResult<Request> {
+    Ok(Request {
+        data: session.workspace()?.data_path().clone(),
+        target: docs::target(session, spec.directory.as_deref())?,
+        spec,
+        digest,
+    })
+}
+
+pub(crate) fn capture_apply(session: &Session, args: Apply) -> ToolResult<Request> {
+    capture(session, args.spec, Some(args.digest))
+}
+
+pub(crate) struct Prepared {
+    data: FilePath,
+    native: build::Built,
+    output: ToolOutput,
+    install: bool,
+}
+
+fn checks(element: &impl LibraryBaseElement, list: &mut Vec<Value>) -> ToolResult<()> {
+    for check in element.run_checks()? {
+        let msg = check.to_message();
+        if msg.severity() == Severity::Error {
+            return Err(ToolError::invalid(format!(
+                "{}: {}",
+                element.metadata().name().as_str(),
+                msg.message()
+            )));
+        }
+        list.push(json!({
+            "element":element.metadata().name().as_str(),
+            "severity":format!("{:?}",msg.severity()),
+            "message":msg.message()
+        }));
+    }
+    Ok(())
+}
+
+impl Request {
+    pub(crate) async fn prepare(self) -> ToolResult<Prepared> {
+        tokio::task::spawn_blocking(move || self.build())
+            .await
+            .map_err(|e| ToolError::internal(e.to_string()))?
+    }
+
+    fn build(self) -> ToolResult<Prepared> {
+        let spec = self.spec;
+        if [&spec.manufacturer, &spec.mpn, &spec.variant]
+            .iter()
+            .any(|v| v.trim().is_empty() || v.trim() != v.as_str())
+        {
+            return Err(ToolError::invalid(
+                "Supply exact nonempty manufacturer, MPN and package variant.",
+            ));
+        }
+        let (url, bound) = docs::cited_pdf(
+            &self.target,
+            &spec.document,
+            &spec.sha256,
+            &spec.pages,
+            &spec.mpn,
+        )?;
+        let digest = hash(&(
+            "grid-v1",
+            self.data.to_native(),
+            self.target.root_path(),
+            &spec,
+            &url,
+            bound,
+        ))?;
+        if self.digest.as_ref().is_some_and(|d| *d != digest) {
+            return Err(conflict(
+                "Creation request, workspace or source changed. Preview again.",
+            ));
+        }
+        let key = hash(&(spec.manufacturer.to_uppercase(), spec.mpn.to_uppercase()))?;
+        let native = build::build(&spec, &format!("FoilfernGrid/v1/{key}"), url.as_deref())?;
+        let part = &native.part;
+        let mut messages = Vec::new();
+        checks(&part.symbol, &mut messages)?;
+        checks(&part.component, &mut messages)?;
+        checks(&part.package, &mut messages)?;
+        checks(&part.device, &mut messages)?;
+        let id = part.device.metadata().uuid();
+        let mut output = ToolOutput::new(
+            format!(
+                "{}: {} signals, {} balls. Review pinout and top copper against the cited PDF.",
+                spec.mpn,
+                spec.signals.len(),
+                native.mapping.len()
+            ),
+            json!({
+                "device":id, "symbol":part.symbol.metadata().uuid(),
+                "component":part.component.metadata().uuid(), "package":part.package.metadata().uuid(),
+                "mpn":spec.mpn, "variant":spec.variant,
+                "signal_count":spec.signals.len(), "ball_count":native.mapping.len(),
+                "installed":false, "checks":messages,
+                "assumptions":{
+                    "pitch_axes":"uniform, first row at top, column 1 at left",
+                    "paste":"automatic", "courtyard_margin_mm":0.25, "step_model":false
+                }
+            }),
+        )?;
+        if !bound {
+            output = output.warn(
+                "The index has no exact MPN binding. Verify the order table and bind the MPN with docs_sync before part_validate.",
+            );
+        }
+        if self.digest.is_none() {
+            let artwork = preview::artwork(part, Some(&native.labels))?;
+            output.result["mapping"] = json!(native.mapping);
+            output.result["images"] = json!(["symbol", "footprint_top"]);
+            output.result["apply"] = json!(Apply { spec, digest });
+            output = output
+                .image(artwork.symbol_image)
+                .image(artwork.package_image);
+        }
+        Ok(Prepared {
+            data: self.data,
+            native,
+            output,
+            install: self.digest.is_some(),
+        })
+    }
+}
+
+impl Prepared {
+    pub(crate) fn finish(mut self, session: &Session) -> ToolResult<ToolOutput> {
+        let ws = session.workspace()?;
+        if ws.data_path() != &self.data {
+            return Err(conflict("Workspace changed during part creation."));
+        }
+        let part = &mut self.native.part;
+        let id = part.device.metadata().uuid();
+        if self.install {
+            library::rescan(ws)?;
+        }
+        let db = ws.library_db();
+        for (kind, uuid) in [
+            (ElementKind::Device, id),
+            (ElementKind::Component, part.component.metadata().uuid()),
+            (ElementKind::Package, part.package.metadata().uuid()),
+            (ElementKind::Symbol, part.symbol.metadata().uuid()),
+        ] {
+            if db.latest(kind, uuid)?.is_some() {
+                return Err(conflict(format!(
+                    "Element {uuid} already exists. Reuse device {id} or review the existing library."
+                )));
+            }
+        }
+        if !self.install {
+            return Ok(self.output);
+        }
+        let root = ws.local_libraries_path().path_to("CreatedParts.lplib");
+        let path = root.as_path();
+        if path.ancestors().any(|p| p.is_symlink())
+            || [
+                "sym",
+                "cmp",
+                "pkg",
+                "dev",
+                "cmpcat",
+                "pkgcat",
+                ".lock",
+                ".backup",
+                ".autosave",
+            ]
+            .iter()
+            .any(|dir| path.join(dir).is_symlink())
+        {
+            return Err(conflict("Expected a local library without symbolic links."));
+        }
+        if path.join(".backup").exists() || path.join(".autosave").exists() {
+            return Err(conflict(
+                "Resolve library recovery data before installing a device.",
+            ));
+        }
+        let existing = root.is_existing_dir();
+        let fs = Arc::new(TransactionalFileSystem::open(
+            &root,
+            true,
+            RestoreMode::Abort,
+            None,
+        )?);
+        let mut directory = TransactionalDirectory::new(Arc::clone(&fs), "");
+        let create = if existing {
+            Library::open(directory.subdir(""))?;
+            if !fs.check_for_modifications()?.is_empty() {
+                return Err(conflict("Migrate the library before creating a device."));
+            }
+            None
+        } else {
+            Some(Library::new(build::metadata(
+                foilfern_core::types::Uuid::new_random(),
+                "Created Parts",
+                "Parts created from reviewed datasheets.",
+            )?)?)
+        };
+        part.stage(&mut directory, create)
+            .map_err(|e| conflict(e.to_string()))?;
+        stage_category(&mut directory, &mut self.native.component_category)?;
+        stage_category(&mut directory, &mut self.native.package_category)?;
+        fs.save()?;
+        self.output.result["installed"] = json!(true);
+        self.output.summary = format!(
+            "Created {} in Created Parts ({id}).",
+            part.device.metadata().name().as_str()
+        );
+        if let Err(e) = library::rescan(ws) {
+            return Ok(self
+                .output
+                .partial()
+                .warn(format!("Installed but library scan failed: {e}")));
+        }
+        let selected = part
+            .device
+            .parts()
+            .iter()
+            .next()
+            .ok_or_else(|| ToolError::internal("Generated device lost its part."))?;
+        self.output.result["add_component"] =
+            json!({"part":id,"selected_part":super::part_details(selected)});
+        Ok(self.output)
+    }
+}
+
+fn stage_category<C: LibraryBaseElement>(
+    directory: &mut TransactionalDirectory,
+    category: &mut C,
+) -> ToolResult<()> {
+    let id = category.metadata().uuid();
+    let kind = C::SHORT_ELEMENT_NAME;
+    let mut dest = directory.subdir(&format!("{kind}/{id}"));
+    if directory.dirs(kind).contains(&id.to_string()) {
+        if C::open(dest)?.metadata().uuid() != id {
+            return Err(conflict(format!("Unexpected category in {kind}/{id}.")));
+        }
+    } else {
+        category.save_to(&mut dest)?;
+    }
+    Ok(())
+}

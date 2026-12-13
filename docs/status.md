@@ -99,6 +99,13 @@ the next task merely because their last paragraph once said "next".
   project-local index of originals, page-numbered OCR and figures. Batch
   acquisition can retrieve documentation independently of CAD results.
   Paid OCR needs an external CLI and an explicit host page budget.
+- **Ball grid creation (2026-12-13, API 76)** —
+  [Create a native device](mcp-design.md#api-76--create-a-ball-grid-device)
+  from a page-cited full WLCSP or BGA grid with explicit signal groups.
+  Preview both drawings and install the editable elements atomically.
+  Tested with a KTS1800AENAB-TB in a separate project. All 63 pin
+  assignments and copper positions and sizes matched an independent
+  reference after save and reopen. STEP generation remains out of scope.
 - **Part validation (2026-12-13, API 75):**
   [Compare a device](mcp-design.md#api-75--compare-a-part-with-a-datasheet-reference)
   with page-cited pin names and optional SMT copper measurements. Replay

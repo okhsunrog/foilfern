@@ -74,6 +74,7 @@ routing_prepare, routing_compare or routing_staged_prepare -> routing_preview ->
 (reviewed builtin; autoroute is direct) -> \
 plane_add (net \"GND\", bottom) -> drc_run -> export_fabrication / jobs_run -> project_save.\n\
 Use parts_acquire for exact batches. For datasheets, use docs_sync once, then docs_query locally by part and PDF page. \
+If no device exists, use part_create_preview and part_create_apply for fully populated ball grids. \
 Extract the selected variant and pin map from the original. Use part_validate to compare and replay that evidence after edits. \
 parts_acquire with docs=ensure can download PDFs and run host-enabled paid OCR. Use cache=offline for local reuse only.\n\
 With existing pours, use routing_staged_prepare with explicit ordinary nets to check each batch before keeping it.\n\
@@ -249,6 +250,17 @@ impl FoilfernMcp {
         tokio::task::spawn_blocking(move || state.call(&tool, f))
             .await
             .map_err(|e| ToolError::internal(format!("tool failed: {e}")))?
+    }
+
+    async fn create_part(
+        &self,
+        request: ToolResult<part::create::Request>,
+    ) -> Result<CallToolResult, McpError> {
+        let prepared = match request {
+            Ok(request) => request.prepare().await,
+            Err(e) => Err(e),
+        };
+        self.run(move |s| prepared?.finish(s)).await
     }
 
     async fn prepare_routing_candidate(
@@ -638,6 +650,32 @@ impl FoilfernMcp {
         }
         .await;
         self.run(move |_| result).await
+    }
+
+    #[tool(
+        description = "Create a full rectangular WLCSP/BGA grid from a reviewed indexed PDF. Supply dimensions in mm, logical signals with exact roles and ball groups such as A1:B9. Returns two PNGs, mapping, native checks and apply input. No library writes."
+    )]
+    async fn part_create_preview(
+        &self,
+        Parameters(args): Parameters<part::create::Spec>,
+    ) -> Result<CallToolResult, McpError> {
+        let request = self
+            .blocking(move |s| part::create::capture(s, args, None))
+            .await;
+        self.create_part(request).await
+    }
+
+    #[tool(
+        description = "Install the four reviewed native elements atomically into Created Parts. Pass part_create_preview.result.apply unchanged. Refuses changed evidence or existing identities. No project edits."
+    )]
+    async fn part_create_apply(
+        &self,
+        Parameters(args): Parameters<part::create::Apply>,
+    ) -> Result<CallToolResult, McpError> {
+        let request = self
+            .blocking(move |s| part::create::capture_apply(s, args))
+            .await;
+        self.create_part(request).await
     }
 
     #[tool(

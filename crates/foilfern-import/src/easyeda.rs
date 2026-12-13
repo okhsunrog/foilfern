@@ -8,10 +8,7 @@
 //! native library objects, rather than duplicating its mapping/serialization.
 
 use std::collections::BTreeMap;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use foilfern_core::attribute::{Attribute, AttributeKey, AttributeList, AttributeType};
@@ -29,7 +26,6 @@ use foilfern_core::serialization::{Mode, SExpression};
 use foilfern_core::types::{Length, Point, SimpleString};
 use foilfern_core::utils::message_logger::{LogLevel, MessageLogger};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::UuidGenerator;
 use crate::kicad::types::{KiCadFootprint, KiCadSymbol};
@@ -98,27 +94,7 @@ fn quote(value: &str) -> Result<String, Error> {
 }
 
 fn stable_uuids(lcsc: &str) -> UuidGenerator {
-    let namespace = format!("FoilfernEasyEDA/v1/{lcsc}/");
-    let counter = AtomicU64::new(0);
-    UuidGenerator::from_fn(move || {
-        let next = counter.fetch_add(1, Ordering::Relaxed);
-        let mut digest = Sha256::digest(format!("{namespace}{next}"));
-        // Native files require a v4-shaped UUID. These stable imported IDs use
-        // SHA-256 entropy and explicitly set the required version/variant bits.
-        digest[6] = (digest[6] & 0x0f) | 0x40;
-        digest[8] = (digest[8] & 0x3f) | 0x80;
-        let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
-        let uuid = format!(
-            "{}-{}-{}-{}-{}",
-            &hex[..8],
-            &hex[8..12],
-            &hex[12..16],
-            &hex[16..20],
-            &hex[20..]
-        );
-        // The formatted hash has fixed hexadecimal lengths and v4/DCE bits.
-        uuid.parse().expect("hash formatted as native UUID")
-    })
+    UuidGenerator::stable(format!("FoilfernEasyEDA/v1/{lcsc}/"))
 }
 
 /// Converts a validated provider result (the response's result object).
@@ -344,10 +320,22 @@ impl NativePart {
     pub fn install_with_library(
         &mut self,
         library: &FilePath,
-        mut create: Option<foilfern_core::library::Library>,
+        create: Option<foilfern_core::library::Library>,
     ) -> Result<(), Error> {
         let fs = Arc::new(TransactionalFileSystem::open_rw(library)?);
         let mut directory = TransactionalDirectory::new(Arc::clone(&fs), "");
+        self.stage(&mut directory, create)?;
+        fs.save()?;
+        Ok(())
+    }
+
+    /// Stage the native elements in a caller-owned transaction so related
+    /// categories can be committed atomically with the part.
+    pub fn stage(
+        &mut self,
+        directory: &mut TransactionalDirectory,
+        mut create: Option<foilfern_core::library::Library>,
+    ) -> Result<(), Error> {
         if let Some(new) = create.as_mut() {
             // open_rw acquired this transaction's lock before inspecting the
             // root; every other file/directory still means user-owned data.
@@ -358,7 +346,7 @@ impl NativePart {
                     "Refusing to replace a nonempty library directory.".into(),
                 ));
             }
-            new.save_to(&mut directory)?;
+            new.save_to(directory)?;
         }
         let identities = [
             ("sym", self.symbol.metadata().uuid()),
@@ -385,7 +373,6 @@ impl NativePart {
             .save_to(&mut directory.subdir(&format!("pkg/{}", self.package.metadata().uuid())))?;
         self.device
             .save_to(&mut directory.subdir(&format!("dev/{}", self.device.metadata().uuid())))?;
-        fs.save()?;
         Ok(())
     }
 }

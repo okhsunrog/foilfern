@@ -202,7 +202,7 @@ is no longer an accurate inventory. New operations should reuse domain services
 and batch inputs where appropriate rather than add aliases for existing behavior.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `75`, including part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `76`, including ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1944,6 +1944,66 @@ project to check what persisted.
   block. Local `call design_review` and `call render` accept `--png FILE` to
   create a new file, remove the inline image and return `result.png_path`.
   An existing path fails without overwriting it. Batch results stay inline.
+
+### API 76 — create a ball grid device
+
+When an exact part has no usable CAD, read the indexed PDF with
+[`docs_query`](#api-74--project-datasheets) and inspect the original
+ordering table, pinout and land pattern. The caller interprets those
+drawings and chooses electrical roles and required connections.
+Creation uses local files only. It never schedules OCR or fetches a PDF.
+
+Pass the following shape to `part_create_preview`. This synthetic example
+skips row B. Replace the sample values with evidence for the chosen part.
+Supply `directory` if the project containing `docs/` is not open.
+
+```json
+{
+  "document": "vendor",
+  "sha256": "<PDF SHA-256 from docs_query>",
+  "pages": [1, 2],
+  "manufacturer": "Test",
+  "mpn": "TEST-6",
+  "variant": "WLCSP-6",
+  "grid": {
+    "rows": "AC", "columns": 3, "pitch_mm": 0.5,
+    "body_mm": [2.0, 1.5], "copper_mm": 0.24, "mask_mm": 0.33
+  },
+  "signals": [
+    {"name":"VDD","pads":"A1:C2","side":"left","role":"power","required":true},
+    {"name":"IO","pads":"A3","side":"right","role":"inout","required":false},
+    {"name":"GND","pads":"C3","side":"right","role":"power","required":true}
+  ]
+}
+```
+
+- Use a fully populated rectangular array of up to 1024 balls with
+  uniform pitch. Read the grid from the top, with rows in the supplied
+  order and columns numbered from 1 at the left. The origin is the body
+  center. Enter body width then height, circular copper diameter and
+  NSMD opening diameter in mm. The example gives 0.045 mm radial
+  expansion. Paste is automatic and the courtyard margin is 0.25 mm.
+- Assign every ball exactly once. `A1:C2` covers A1, A2, C1 and C2 for
+  these rows. Use commas to combine ranges or single balls. Group only
+  electrically common contacts. Each group becomes one schematic pin
+  in input order on its side. Roles are `passive`, `power`, `input`,
+  `output`, `inout` and `opendrain`. Set `negated` for active-low signals.
+  Sparse grids, isolated NC balls, irregular lands and STEP generation
+  are outside this tool's scope.
+- Inspect both PNGs, the expanded `mapping`, native `checks` and
+  `assumptions`. Errors prevent creation. Preview writes no library.
+  Pass the returned `result.apply` unchanged to `part_create_apply`,
+  including across CLI calls in the same workspace. Apply rechecks the
+  spec, PDF hash, pages and workspace. It commits the symbol, component,
+  package, device and any missing categories together in the local
+  `CreatedParts.lplib`. The manufacturer and MPN determine stable IDs.
+  Repeating creation cannot replace existing elements.
+- Verify independently with [`part_validate`](#api-75--compare-a-part-with-a-datasheet-reference).
+  Copying the generated map into the reference would hide transcription
+  errors. Bind the exact MPN via `docs_sync` if the index covers only a
+  family. Use `library_edit_preview` and `library_edit_apply` for edits.
+  Creation leaves the circuit untouched. Use the returned `add_component`
+  with `component_add` or reuse the part through `parts_acquire`.
 
 ### API 75 — compare a part with a datasheet reference
 

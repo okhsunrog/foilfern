@@ -18,6 +18,32 @@ impl UuidGenerator {
         Self(Arc::new(Uuid::new_random))
     }
 
+    /// Stable v4-shaped identifiers for a deterministic sequence of elements.
+    /// Include the generator version and source identity in the namespace.
+    pub fn stable(namespace: String) -> Self {
+        use sha2::{Digest, Sha256};
+        let counter = AtomicU64::new(0);
+        UuidGenerator::from_fn(move || {
+            let next = counter.fetch_add(1, Ordering::Relaxed);
+            let mut digest = Sha256::digest(format!("{namespace}{next}"));
+            // Native files require a v4-shaped UUID. These stable imported IDs use
+            // SHA-256 entropy and explicitly set the required version/variant bits.
+            digest[6] = (digest[6] & 0x0f) | 0x40;
+            digest[8] = (digest[8] & 0x3f) | 0x80;
+            let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+            let uuid = format!(
+                "{}-{}-{}-{}-{}",
+                &hex[..8],
+                &hex[8..12],
+                &hex[12..16],
+                &hex[16..20],
+                &hex[20..]
+            );
+            // The formatted hash has fixed hexadecimal lengths and v4/DCE bits.
+            uuid.parse().expect("hash formatted as native UUID")
+        })
+    }
+
     /// Sequential UUIDs `00000000-0000-4000-8000-000000000001`, `...0002`,
     /// ... (each generator starts at 1).
     pub fn sequential() -> Self {
