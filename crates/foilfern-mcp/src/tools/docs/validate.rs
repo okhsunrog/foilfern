@@ -13,6 +13,12 @@ use crate::{
 };
 use foilfern_core::{
     geometry::{ComponentSide, PadShape},
+    library::{
+        LibraryBaseElement,
+        cmp::Component,
+        dev::Device,
+        pkg::{Footprint, Package},
+    },
     types::Uuid,
 };
 
@@ -34,7 +40,7 @@ pub struct Args {
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Reference {
+pub(crate) struct Reference {
     /// Exact native orderable MPN. Also check the manufacturer's order table.
     mpn: String,
     /// Indexed document ID and original PDF checksum from docs_query.
@@ -116,6 +122,11 @@ fn dimensions(w: f64, h: f64, turns: i32) -> (f64, f64) {
 pub(crate) struct Check {
     args: Args,
     target: Target,
+    snapshot: Snapshot,
+}
+
+/// The same native view is checked before installation and after reopening.
+struct Snapshot {
     device: Uuid,
     footprint: Uuid,
     source: &'static str,
@@ -150,85 +161,102 @@ pub(crate) fn capture(session: &Session, args: Args) -> ToolResult<Check> {
         None => return Err(ToolError::invalid("Select a footprint UUID.")),
     }
     .ok_or_else(|| ToolError::not_found("Missing footprint."))?;
-    let parts = dev
-        .parts()
-        .iter()
-        .map(|p| p.mpn().as_str().to_owned())
-        .collect();
-    let mut pins = BTreeMap::new();
-    for pad in pkg.pads().iter() {
-        let name = pad.name().as_str();
-        let mut maps = dev
-            .pad_signal_map()
-            .iter()
-            .filter(|m| m.pad_uuid() == pad.uuid());
-        let mapping = maps
-            .next()
-            .ok_or_else(|| conflict(format!("Missing device mapping for pad {name}.")))?;
-        if maps.next().is_some() || pins.contains_key(name) {
-            return Err(conflict(format!("Ambiguous pad {name}.")));
-        }
-        let signal = mapping
-            .signal_uuid()
-            .map(|id| {
-                cmp.signals()
-                    .by_uuid(&id)
-                    .ok_or_else(|| conflict(format!("Broken signal for pad {name}.")))
-            })
-            .transpose()?;
-        let mut items = fp
-            .pads()
-            .iter()
-            .filter(|p| p.package_pad_uuid() == Some(pad.uuid()));
-        let copper = match (items.next(), items.next()) {
-            (None, _) => Err(CopperIssue::MissingPhysicalPad),
-            (_, Some(_)) => Err(CopperIssue::MultiplePhysicalPads),
-            (Some(item), None) => {
-                let p = item.pad();
-                let angle = p.rotation().to_micro_deg();
-                if p.shape() == PadShape::Custom
-                    || p.is_tht()
-                    || p.component_side() != ComponentSide::Top
-                    || angle % 90_000_000 != 0
-                {
-                    Err(CopperIssue::UnsupportedGeometry)
-                } else {
-                    Ok(Geometry {
-                        rect: [
-                            mm(p.position().x),
-                            mm(p.position().y),
-                            mm(p.width()),
-                            mm(p.height()),
-                        ],
-                        turns: angle / 90_000_000,
-                    })
-                }
-            }
-        };
-        pins.insert(
-            name.to_owned(),
-            Pin {
-                signal: signal.map(|s| s.name().as_str().to_owned()),
-                role: signal.map(|s| s.role().to_str()),
-                required: signal.map(|s| s.is_required()),
-                copper,
-            },
-        );
-    }
-    if dev.pad_signal_map().len() != pins.len() {
-        return Err(conflict("Device maps pads absent from its package."));
-    }
+    let editable =
+        source == "workspace" && crate::tools::library_edit::local_root(session, device).is_ok();
+    let snapshot = Snapshot::capture(&dev, &cmp, &pkg, fp, source, editable)?;
     Ok(Check {
         args,
         target,
-        device,
-        footprint: fp.uuid(),
-        source,
-        editable: source == "workspace"
-            && crate::tools::library_edit::local_root(session, device).is_ok(),
-        parts,
-        pins,
+        snapshot,
     })
+}
+
+impl Snapshot {
+    fn capture(
+        dev: &Device,
+        cmp: &Component,
+        pkg: &Package,
+        fp: &Footprint,
+        source: &'static str,
+        editable: bool,
+    ) -> ToolResult<Self> {
+        let parts = dev
+            .parts()
+            .iter()
+            .map(|p| p.mpn().as_str().to_owned())
+            .collect();
+        let mut pins = BTreeMap::new();
+        for pad in pkg.pads().iter() {
+            let name = pad.name().as_str();
+            let mut maps = dev
+                .pad_signal_map()
+                .iter()
+                .filter(|m| m.pad_uuid() == pad.uuid());
+            let mapping = maps
+                .next()
+                .ok_or_else(|| conflict(format!("Missing device mapping for pad {name}.")))?;
+            if maps.next().is_some() || pins.contains_key(name) {
+                return Err(conflict(format!("Ambiguous pad {name}.")));
+            }
+            let signal = mapping
+                .signal_uuid()
+                .map(|id| {
+                    cmp.signals()
+                        .by_uuid(&id)
+                        .ok_or_else(|| conflict(format!("Broken signal for pad {name}.")))
+                })
+                .transpose()?;
+            let mut items = fp
+                .pads()
+                .iter()
+                .filter(|p| p.package_pad_uuid() == Some(pad.uuid()));
+            let copper = match (items.next(), items.next()) {
+                (None, _) => Err(CopperIssue::MissingPhysicalPad),
+                (_, Some(_)) => Err(CopperIssue::MultiplePhysicalPads),
+                (Some(item), None) => {
+                    let p = item.pad();
+                    let angle = p.rotation().to_micro_deg();
+                    if p.shape() == PadShape::Custom
+                        || p.is_tht()
+                        || p.component_side() != ComponentSide::Top
+                        || angle % 90_000_000 != 0
+                    {
+                        Err(CopperIssue::UnsupportedGeometry)
+                    } else {
+                        Ok(Geometry {
+                            rect: [
+                                mm(p.position().x),
+                                mm(p.position().y),
+                                mm(p.width()),
+                                mm(p.height()),
+                            ],
+                            turns: angle / 90_000_000,
+                        })
+                    }
+                }
+            };
+            pins.insert(
+                name.to_owned(),
+                Pin {
+                    signal: signal.map(|s| s.name().as_str().to_owned()),
+                    role: signal.map(|s| s.role().to_str()),
+                    required: signal.map(|s| s.is_required()),
+                    copper,
+                },
+            );
+        }
+        if dev.pad_signal_map().len() != pins.len() {
+            return Err(conflict("Device maps pads absent from its package."));
+        }
+        Ok(Self {
+            device: dev.metadata().uuid(),
+            footprint: fp.uuid(),
+            source,
+            editable,
+            parts,
+            pins,
+        })
+    }
 }
 
 impl Check {
@@ -238,47 +266,83 @@ impl Check {
             .map_err(|e| ToolError::internal(e.to_string()))?
     }
 
-    fn verify_evidence<'a>(
-        &self,
-        root: &std::path::Path,
-        index: &'a Index,
-        r: &Reference,
-    ) -> ToolResult<&'a super::catalog::Entry> {
-        if r.mpn.trim().is_empty() || !self.parts.contains(&r.mpn) {
-            return Err(conflict(
-                "Reference MPN does not match an exact orderable part on this device.",
-            ));
+    fn compare(mut self) -> ToolResult<ToolOutput> {
+        let root = directory(&self.target, false)?;
+        let index = Index::load(&root)?;
+        let file = format!(
+            "analysis/part-{}-{}.json",
+            self.snapshot.device, self.snapshot.footprint
+        );
+        let mut result = json!({"device":self.snapshot.device,"source":self.snapshot.source,"footprint":self.snapshot.footprint,
+            "reference_path":file});
+        let reference = if let Some(r) = self.args.reference.take() {
+            r
+        } else if self.args.save_reference {
+            return Err(ToolError::invalid("Supply a reference to save."));
+        } else if store::path(&root, &file)?.is_file() {
+            serde_json::from_slice(&store::read(&root, &file, store::TEXT_LIMIT)?)?
+        } else {
+            // Keep the extraction step independent of the imported names and dimensions.
+            result["status"] = json!("needs_reference");
+            result["parts"] = json!(self.snapshot.parts);
+            result["documents"] = json!(
+                index
+                    .documents
+                    .values()
+                    .filter(|e| self
+                        .snapshot
+                        .parts
+                        .iter()
+                        .any(|m| e.source.binds(m) || e.source.id.eq_ignore_ascii_case(m)))
+                    .map(
+                        |e| json!({"document":e.source.id,"pdf":e.source.pdf(),"sha256":e.sha256,
+                    "revision":e.source.revision,"pages":e.pages})
+                    )
+                    .collect::<Vec<_>>()
+            );
+            return Ok(ToolOutput::new("No saved reference. Read the selected datasheet with docs_query and supply independent evidence.",result)?.partial());
+        };
+        let doc = super::original(&root, &index, &reference.document, &reference.sha256)?;
+        let out = self.snapshot.evaluate(&reference, doc, result)?;
+        if self.args.save_reference {
+            store::write(&root, &file, &serde_json::to_vec_pretty(&reference)?, false)?;
         }
-        let doc = index
-            .documents
-            .get(&r.document)
-            .ok_or_else(|| ToolError::not_found("Unknown reference document. Run docs_sync."))?;
-        if doc.sha256 != r.sha256
-            || store::sha(&store::read(root, &doc.source.pdf(), store::PDF_LIMIT)?) != r.sha256
-        {
-            return Err(conflict(
-                "Reference, index and PDF checksums must match. Review the original again.",
-            ));
-        }
-        if r.variant.trim().is_empty()
-            || r.pins.is_empty()
-            || r.pin_pages.is_empty()
-            || r.pins.iter().any(|(n, s)| {
-                n.trim().is_empty() || s.as_ref().is_some_and(|s| s.trim().is_empty())
-            })
-            || r.pin_pages
-                .iter()
-                .copied()
-                .chain(r.land_pattern.iter().map(|p| p.page))
-                .any(|p| !(1..=doc.pages).contains(&p))
-        {
-            return Err(ToolError::invalid(
-                "Supply a variant, named pins and valid original PDF pages.",
-            ));
-        }
-        Ok(doc)
+        Ok(out)
     }
+}
 
+impl Reference {
+    pub(crate) fn review(
+        &self,
+        citation: &super::Citation,
+        variant: &str,
+        native: &foilfern_import::easyeda::NativePart,
+    ) -> ToolResult<ToolOutput> {
+        let doc = &citation.0;
+        if self.variant != variant || self.document != doc.source.id || self.sha256 != doc.sha256 {
+            return Err(conflict(
+                "Reference and creation must cite the same variant and original PDF.",
+            ));
+        }
+        let fp = native
+            .package
+            .footprints()
+            .get(0)
+            .ok_or_else(|| ToolError::internal("Generated device has no footprint."))?;
+        let snapshot = Snapshot::capture(
+            &native.device,
+            &native.component,
+            &native.package,
+            fp,
+            "preview",
+            false,
+        )?;
+        let result = json!({"device":snapshot.device,"footprint":snapshot.footprint,"source":snapshot.source});
+        snapshot.evaluate(self, doc, result)
+    }
+}
+
+impl Snapshot {
     fn compare_copper(
         &self,
         r: &Reference,
@@ -347,40 +411,33 @@ impl Check {
         Ok((checked_pads, patch))
     }
 
-    fn compare(mut self) -> ToolResult<ToolOutput> {
-        let root = directory(&self.target, false)?;
-        let index = Index::load(&root)?;
-        let file = format!("analysis/part-{}-{}.json", self.device, self.footprint);
-        let mut result = json!({"device":self.device,"source":self.source,"footprint":self.footprint,
-            "reference_path":file});
-        let reference = if let Some(r) = self.args.reference.take() {
-            r
-        } else if self.args.save_reference {
-            return Err(ToolError::invalid("Supply a reference to save."));
-        } else if store::path(&root, &file)?.is_file() {
-            serde_json::from_slice(&store::read(&root, &file, store::TEXT_LIMIT)?)?
-        } else {
-            // Keep the extraction step independent of the imported names and dimensions.
-            result["status"] = json!("needs_reference");
-            result["parts"] = json!(self.parts);
-            result["documents"] = json!(
-                index
-                    .documents
-                    .values()
-                    .filter(|e| self
-                        .parts
-                        .iter()
-                        .any(|m| e.source.binds(m) || e.source.id.eq_ignore_ascii_case(m)))
-                    .map(
-                        |e| json!({"document":e.source.id,"pdf":e.source.pdf(),"sha256":e.sha256,
-                    "revision":e.source.revision,"pages":e.pages})
-                    )
-                    .collect::<Vec<_>>()
-            );
-            return Ok(ToolOutput::new("No saved reference. Read the selected datasheet with docs_query and supply independent evidence.",result)?.partial());
-        };
-        let r = &reference;
-        let doc = self.verify_evidence(&root, &index, r)?;
+    fn evaluate(
+        &self,
+        r: &Reference,
+        doc: &super::catalog::Entry,
+        mut result: Value,
+    ) -> ToolResult<ToolOutput> {
+        if r.mpn.trim().is_empty() || !self.parts.contains(&r.mpn) {
+            return Err(conflict(
+                "Reference MPN does not match an exact orderable part on this device.",
+            ));
+        }
+        if r.variant.trim().is_empty()
+            || r.pins.is_empty()
+            || r.pin_pages.is_empty()
+            || r.pins.iter().any(|(n, s)| {
+                n.trim().is_empty() || s.as_ref().is_some_and(|s| s.trim().is_empty())
+            })
+            || r.pin_pages
+                .iter()
+                .copied()
+                .chain(r.land_pattern.iter().map(|p| p.page))
+                .any(|p| !(1..=doc.pages).contains(&p))
+        {
+            return Err(ToolError::invalid(
+                "Supply a variant, named pins and valid original PDF pages.",
+            ));
+        }
         let mut differences = Vec::new();
         let mut unchecked = Vec::new();
         let mut matched = 0;
@@ -434,9 +491,6 @@ impl Check {
         {
             result["library_edit_preview"] =
                 json!({"device":self.device,"footprint":self.footprint,"pads":patch});
-        }
-        if self.args.save_reference {
-            store::write(&root, &file, &serde_json::to_vec_pretty(r)?, false)?;
         }
         let mut out = ToolOutput::new(
             format!(

@@ -42,6 +42,10 @@ pub struct Spec {
     no_connect: Option<String>,
     /// One pin per logical signal. List in top-to-bottom order on each side.
     signals: Vec<Group>,
+    /// Optional independent part_validate reference. If supplied, only a
+    /// complete match on pins and copper enables installation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<docs::validate::Reference>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
@@ -151,13 +155,9 @@ impl Request {
                 "Supply exact nonempty manufacturer, MPN and package variant.",
             ));
         }
-        let (url, bound) = docs::cited_pdf(
-            &self.target,
-            &spec.document,
-            &spec.sha256,
-            &spec.pages,
-            &spec.mpn,
-        )?;
+        let citation = docs::cited_pdf(&self.target, &spec.document, &spec.sha256, &spec.pages)?;
+        let url = citation.url();
+        let bound = citation.binds(&spec.mpn);
         let digest = hash(&(
             "grid-v1",
             self.data.to_native(),
@@ -172,7 +172,7 @@ impl Request {
             ));
         }
         let key = hash(&(spec.manufacturer.to_uppercase(), spec.mpn.to_uppercase()))?;
-        let native = build::build(&spec, &format!("FoilfernGrid/v1/{key}"), url.as_deref())?;
+        let native = build::build(&spec, &format!("FoilfernGrid/v1/{key}"), url)?;
         let part = &native.part;
         let mut messages = Vec::new();
         checks(&part.symbol, &mut messages)?;
@@ -205,11 +205,29 @@ impl Request {
                 "The index has no exact MPN binding. Verify the order table and bind the MPN with docs_sync before part_validate.",
             );
         }
+        let mut approved = true;
+        if let Some(reference) = &spec.reference {
+            let comparison = reference.review(&citation, &spec.variant, part)?;
+            approved = comparison.result["status"] == "matches_reference";
+            if !approved && self.digest.is_some() {
+                return Err(conflict(
+                    "Generated part did not pass the independent reference check.",
+                ));
+            }
+            if !approved {
+                output.summary = format!("Installation blocked. {}", comparison.summary);
+                output = output.partial();
+            }
+            output = output.warnings(comparison.warnings);
+            output.result["validation"] = comparison.result;
+        }
         if self.digest.is_none() {
             let artwork = preview::artwork(part, Some(&native.labels))?;
             output.result["mapping"] = json!(native.mapping);
             output.result["images"] = json!(["symbol", "footprint_top"]);
-            output.result["apply"] = json!(Apply { spec, digest });
+            if approved {
+                output.result["apply"] = json!(Apply { spec, digest });
+            }
             output = output
                 .image(artwork.symbol_image)
                 .image(artwork.package_image);

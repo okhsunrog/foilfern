@@ -1957,6 +1957,18 @@ is an error. For example, with `rows:"AC"` and three columns, `omitted:"A1"`
 in the grid and `no_connect:"C1"` at the top level leave four positions
 for signals. The preview has five pads including C1.
 
+To check a new part before committing any library elements, put an
+independent [`part_validate` reference](#api-75--compare-a-part-with-a-datasheet-reference)
+in the top-level `reference` field of `part_create_preview`. Use the same
+exact MPN, variant and indexed PDF. This checks the generated native
+mapping and copper using the same code as a reopened part. Inspect
+`result.validation`. With a supplied reference only a complete match
+includes `result.apply`. Missing dimensions, unbound part numbers and
+differences return a partial review with both drawings. Apply repeats the
+check and includes the reference in its digest. Neither call stores the
+reference in the project. Use `part_validate` with `save_reference:true`
+for later replays.
+
 ### API 76 — create a ball grid device
 
 When an exact part has no usable CAD, read the indexed PDF with

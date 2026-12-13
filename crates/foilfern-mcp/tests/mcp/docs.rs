@@ -502,3 +502,73 @@ fn part_aliases_reuse_nondefault_catalog_and_index_paths() {
     }
     assert_eq!(fs::read(base.join("docs/index.json")).unwrap(), before);
 }
+
+#[test]
+fn preview_checks_native_mapping_against_an_independent_reference_before_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut spec = grid_spec(base);
+    spec["reference"] = json!({
+        "mpn":"TEST-6","document":"vendor","sha256":spec["sha256"],"variant":"WLCSP-6",
+        "pin_pages":[1],"pins":{"A1":"VDD","A2":"VDD","A3":"IO","C1":"VDD","C2":"VDD","C3":"GND"},
+        "land_pattern":{"page":2,"rotation_deg":0,"tolerance_mm":0.001,"pads":{
+            "A1":[-0.5,0.25,0.24,0.24],"A2":[0,0.25,0.24,0.24],"A3":[0.5,0.25,0.24,0.24],
+            "C1":[-0.5,-0.25,0.24,0.24],"C2":[0,-0.25,0.24,0.24],"C3":[0.5,-0.25,0.24,0.24]
+        }}
+    });
+    let mut swapped = spec.clone();
+    swapped["signals"][1]["pads"] = json!("C3");
+    swapped["signals"][2]["pads"] = json!("A3");
+    let bad = call(base, "part_create_preview", swapped, 0);
+    assert_eq!(bad["outcome"], "partial", "{bad}");
+    assert_eq!(bad["result"]["validation"]["status"], "differences");
+    assert_eq!(bad["result"]["validation"]["pins"]["matched"], 4);
+    assert_eq!(
+        bad["result"]["validation"]["differences"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(bad["result"]["apply"].is_null());
+    let mut missing = spec.clone();
+    missing["reference"]["land_pattern"]["pads"]
+        .as_object_mut()
+        .unwrap()
+        .remove("A3");
+    let incomplete = call(base, "part_create_preview", missing, 0);
+    assert_eq!(
+        incomplete["result"]["validation"]["status"], "incomplete",
+        "{incomplete}"
+    );
+    assert!(incomplete["result"]["apply"].is_null());
+    let mut changed = spec.clone();
+    changed["reference"]["variant"] = json!("WLCSP-7");
+    assert_eq!(
+        call(base, "part_create_preview", changed, 0)["error"]["kind"],
+        "conflict"
+    );
+    let good = call(base, "part_create_preview", spec, 0);
+    assert_eq!(
+        good["result"]["validation"]["status"], "matches_reference",
+        "{good}"
+    );
+    let apply = &good["result"]["apply"];
+    let mut stripped = apply.clone();
+    stripped["spec"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reference");
+    assert_eq!(
+        call(base, "part_create_apply", stripped, 0)["error"]["kind"],
+        "conflict"
+    );
+    assert!(
+        !base
+            .join("ws/data/libraries/local/CreatedParts.lplib")
+            .exists()
+    );
+    let saved = call(base, "part_create_apply", apply.clone(), 0);
+    assert_eq!(saved["result"]["installed"], true, "{saved}");
+    assert_eq!(saved["result"]["validation"], good["result"]["validation"]);
+}

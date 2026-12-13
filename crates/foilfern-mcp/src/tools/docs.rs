@@ -199,6 +199,38 @@ pub(crate) async fn search(target: Target, args: Query) -> ToolResult<ToolOutput
         .map_err(|e| ToolError::internal(e.to_string()))?
 }
 
+pub(crate) struct Citation(catalog::Entry);
+
+impl Citation {
+    pub(crate) fn url(&self) -> Option<&str> {
+        self.0.source.url.as_deref()
+    }
+
+    pub(crate) fn binds(&self, mpn: &str) -> bool {
+        self.0.source.binds(mpn) || self.0.source.id.eq_ignore_ascii_case(mpn)
+    }
+}
+
+fn original<'a>(
+    root: &Path,
+    index: &'a Index,
+    document: &str,
+    sha256: &str,
+) -> ToolResult<&'a catalog::Entry> {
+    let doc = index
+        .documents
+        .get(document)
+        .ok_or_else(|| ToolError::not_found("Unknown document. Run docs_sync first."))?;
+    if doc.sha256 != sha256
+        || store::sha(&store::read(root, &doc.source.pdf(), store::PDF_LIMIT)?) != sha256
+    {
+        return Err(conflict(
+            "Original PDF and cited SHA-256 differ. Review the document again.",
+        ));
+    }
+    Ok(doc)
+}
+
 /// Resolve a cited original outside the session lock. An indexed family name
 /// alone does not assert an exact purchasing identity.
 pub(crate) fn cited_pdf(
@@ -206,28 +238,14 @@ pub(crate) fn cited_pdf(
     document: &str,
     sha256: &str,
     pages: &BTreeSet<u32>,
-    mpn: &str,
-) -> ToolResult<(Option<String>, bool)> {
+) -> ToolResult<Citation> {
     let root = directory(target, false)?;
     let index = Index::load(&root)?;
-    let doc = index
-        .documents
-        .get(document)
-        .ok_or_else(|| ToolError::not_found("Unknown document. Run docs_sync first."))?;
+    let doc = original(&root, &index, document, sha256)?;
     if pages.is_empty() || pages.iter().any(|page| !(1..=doc.pages).contains(page)) {
         return Err(ToolError::invalid(
             "Cite one or more original PDF pages in range.",
         ));
     }
-    if doc.sha256 != sha256
-        || store::sha(&store::read(&root, &doc.source.pdf(), store::PDF_LIMIT)?) != sha256
-    {
-        return Err(conflict(
-            "Original PDF and cited SHA-256 differ. Review the document again.",
-        ));
-    }
-    Ok((
-        doc.source.url.clone(),
-        doc.source.binds(mpn) || doc.source.id.eq_ignore_ascii_case(mpn),
-    ))
+    Ok(Citation(doc.clone()))
 }

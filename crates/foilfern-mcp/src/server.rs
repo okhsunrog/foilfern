@@ -653,7 +653,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Create a WLCSP/BGA grid from a reviewed indexed PDF. Supply dimensions in mm, signals with roles and ball groups such as A1:B9, no_connect for isolated pads and grid.omitted for absent balls. Returns two PNGs, mapping, native checks and apply input. No library writes."
+        description = "Create a WLCSP/BGA grid from a reviewed indexed PDF. Supply dimensions in mm, signals with roles and ball groups such as A1:B9, no_connect for isolated pads and grid.omitted for absent balls. Optionally pass an independent part_validate reference to require a complete match. Returns two PNGs, mapping, native checks and apply input when ready. No library writes."
     )]
     async fn part_create_preview(
         &self,
