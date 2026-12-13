@@ -384,3 +384,62 @@ fn create_grid_reopens_edits_and_reuses_categories() {
         assert_eq!(fs::read_dir(library.join(kind)).unwrap().count(), 1);
     }
 }
+
+#[test]
+fn isolated_ball_keeps_copper_and_missing_site_stays_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut spec = grid_spec(base);
+    spec["grid"]["omitted"] = json!("A1");
+    spec["no_connect"] = json!("C1");
+    spec["signals"][0]["pads"] = json!("A2,C2");
+    for (field, invalid) in [
+        ("/grid/omitted", "C1"),
+        ("/grid/omitted", "A1,A1"),
+        ("/grid/omitted", "A1:A2"),
+        ("/no_connect", "C1,C1"),
+        ("/no_connect", "C1:A1"),
+        ("/no_connect", "A1"),
+        ("/no_connect", "C1,C3"),
+        ("/no_connect", "C1,A1"),
+    ] {
+        let mut bad = spec.clone();
+        *bad.pointer_mut(field).unwrap() = json!(invalid);
+        let got = call(base, "part_create_preview", bad, 0);
+        assert_eq!(got["outcome"], "failed", "{field} {invalid} {got}");
+    }
+    let review = call(base, "part_create_preview", spec.clone(), 0);
+    let mapping = json!({"A2":"VDD","A3":"IO","C1":null,"C2":"VDD","C3":"GND"});
+    assert_eq!(review["result"]["mapping"], mapping, "{review}");
+    assert_eq!(review["result"]["no_connect"], json!(["C1"]));
+    assert_eq!(review["result"]["ball_count"], 5);
+    assert_eq!(review["result"]["signal_count"], 3);
+    let saved = call(
+        base,
+        "part_create_apply",
+        review["result"]["apply"].clone(),
+        0,
+    );
+    assert_eq!(saved["result"]["installed"], true, "{saved}");
+    let verified = call(
+        base,
+        "part_validate",
+        json!({
+            "directory":spec["directory"], "device":saved["result"]["device"],
+            "reference":{
+                "mpn":spec["mpn"], "document":"vendor", "sha256":spec["sha256"],
+                "variant":"WLCSP-6","pin_pages":[1],"pins":mapping,
+                "land_pattern":{"page":2,"rotation_deg":0,"tolerance_mm":0.0,"pads":{
+                    "A2":[0.0,0.25,0.24,0.24],"A3":[0.5,0.25,0.24,0.24],
+                    "C1":[-0.5,-0.25,0.24,0.24],"C2":[0,-0.25,0.24,0.24],"C3":[0.5,-0.25,0.24,0.24]
+                }}
+            }
+        }),
+        0,
+    );
+    assert_eq!(
+        verified["result"]["status"], "matches_reference",
+        "{verified}"
+    );
+    assert_eq!(verified["result"]["pins"]["package"], 5);
+}

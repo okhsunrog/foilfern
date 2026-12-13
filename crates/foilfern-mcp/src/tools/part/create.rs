@@ -36,6 +36,10 @@ pub struct Spec {
     /// Exact package or drawing identifier.
     variant: String,
     grid: grid::Grid,
+    /// Physical pads intentionally left without a signal or schematic pin.
+    /// Same notation as signals[].pads. For missing balls use grid.omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    no_connect: Option<String>,
     /// One pin per logical signal. List in top-to-bottom order on each side.
     signals: Vec<Group>,
 }
@@ -188,6 +192,7 @@ impl Request {
                 "component":part.component.metadata().uuid(), "package":part.package.metadata().uuid(),
                 "mpn":spec.mpn, "variant":spec.variant,
                 "signal_count":spec.signals.len(), "ball_count":native.mapping.len(),
+                "no_connect":native.mapping.iter().filter_map(|(n,s)|s.is_none().then_some(n)).collect::<Vec<_>>(),
                 "installed":false, "checks":messages,
                 "assumptions":{
                     "pitch_axes":"uniform, first row at top, column 1 at left",

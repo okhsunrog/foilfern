@@ -1,4 +1,4 @@
-//! Fully populated rectangular arrays. Row order is explicit so packages
+//! Rectangular arrays with optional omissions. Row order is explicit so packages
 //! which omit letters (such as I or O) cannot silently shift a ball.
 use super::{BTreeMap, Deserialize, JsonSchema, Serialize, ToolError, ToolResult};
 use crate::units::length;
@@ -19,6 +19,10 @@ pub struct Grid {
     mask_mm: f64,
     /// Nominal width and height in top view.
     body_mm: [f64; 2],
+    /// Absent positions, e.g. "B2:C3,D4". No pad is created at these sites.
+    /// The remaining array keeps the original center and numbering.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    omitted: Option<String>,
 }
 
 pub(super) struct Layout {
@@ -89,6 +93,13 @@ impl Grid {
                         dy / 2 - i as i64 * pitch.to_nm(),
                     ),
                 );
+            }
+        }
+        if let Some(omitted) = &self.omitted {
+            for name in self.expand(omitted)? {
+                if balls.remove(&name).is_none() {
+                    return Err(ToolError::invalid(format!("Ball {name} omitted twice.")));
+                }
             }
         }
         Ok(Layout {

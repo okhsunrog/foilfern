@@ -74,7 +74,7 @@ routing_prepare, routing_compare or routing_staged_prepare -> routing_preview ->
 (reviewed builtin; autoroute is direct) -> \
 plane_add (net \"GND\", bottom) -> drc_run -> export_fabrication / jobs_run -> project_save.\n\
 Use parts_acquire for exact batches. For datasheets, use docs_sync once, then docs_query locally by part and PDF page. \
-If no device exists, use part_create_preview and part_create_apply for fully populated ball grids. \
+If no device exists, use part_create_preview and part_create_apply for ball grids. \
 Extract the selected variant and pin map from the original. Use part_validate to compare and replay that evidence after edits. \
 parts_acquire with docs=ensure can download PDFs and run host-enabled paid OCR. Use cache=offline for local reuse only.\n\
 With existing pours, use routing_staged_prepare with explicit ordinary nets to check each batch before keeping it.\n\
@@ -653,7 +653,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Create a full rectangular WLCSP/BGA grid from a reviewed indexed PDF. Supply dimensions in mm, logical signals with exact roles and ball groups such as A1:B9. Returns two PNGs, mapping, native checks and apply input. No library writes."
+        description = "Create a WLCSP/BGA grid from a reviewed indexed PDF. Supply dimensions in mm, signals with roles and ball groups such as A1:B9, no_connect for isolated pads and grid.omitted for absent balls. Returns two PNGs, mapping, native checks and apply input. No library writes."
     )]
     async fn part_create_preview(
         &self,

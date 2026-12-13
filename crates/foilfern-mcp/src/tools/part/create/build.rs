@@ -29,7 +29,7 @@ pub(super) struct Built {
     pub component_category: ComponentCategory,
     pub package_category: PackageCategory,
     pub labels: BTreeMap<Uuid, String>,
-    pub mapping: BTreeMap<String, String>,
+    pub mapping: BTreeMap<String, Option<String>>,
 }
 
 fn width(nm: i64) -> ToolResult<UnsignedLength> {
@@ -138,6 +138,25 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
 
     let mut labels = BTreeMap::new();
     let mut mapping = BTreeMap::new();
+    let mut assign = |pads: &str, name: Option<&str>| -> ToolResult<()> {
+        for ball in spec.grid.expand(pads)? {
+            if !layout.balls.contains_key(&ball) {
+                return Err(ToolError::invalid(format!("Ball {ball} is omitted.")));
+            }
+            if mapping
+                .insert(ball.clone(), name.map(str::to_owned))
+                .is_some()
+            {
+                return Err(ToolError::invalid(format!(
+                    "Ball {ball} assigned more than once."
+                )));
+            }
+        }
+        Ok(())
+    };
+    if let Some(pads) = &spec.no_connect {
+        assign(pads, None)?;
+    }
     let mut signal_ids = BTreeMap::new();
     let mut counts = [0i64; 2];
     let mut longest = [0i64; 2];
@@ -161,13 +180,7 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
                 group.name
             )));
         }
-        for ball in spec.grid.expand(&group.pads)? {
-            if mapping.insert(ball.clone(), group.name.clone()).is_some() {
-                return Err(ToolError::invalid(format!(
-                    "Ball {ball} assigned more than once."
-                )));
-            }
-        }
+        assign(&group.pads, Some(&group.name))?;
         let i = group.side as usize;
         let y = (counts[i] / 2 - slots[i]) * STEP;
         slots[i] += 1;
@@ -223,8 +236,15 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
     for (name, point) in &layout.balls {
         let signal = mapping
             .get(name)
-            .and_then(|s| signal_ids.get(s))
-            .ok_or_else(|| ToolError::invalid(format!("Missing signal for ball {name}.")))?;
+            .ok_or_else(|| ToolError::invalid(format!("Missing signal for ball {name}.")))?
+            .as_ref()
+            .map(|s| {
+                signal_ids
+                    .get(s)
+                    .copied()
+                    .ok_or_else(|| ToolError::internal("Generated signal is absent."))
+            })
+            .transpose()?;
         let pad = ids.generate();
         package
             .pads_mut()
@@ -250,7 +270,7 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
             .push(FootprintPad::new(copper, Some(pad)));
         device
             .pad_signal_map_mut()
-            .push(DevicePadSignalMapItem::new(pad, Some(*signal), false));
+            .push(DevicePadSignalMapItem::new(pad, signal, false));
     }
     footprint_art(&mut footprint, &ids, &layout)?;
     package.footprints_mut().push(footprint);

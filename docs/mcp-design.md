@@ -202,7 +202,7 @@ is no longer an accurate inventory. New operations should reuse domain services
 and batch inputs where appropriate rather than add aliases for existing behavior.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `76`, including ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `77`, including isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1945,6 +1945,18 @@ project to check what persisted.
   create a new file, remove the inline image and return `result.png_path`.
   An existing path fails without overwriting it. Batch results stay inline.
 
+### API 77 — distinguish isolated pads from missing balls
+
+In `part_create_preview`, `no_connect` names physical pads left electrically
+isolated. Each remains in the footprint with a null device mapping and no
+schematic pin. Verify it with `null` in the `part_validate` reference.
+Use `grid.omitted` for positions with no ball and no land. Both use the same
+comma and rectangle syntax as `signals[].pads`. Coordinates retain the full
+grid origin. Assigning an omitted site or giving a site multiple meanings
+is an error. For example, with `rows:"AC"` and three columns, `omitted:"A1"`
+in the grid and `no_connect:"C1"` at the top level leave four positions
+for signals. The preview has five pads including C1.
+
 ### API 76 — create a ball grid device
 
 When an exact part has no usable CAD, read the indexed PDF with
@@ -1977,19 +1989,18 @@ Supply `directory` if the project containing `docs/` is not open.
 }
 ```
 
-- Use a fully populated rectangular array of up to 1024 balls with
+- Use a rectangular array of up to 1024 sites with
   uniform pitch. Read the grid from the top, with rows in the supplied
   order and columns numbered from 1 at the left. The origin is the body
   center. Enter body width then height, circular copper diameter and
   NSMD opening diameter in mm. The example gives 0.045 mm radial
   expansion. Paste is automatic and the courtyard margin is 0.25 mm.
-- Assign every ball exactly once. `A1:C2` covers A1, A2, C1 and C2 for
+- Assign every populated ball exactly once, including isolated pads. `A1:C2` covers A1, A2, C1 and C2 for
   these rows. Use commas to combine ranges or single balls. Group only
   electrically common contacts. Each group becomes one schematic pin
   in input order on its side. Roles are `passive`, `power`, `input`,
   `output`, `inout` and `opendrain`. Set `negated` for active-low signals.
-  Sparse grids, isolated NC balls, irregular lands and STEP generation
-  are outside this tool's scope.
+  Irregular lands and STEP generation are outside this grid tool's scope.
 - Inspect both PNGs, the expanded `mapping`, native `checks` and
   `assumptions`. Errors prevent creation. Preview writes no library.
   Pass the returned `result.apply` unchanged to `part_create_apply`,

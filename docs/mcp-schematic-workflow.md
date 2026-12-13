@@ -106,9 +106,10 @@ run [`docs_sync`](mcp-design.md#api-74--project-datasheets) once. Check
 `docs_query` by part, phrase or PDF page before selecting a package.
 Inspect `missing` and incomplete documents before requesting more work.
 
-If no CAD exists for a fully populated WLCSP or BGA, use
+If no CAD exists for a WLCSP or BGA, use
 [`part_create_preview`](mcp-design.md#api-76--create-a-ball-grid-device)
 with page references, grid dimensions and one ball group per signal.
+Use `no_connect` for isolated pads and `grid.omitted` for absent balls.
 Check the mapping and both images before passing `result.apply` to
 `part_create_apply`. This installs an editable local device.
 
