@@ -46,6 +46,15 @@ and device UUIDs, values, positions, connected pin groups, label counts,
 layout metrics, overlaps and project ERC. Use individual tools only for
 missing details. No image decoding or additional render call is needed.
 
+For a multi-sheet project, start with a
+[combined review](mcp-design.md#review-multiple-schematic-pages-together).
+For example, put `{"schematics":["Power","Control"],"check_export_fields":true}`
+in `review.json` and run `foilfern-mcp --project project call design_review @review.json`.
+The response gives the layout checks in page order and one project ERC.
+Set `include_geometry:true` to inspect pins, wires and labels without
+separate `schematic_get` calls. Set `include_images:true` to render all
+selected sheets, or use `schematic` and `--png` for one area of interest.
+
 ## Explicit topology
 
 For other circuits, or to override the automatic choice, omit `auto_layout`.

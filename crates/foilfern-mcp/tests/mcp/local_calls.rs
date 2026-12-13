@@ -583,3 +583,127 @@ fn profile_reports_closed_and_zero_margin_pad_escapes_separately_from_drc() {
     assert_eq!(via["trace_blocked_and_via_center_excluded"], 0);
     assert_eq!(via["findings"][0]["via_center_excluded"], false);
 }
+
+#[test]
+fn design_review_one_snapshot_for_ordered_pages_with_geometry_and_optional_images() {
+    // Includes an embedded image. The other page uses the canvas renderer.
+    let tmp = tempfile::tempdir().unwrap();
+    let project = crate::common::copy_test_project("Gerber Test", tmp.path());
+    let path = tmp.path().join("review.json");
+    let output = batch(
+        &path,
+        json!([
+            {"tool":"schematic_add","arguments":{"name":"Extra"}},
+            {"tool":"history"},
+            {"tool":"schematic_get","arguments":{"schematic":"Main"}},
+            {"tool":"design_review","arguments":{"schematic":"Main","check_export_fields":true,"width":320,"height":240}},
+            {"tool":"design_review","arguments":{"schematics":["Extra","0"],"check_export_fields":true,"include_geometry":true,"include_images":true,"width":320,"height":240}},
+            {"tool":"design_review","arguments":{"schematics":["Main","Extra"]}},
+            {"tool":"design_review","arguments":{"include_images":false,"include_geometry":true}},
+            {"tool":"history"},
+            {"tool":"render","arguments":{"schematic":"1","width":320,"height":240}},
+            {"tool":"project_save"},
+            {"tool":"design_review","arguments":{"schematics":["Extra"]}}
+        ]),
+        &["--project", project.to_str().unwrap()],
+    );
+    let rows = records(&output);
+    assert!(
+        output.status.success(),
+        "{:?} {}",
+        rows.last(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response = |i: usize| &rows[i]["response"];
+    let result = |i: usize| &rows[i]["response"]["structuredContent"]["result"];
+    assert_eq!(result(1), result(7));
+    assert_eq!(
+        response(1)["structuredContent"]["revision"],
+        response(7)["structuredContent"]["revision"]
+    );
+    let group = result(4);
+    assert_eq!(group["unsaved_changes"], true);
+    assert_eq!(result(10)["unsaved_changes"], false);
+    assert_eq!(result(10)["pages"].as_array().unwrap().len(), 1);
+    let extra = &group["pages"][0];
+    let main = &group["pages"][1];
+    assert_eq!(extra["page"], "Extra");
+    assert_eq!(extra["render"], *result(8));
+    assert_eq!(extra["layout_outcome"], "complete");
+    assert_eq!(main["page"], "Main");
+    assert_eq!(main["geometry"], *result(2));
+    assert_eq!(group["erc"], result(3)["erc"]);
+    assert_eq!(group["erc"]["scope"], "project");
+    assert!(main.get("erc").is_none());
+    assert_eq!(main["render"]["images"][0]["index"], 1);
+    assert_eq!(response(4)["content"].as_array().unwrap().len(), 3);
+    assert_eq!(response(4)["content"][1], response(8)["content"][1]);
+    assert_eq!(response(4)["content"][2], response(3)["content"][1]);
+    let mut copy = main.clone();
+    copy["render"]["images"][0]["index"] = json!(0);
+    for (k, v) in result(3).as_object().unwrap() {
+        if k != "erc" && k != "unsaved_changes" {
+            assert_eq!(copy[k], *v, "Changed field {k}");
+        }
+    }
+    for i in [5, 6] {
+        assert_eq!(response(i)["content"].as_array().unwrap().len(), 1);
+    }
+    let lite = &result(5)["pages"][0];
+    assert!(lite.get("render").is_none() && lite.get("geometry").is_none());
+    assert_eq!(lite["connectivity"], main["connectivity"]);
+    assert!(result(6).get("render").is_none());
+    assert_eq!(result(6)["geometry"], *result(2));
+
+    let refused = batch(
+        &path,
+        json!([
+            {"tool":"design_review","arguments":{"schematics":[]}},
+            {"tool":"design_review","arguments":{"schematics":["Main"],"schematic":"Main"}},
+            {"tool":"design_review","arguments":{"schematics":["Main","0"]}},
+            {"tool":"design_review","arguments":{"schematics":[" "]}},
+            {"tool":"design_review","arguments":{"schematics":["Main"],"width":300}},
+            {"tool":"design_review","arguments":{"schematics":["Main","Extra","A","B","C"],"include_images":true,"width":4096,"height":4096}},
+            {"tool":"design_review","arguments":{"schematics":vec!["Main";65]}},
+            {"tool":"design_review","arguments":{"schematics":["Main","unknown"]}},
+            {"tool":"history"}
+        ]),
+        &[
+            "--project",
+            project.to_str().unwrap(),
+            "--continue-on-error",
+        ],
+    );
+    assert!(!refused.status.success());
+    let errors = records(&refused);
+    assert_eq!(errors.len(), 9);
+    for (i, row) in errors[..8].iter().enumerate() {
+        let body = &row["response"]["structuredContent"];
+        assert_eq!(
+            body["error"]["kind"],
+            if i == 7 {
+                "not_found"
+            } else {
+                "invalid_argument"
+            },
+            "{body}"
+        );
+        assert_eq!(body["revision"], 0);
+        assert!(body.get("result").is_none());
+    }
+    assert_eq!(errors[8]["response"]["structuredContent"]["revision"], 0);
+
+    let out = tmp.path().join("first.png");
+    let multiple = run(&[
+        "--project",
+        project.to_str().unwrap(),
+        "call",
+        "design_review",
+        r#"{"schematics":["0","1"],"include_images":true,"width":200,"height":120}"#,
+        "--png",
+        out.to_str().unwrap(),
+    ]);
+    assert!(!multiple.status.success());
+    assert!(String::from_utf8_lossy(&multiple.stderr).contains("single review page"));
+    assert!(!out.exists());
+}

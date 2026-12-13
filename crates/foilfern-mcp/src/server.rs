@@ -68,7 +68,7 @@ Read librepcb://examples/esp32-c3-devboard for a complete schematic document.\n\
 Workflow: workspace_open/workspace_create -> library_install (e.g. [\"LibrePCB Base\"]) or \
 library_rescan -> library_search (find parts; multi-word queries like \"resistor 0805\" work) -> \
 project_create -> design_preview (one functional group with add_components, block and wire_groups) -> \
-design_apply -> design_review (each page, includes project ERC and PNG) -> \
+design_apply -> design_review (one sheet with PNG, or schematics list with shared project ERC) -> \
 board_set_outline (width/height mm) -> device_auto_place (or device_place) -> \
 routing_prepare, routing_compare or routing_staged_prepare -> routing_preview -> routing_apply \
 (reviewed builtin; autoroute is direct) -> \
@@ -953,7 +953,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Read-only final check after saving. One call returns component values, device and library UUIDs, positions, connected pin groups and labels, layout metrics, project ERC and a schematic PNG. Use check_export_fields to include export-font contacts. Local CLI: call design_review @review.json --png Main.png to save the image separately."
+        description = "Read-only final check of one schematic or up to 64 schematics with shared project ERC. Returns component values, device and library UUIDs, positions, pin groups, labels and layout metrics. Set check_export_fields for print contacts, include_geometry for full schematic_get data and include_images for PNGs (default on for single, off for lists)."
     )]
     async fn design_review(
         &self,

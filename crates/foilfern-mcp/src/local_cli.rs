@@ -251,6 +251,11 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
                 Err(error) => json!({"isError":true,"error":{"message":error}}),
             };
             if let Some(path) = &png && response["isError"] != true {
+                if call.tool == "design_review"
+                    && response["structuredContent"]["result"]["pages"].as_array().is_some_and(|pages| pages.len() > 1)
+                {
+                    return Err("--png requires a single review page. Omit --png to keep every image inline.".into());
+                }
                 extract_png(&mut response, path)?;
             }
             if let Some((path, expected)) = patch && response["isError"] != true {

@@ -4081,6 +4081,23 @@ async fn stdio_places_one_symbol_field_within_bounds() {
         .unwrap();
     assert_eq!(standard["outcome"], "partial");
     assert!(standard["result"].get("export_fields").is_none());
+    let grouped = call(&client, "design_review", json!({"schematics":["Main"]}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(grouped["outcome"], "partial");
+    assert_eq!(grouped["result"]["pages"][0]["layout_outcome"], "partial");
+    assert_eq!(
+        grouped["result"]["pages"][0]["annotation_overlaps"],
+        standard["result"]["annotation_overlaps"]
+    );
+    assert!(
+        grouped["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message.as_str().unwrap().starts_with("Main: "))
+    );
     let focused = call(
         &client,
         "schematic_review",

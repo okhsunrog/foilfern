@@ -2223,6 +2223,43 @@ project to check what persisted.
   create a new file, remove the inline image and return `result.png_path`.
   An existing path fails without overwriting it. Batch results stay inline.
 
+### Review multiple schematic pages together
+
+API 77 accepts `schematics` in place of `schematic`. Select 1–64 distinct
+pages by name, UUID or string index. The tool resolves the whole list
+before rendering. Blank, missing or duplicate selections fail the call,
+including two different selectors for one page. No pages are modified.
+The project is checked once at its current revision.
+
+```json
+{
+  "schematics": ["Power", "Control"],
+  "check_export_fields": true,
+  "include_geometry": true,
+  "include_images": true,
+  "width": 1600,
+  "height": 1200
+}
+```
+
+Read `erc` and `unsaved_changes` once at the top level. Each entry in
+`pages` follows the requested order and carries the single-sheet results,
+including `components`, `connectivity`, `metrics` and `layout_outcome`.
+The latter covers the page checks alone. Page warnings name the affected
+sheet. Any partial page or partial project ERC makes the call partial.
+
+The following options work on both single and list requests.
+
+- `include_geometry:true` adds the complete `schematic_get` result under
+  `geometry`, including pin and wire endpoints. Defaults to false.
+- `include_images` defaults to true for a single page and false for lists.
+  Set it to true when passing width, height or a crop. Without images,
+  `render` is omitted. In lists, `pages[i].render.images[0].index` points
+  into the zero-based sequence of image blocks in the response. The
+  total limit is 67,108,864 pixels after dimension clamping and 32 MiB of
+  encoded PNGs before base64. Split a larger review into smaller lists.
+  Local `--png` accepts one page. Leave multiple images inline.
+
 ### API 77 — explicit land patterns and independent checks before installation
 
 In `part_create_preview`, `no_connect` names physical pads left electrically

@@ -146,6 +146,8 @@ the next task merely because their last paragraph once said "next".
 - **Single-call schematic review (2026-12-13, API 70):** `design_review`
   returns one sheet’s component identities, connectivity, layout checks and
   PNG with project ERC. Local `call` can write the PNG separately with `--png`.
+  API 77 adds [ordered multi-sheet reviews](mcp-design.md#review-multiple-schematic-pages-together)
+  with one project ERC and optional geometry and images.
 
 - **Small binary-only schematic workflows (2026-11-16, API 63):** automatic
   local wire groups can form three-pin branches, with native junctions and

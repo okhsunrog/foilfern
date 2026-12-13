@@ -30,7 +30,7 @@ use foilfern_core::rule_check::Severity;
 use foilfern_core::types::Point;
 use foilfern_editor::routing_validation::drc_objects;
 use foilfern_scene::foilfern_canvas::kurbo::Affine;
-use foilfern_scene::{BoardSide, RenderOptions, RenderSize};
+use foilfern_scene::{BoardSide, RenderOptions, RenderSize, SchematicScene};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -497,11 +497,17 @@ fn job_type(kind: &OutputJobKind) -> String {
         .to_owned()
 }
 
+pub(super) fn render_dimensions(width: Option<u32>, height: Option<u32>) -> (u32, u32) {
+    (
+        width.unwrap_or(1600).clamp(64, 4096),
+        height.unwrap_or(1200).clamp(64, 4096),
+    )
+}
+
 /// `render`.
 pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
     let p = session.project()?.project();
-    let width = args.width.unwrap_or(1600).clamp(64, 4096);
-    let height = args.height.unwrap_or(1200).clamp(64, 4096);
+    let (width, height) = render_dimensions(args.width, args.height);
     let options = RenderOptions {
         size: RenderSize::Fit { width, height },
         ..RenderOptions::default()
@@ -519,72 +525,92 @@ pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
             "image_region requires a schematic target.",
         ));
     }
+    if target == RenderTarget::Schematic {
+        let (index, _, sheet) = resolve::schematic(p, args.schematic.as_deref())?;
+        return render_sheet(p, index, sheet, None, (width, height), region);
+    }
     let mut image =
         json!({"index":0,"target":target,"width":width,"height":height,"mime_type":"image/png"});
-    let (png, what) = match target {
-        RenderTarget::Schematic => {
-            let (index, id, s) = resolve::schematic(p, args.schematic.as_deref())?;
-            image["schematic"] = json!(id);
-            image["view"] = json!("schematic");
-            let (png, transform) = render_schematic_preview(p, s, width, height, region)?;
-            image["mm_to_px"] = json!(transform.as_coeffs());
-            (
-                png,
-                format!("schematic page {index} \"{}\"", s.name().as_str()),
-            )
-        }
-        RenderTarget::Board => {
-            let (index, id, b) = resolve::board(p, args.board.as_deref())?;
-            let side = match args.side.unwrap_or(SideArg::Top) {
-                SideArg::Bottom => BoardSide::Bottom,
-                _ => BoardSide::Top,
-            };
-            let overlay = matches!(args.side, Some(SideArg::Both));
-            image["board"] = json!(id);
-            image["view"] = json!(if overlay {
-                "layer_overlay"
-            } else {
-                "board_view"
-            });
-            image["side"] = json!(if overlay {
-                "both"
-            } else if side == BoardSide::Top {
-                "top"
-            } else {
-                "bottom"
-            });
-            image["view_from"] = json!(if side == BoardSide::Top {
-                "top"
-            } else {
-                "bottom"
-            });
-            image["mirrored"] = json!(side == BoardSide::Bottom);
-            image["layer_selection"] = json!("board_visible_layers");
-            let mut scene = foilfern_scene::BoardScene::build(
-                p,
-                id,
-                side,
-                &foilfern_scene::ColorScheme::BOARD_DARK,
-            )?;
-            let (frame, transform) =
-                foilfern_scene::render_board_scene_with_transform(&mut scene, &options)?;
-            image["mm_to_px"] = json!(transform.as_coeffs());
-            (
-                frame.to_png()?,
-                format!(
-                    "board {index} \"{}\" ({})",
-                    b.name().as_str(),
-                    if overlay {
-                        "visible-layer overlay viewed from top"
-                    } else if side == BoardSide::Top {
-                        "top view"
-                    } else {
-                        "bottom view, mirrored"
-                    }
-                ),
-            )
-        }
+    let (png, what) = {
+        let (index, id, b) = resolve::board(p, args.board.as_deref())?;
+        let side = match args.side.unwrap_or(SideArg::Top) {
+            SideArg::Bottom => BoardSide::Bottom,
+            _ => BoardSide::Top,
+        };
+        let overlay = matches!(args.side, Some(SideArg::Both));
+        image["board"] = json!(id);
+        image["view"] = json!(if overlay {
+            "layer_overlay"
+        } else {
+            "board_view"
+        });
+        image["side"] = json!(if overlay {
+            "both"
+        } else if side == BoardSide::Top {
+            "top"
+        } else {
+            "bottom"
+        });
+        image["view_from"] = json!(if side == BoardSide::Top {
+            "top"
+        } else {
+            "bottom"
+        });
+        image["mirrored"] = json!(side == BoardSide::Bottom);
+        image["layer_selection"] = json!("board_visible_layers");
+        let mut scene = foilfern_scene::BoardScene::build(
+            p,
+            id,
+            side,
+            &foilfern_scene::ColorScheme::BOARD_DARK,
+        )?;
+        let (frame, transform) =
+            foilfern_scene::render_board_scene_with_transform(&mut scene, &options)?;
+        image["mm_to_px"] = json!(transform.as_coeffs());
+        (
+            frame.to_png()?,
+            format!(
+                "board {index} \"{}\" ({})",
+                b.name().as_str(),
+                if overlay {
+                    "visible-layer overlay viewed from top"
+                } else if side == BoardSide::Top {
+                    "top view"
+                } else {
+                    "bottom view, mirrored"
+                }
+            ),
+        )
     };
+    image_output(what, image, png, (width, height), region)
+}
+
+pub(super) fn render_sheet(
+    project: &Project,
+    index: usize,
+    schematic: &Schematic,
+    scene: Option<&SchematicScene>,
+    size: (u32, u32),
+    region: Option<(Point, Point)>,
+) -> ToolResult<ToolOutput> {
+    let (width, height) = size;
+    let (png, transform) = schematic_png(project, schematic, scene, width, height, region)?;
+    let image = json!({
+        "index":0,"target":RenderTarget::Schematic,
+        "width":width,"height":height,"mime_type":"image/png",
+        "schematic":schematic.id(),"view":"schematic","mm_to_px":transform.as_coeffs(),
+    });
+    let what = format!(r#"schematic page {index} "{}""#, schematic.name().as_str());
+    image_output(what, image, png, size, region)
+}
+
+fn image_output(
+    what: String,
+    image: Value,
+    png: Vec<u8>,
+    (width, height): (u32, u32),
+    region: Option<(Point, Point)>,
+) -> ToolResult<ToolOutput> {
     let mut result = json!({ "width": width, "height": height, "bytes": png.len(), "mime_type": "image/png", "images":[image] });
     if let Some((min, max)) = region {
         result["image_region"] = json!({"min":views::point(min),"max":views::point(max)});
@@ -599,20 +625,38 @@ pub(crate) fn render_schematic_preview(
     height: u32,
     region: Option<(Point, Point)>,
 ) -> ToolResult<(Vec<u8>, Affine)> {
+    schematic_png(project, schematic, None, width, height, region)
+}
+
+fn schematic_png(
+    project: &Project,
+    schematic: &Schematic,
+    scene: Option<&SchematicScene>,
+    width: u32,
+    height: u32,
+    region: Option<(Point, Point)>,
+) -> ToolResult<(Vec<u8>, Affine)> {
     if schematic.images().is_empty() {
-        let scene = foilfern_scene::SchematicScene::build(
-            project,
-            schematic.id(),
-            &foilfern_scene::ColorScheme::SCHEMATIC_LIGHT,
-        )?;
+        let built;
+        let scene = if let Some(scene) = scene {
+            debug_assert_eq!(scene.schematic(), schematic.id());
+            scene
+        } else {
+            built = SchematicScene::build(
+                project,
+                schematic.id(),
+                &foilfern_scene::ColorScheme::SCHEMATIC_LIGHT,
+            )?;
+            &built
+        };
         let (image, transform) = if let Some((min, max)) = region {
-            foilfern_scene::render_schematic_region_with_transform(&scene, min, max, width, height)?
+            foilfern_scene::render_schematic_region_with_transform(scene, min, max, width, height)?
         } else {
             let options = RenderOptions {
                 size: RenderSize::Fit { width, height },
                 ..RenderOptions::default()
             };
-            foilfern_scene::render_schematic_scene_with_transform(&scene, &options)?
+            foilfern_scene::render_schematic_scene_with_transform(scene, &options)?
         };
         return Ok((image.to_png()?, transform));
     }

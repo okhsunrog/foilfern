@@ -48,22 +48,8 @@ pub struct SchematicReviewArgs {
     check_export_fields: bool,
 }
 
-/// One read-only review of the selected sheet and project ERC.
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DesignReviewArgs {
-    /// Schematic page name, index or UUID (default first page).
-    schematic: Option<String>,
-    /// Also check visible symbol fields with the local export fonts and artwork.
-    #[serde(default)]
-    check_export_fields: bool,
-    /// PNG width in pixels (default 1600, clamped to 64..4096).
-    width: Option<u32>,
-    /// PNG height in pixels (default 1200, clamped to 64..4096).
-    height: Option<u32>,
-    /// Optional PNG crop in mm. Checks still cover the whole page.
-    image_region: Option<super::output::SchematicRegion>,
-}
+mod design_review;
+pub use design_review::{DesignReviewArgs, design_review};
 
 /// Arguments of `board_get`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -134,6 +120,10 @@ fn net_line_anchor(
 pub fn schematic_get(session: &Session, args: SchematicGetArgs) -> ToolResult<ToolOutput> {
     let p = session.project()?.project();
     let (index, _, s) = resolve::schematic(p, args.schematic.as_deref())?;
+    schematic_data(p, index, s)
+}
+
+fn schematic_data(p: &Project, index: usize, s: &Schematic) -> ToolResult<ToolOutput> {
     let ctx = p.view();
     let appearance = ImportAppearance::load(p, s);
     let mut symbols = Vec::new();
@@ -283,8 +273,24 @@ pub fn schematic_review(session: &Session, args: SchematicReviewArgs) -> ToolRes
         .map(|key| resolve::component(project, key).map(|(id, _)| id))
         .collect::<ToolResult<BTreeSet<_>>>()?;
     let scene = SchematicScene::build(project, schematic.id(), &ColorScheme::SCHEMATIC_LIGHT)?;
-    let findings = annotation_review_in(project, schematic, &scene, &components, true)?;
-    let metrics = schematic_metrics(project, &scene)?;
+    review_layout(
+        project,
+        schematic,
+        &scene,
+        &components,
+        args.check_export_fields,
+    )
+}
+
+fn review_layout(
+    project: &Project,
+    schematic: &Schematic,
+    scene: &SchematicScene,
+    components: &BTreeSet<ComponentInstanceId>,
+    check_export_fields: bool,
+) -> ToolResult<ToolOutput> {
+    let findings = annotation_review_in(project, schematic, scene, components, true)?;
+    let metrics = schematic_metrics(project, scene)?;
     let mut result = json!({
         "schematic": schematic.id(),
         "annotation_overlaps": findings.overlaps().collect::<Vec<_>>(),
@@ -304,8 +310,8 @@ pub fn schematic_review(session: &Session, args: SchematicReviewArgs) -> ToolRes
         findings.entries.len()
     );
     let mut export_contacts = 0;
-    if args.check_export_fields {
-        let fields = export_field_review(project, schematic, &components)?;
+    if check_export_fields {
+        let fields = export_field_review(project, schematic, components)?;
         export_contacts = fields["contacts"].as_array().map_or(0, Vec::len);
         summary.push_str(&format!(
             " {export_contacts} potential export contact(s) in {} visible field(s).",
@@ -329,92 +335,6 @@ pub fn schematic_review(session: &Session, args: SchematicReviewArgs) -> ToolRes
         output = output.partial().warn("metrics.defects lists symbol bodies drawn over each other, wires drawn through symbols, and wires of different nets which overlap or end on each other. Move the symbols or reroute the wires with design_preview, then review again.");
     }
     Ok(output)
-}
-
-/// Review the open revision without changing approvals, annotations or layout.
-pub fn design_review(session: &Session, args: DesignReviewArgs) -> ToolResult<ToolOutput> {
-    use super::output::{self, RenderArgs};
-    let open = session.project()?;
-    let p = open.project();
-    let (_, _, sheet) = resolve::schematic(p, args.schematic.as_deref())?;
-    let mut review = schematic_review(
-        session,
-        SchematicReviewArgs {
-            schematic: args.schematic.clone(),
-            components: Vec::new(),
-            check_export_fields: args.check_export_fields,
-        },
-    )?;
-    let mut parts = BTreeMap::new();
-    for symbol in sheet.symbols().values() {
-        let c = p
-            .circuit()
-            .component_instance(symbol.component())
-            .ok_or_else(|| ToolError::not_found("Symbol component not found."))?;
-        let entry = parts
-            .entry(c.name().as_str())
-            .or_insert_with(|| (c, Vec::new()));
-        entry.1.push(json!({"position":views::point(symbol.position()), "rotation":deg(symbol.rotation()), "mirrored":symbol.mirrored(), "gate":symbol.lib_gate()}));
-    }
-    let parts: Vec<_> = parts
-        .into_iter()
-        .map(|(name, (c, symbols))| {
-            json!({
-                "designator": name, "value": c.value(), "library_component": c.lib_component(),
-                "device":c.default_device(), "symbols":symbols,
-            })
-        })
-        .collect();
-    let nets = page_connectivity(p, sheet, None)?;
-    let messages = foilfern_core::project::erc::run_erc(p);
-    let erc = output::erc_report(p, &messages, false)?;
-    let report = &erc.result;
-    let findings: Vec<_> = report["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(10)
-        .map(
-            |m| json!({"severity":m["severity"],"message":m["message"],"schematic":m["schematic"]}),
-        )
-        .collect();
-    review.result["erc"] = json!({
-        "scope":"project", "errors":report["errors"], "warnings":report["warnings"],
-        "hints":report["hints"],"approved":report["approved"],
-        "has_metadata_gaps":report["coverage"]["has_metadata_gaps"],
-        "omitted":report["messages"].as_array().map_or(0,Vec::len) - findings.len(),
-        "messages":findings,
-    });
-    let render = output::render(
-        session,
-        RenderArgs {
-            schematic: args.schematic,
-            width: args.width,
-            height: args.height,
-            image_region: args.image_region,
-            ..Default::default()
-        },
-    )?;
-    review.summary = format!(
-        "{}: {} components, {} assigned nets. {} Project ERC: {} errors, {} warnings, {} hints.",
-        sheet.name().as_str(),
-        parts.len(),
-        nets.len(),
-        review.summary,
-        report["errors"],
-        report["warnings"],
-        report["hints"]
-    );
-    review.result["page"] = json!(sheet.name().as_str());
-    review.result["unsaved_changes"] = json!(open.has_unsaved_changes());
-    review.result["components"] = json!(parts);
-    review.result["connectivity"] = json!(nets);
-    review.result["render"] = render.result;
-    review.images = render.images;
-    if erc.outcome == crate::outcome::Outcome::Partial {
-        review = review.partial();
-    }
-    Ok(review.warnings(erc.warnings))
 }
 
 /// Measures a page for previews: the full metrics and a compact summary.
