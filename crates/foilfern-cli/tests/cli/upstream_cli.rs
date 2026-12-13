@@ -73,7 +73,12 @@ fn copy_dir(src: &Path, dst: &Path) {
         if entry.file_type().unwrap().is_dir() {
             copy_dir(&entry.path(), &target);
         } else {
-            std::fs::copy(entry.path(), &target).unwrap();
+            // Both CLIs must be able to save migrated files. Copy only the
+            // bytes so a read-only reference checkout (e.g. the Nix store)
+            // does not make the scratch copy read-only as well.
+            let mut input = std::fs::File::open(entry.path()).unwrap();
+            let mut output = std::fs::File::create(target).unwrap();
+            std::io::copy(&mut input, &mut output).unwrap();
         }
     }
 }
