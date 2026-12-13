@@ -135,7 +135,10 @@ impl Batch {
             .cloned()
             .collect();
         let docs = if args.docs.is_some() {
-            Some(docs::target(session, args.docs_directory.as_deref())?)
+            Some(docs::lookup_target(
+                session,
+                args.docs_directory.as_deref(),
+            )?)
         } else {
             if args.docs_directory.is_some() || args.parts.iter().any(|r| r.datasheet_url.is_some())
             {

@@ -137,16 +137,12 @@ pub(crate) fn resource(element: &impl LibraryElement) -> Option<String> {
         .map(|r| r.url().clone())
 }
 
+/// Synchronization discovers the active design's documentation. Other
+/// operations only need paths and should not walk every component per part.
 pub(crate) fn target(session: &Session, directory: Option<&str>) -> ToolResult<Target> {
-    let mut parts = BTreeMap::new();
-    let root = if let Some(dir) = directory {
-        if dir.trim().is_empty() {
-            return Err(ToolError::invalid("Empty project directory."));
-        }
-        PathBuf::from(dir)
-    } else {
-        let open = session.project()?;
-        let project = open.project();
+    let mut target = lookup_target(session, directory)?;
+    if directory.is_none() {
+        let project = session.project()?.project();
         for instance in project.circuit().component_instances().values() {
             let component = project.library().component(&instance.lib_component());
             if component.is_some_and(|c| c.schematic_only()) {
@@ -159,15 +155,31 @@ pub(crate) fn target(session: &Session, directory: Option<&str>) -> ToolResult<T
                     .or_else(|| component.and_then(resource));
                 if option.parts().is_empty() {
                     if let Some(device) = device {
-                        parts.insert(device.metadata().name().as_str().to_owned(), url);
+                        target
+                            .parts
+                            .insert(device.metadata().name().as_str().to_owned(), url);
                     }
                 } else {
                     for part in option.parts().iter() {
-                        parts.insert(part.mpn().as_str().to_string(), url.clone());
+                        target
+                            .parts
+                            .insert(part.mpn().as_str().to_string(), url.clone());
                     }
                 }
             }
         }
+    }
+    Ok(target)
+}
+
+pub(crate) fn lookup_target(session: &Session, directory: Option<&str>) -> ToolResult<Target> {
+    let root = if let Some(dir) = directory {
+        if dir.trim().is_empty() {
+            return Err(ToolError::invalid("Empty project directory."));
+        }
+        PathBuf::from(dir)
+    } else {
+        let open = session.project()?;
         Path::new(&open.file_path())
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -181,7 +193,7 @@ pub(crate) fn target(session: &Session, directory: Option<&str>) -> ToolResult<T
             .workspace
             .as_ref()
             .map(|w| w.data_path().as_path().to_path_buf()),
-        parts,
+        parts: BTreeMap::new(),
     })
 }
 
@@ -247,25 +259,41 @@ fn original<'a>(
     Ok(doc)
 }
 
-/// Resolve a cited original outside the session lock. An indexed family name
-/// alone does not assert an exact purchasing identity.
-pub(crate) fn cited_pdf(
-    target: &Target,
-    document: &str,
-    sha256: &str,
-    pages: &BTreeSet<u32>,
-) -> ToolResult<Citation> {
-    let root = directory(target, false)?;
-    let index = Index::load(&root)?;
-    let citation = Citation::new(root, Arc::new(index), document, sha256)?;
-    if pages.is_empty()
-        || pages
-            .iter()
-            .any(|page| !(1..=citation.doc.pages).contains(page))
-    {
-        return Err(ToolError::invalid(
-            "Cite one or more original PDF pages in range.",
-        ));
+/// A short-lived reader for one preview or apply. Share only the last
+/// directory's index across consecutive parts. Check every original again
+/// and never carry a snapshot from preview into installation.
+#[derive(Default)]
+pub(crate) struct CitationReader {
+    last: Option<(PathBuf, Arc<Index>)>,
+}
+
+impl CitationReader {
+    pub(crate) fn cited_pdf(
+        &mut self,
+        target: &Target,
+        document: &str,
+        sha256: &str,
+        pages: &BTreeSet<u32>,
+    ) -> ToolResult<Citation> {
+        let root = directory(target, false)?;
+        let index = match &self.last {
+            Some((path, index)) if *path == root => Arc::clone(index),
+            _ => {
+                let index = Arc::new(Index::load(&root)?);
+                self.last = Some((root.clone(), Arc::clone(&index)));
+                index
+            }
+        };
+        let citation = Citation::new(root, index, document, sha256)?;
+        if pages.is_empty()
+            || pages
+                .iter()
+                .any(|page| !(1..=citation.doc.pages).contains(page))
+        {
+            return Err(ToolError::invalid(
+                "Cite one or more original PDF pages in range.",
+            ));
+        }
+        Ok(citation)
     }
-    Ok(citation)
 }

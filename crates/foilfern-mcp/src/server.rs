@@ -656,11 +656,11 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Create a device from a reviewed indexed PDF. Supply grid (BGA/WLCSP) or footprint (rows of lands with mask, paste, optional drills and split pads), signals with roles and pad groups such as 1:8 or A1:B9, no_connect for isolated pads and grid.omitted for absent balls. A part_validate reference requires a complete match. Returns two PNGs, mapping, native checks and apply input when ready. No library writes."
+        description = "Create a device from a reviewed indexed PDF. Supply grid (BGA/WLCSP) or footprint (rows of lands with mask, paste, optional drills and split pads), signals with roles and pad groups such as 1:8 or A1:B9, no_connect for isolated pads and grid.omitted for absent balls. A part_validate reference requires a complete match. Returns mappings, native checks and guarded apply input. Supply 1–64 specs in parts for a batch. include_images defaults on for a single spec, off for batches. No library writes."
     )]
     async fn part_create_preview(
         &self,
-        Parameters(args): Parameters<part::create::Spec>,
+        Parameters(args): Parameters<part::create::Preview>,
     ) -> Result<CallToolResult, McpError> {
         let request = self
             .blocking(move |s| part::create::capture_preview(s, args))
@@ -708,7 +708,7 @@ impl FoilfernMcp {
     ) -> Result<CallToolResult, McpError> {
         let directory = args.directory.clone();
         let target = self
-            .blocking(move |s| crate::tools::docs::target(s, directory.as_deref()))
+            .blocking(move |s| crate::tools::docs::lookup_target(s, directory.as_deref()))
             .await;
         let result = match target {
             Ok(t) => crate::tools::docs::search(t, args).await,

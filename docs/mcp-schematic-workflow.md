@@ -99,12 +99,16 @@ The selected library must contain the required symbol variant and dependencies.
 A symbol-variant UUID identifies an entry inside its component. To read pin
 geometry with `library_element`, use that variant gate's symbol UUID.
 
-Use `parts_acquire` with `docs:"ensure"` for exact parts and their
-datasheets together. This allows downloads and host-enabled paid OCR.
-Use `cache:"offline"` for local reuse only. For an existing folder,
-run [`docs_sync`](mcp-design.md#api-74--project-datasheets) once. Check
-`docs_query` by part, phrase or PDF page before selecting a package.
-Inspect `missing` and incomplete documents before requesting more work.
+Use `parts_acquire` with `docs:"extract"` for exact parts and their
+datasheets together. This allows PDF downloads and local Poppler extraction.
+Use `cache:"offline"` to avoid downloads, or `docs:"ensure"` only when
+host-enabled paid OCR is intended. For an existing folder,
+run [`docs_sync`](mcp-design.md#api-74--project-datasheets) once. Inspect
+`missing` and incomplete documents. Repeat local extraction only when
+`stats.extract_deferred` and previous progress indicate more work.
+Use `docs_query` by part or phrase before selecting a package.
+For a drawing, use `render_pages:true` with the exact `document` and
+one to four PDF page numbers, even when those pages have no text.
 
 When supplier CAD is unavailable or unsuitable, use
 [`part_create_preview`](mcp-design.md#api-77--explicit-land-patterns-and-independent-checks-before-installation)
@@ -112,8 +116,12 @@ with page references, `grid` or `footprint` dimensions and one pad group per sig
 For discrete parts, pass a local `symbol_template` with the exact pin mapping.
 Use `no_connect` for isolated pads and `grid.omitted` for absent balls.
 Check the mapping and both images before passing `result.apply` to
-`part_create_apply`. For several devices, pass the reviewed objects together
-as `parts` to share one library transaction and one index refresh.
+`part_create_apply`. For several devices, pass 1–64 full specifications together
+under `parts` in `part_create_preview`. Use `include_images:true` for
+the first review. On rechecks the batch default skips rendering. Inspect
+the ordered `result.parts`, then pass the complete `result.apply` to
+`part_create_apply` for one library transaction. A mismatch in any
+supplied reference withholds that argument for the entire batch.
 Each installed device is editable locally.
 
 Read the order table and pinout independently of the device.

@@ -108,7 +108,7 @@ struct Snapshot {
 /// Resolve native references once under the session lock. File checks,
 /// PDF hashing, comparison and optional persistence happen after release.
 pub(crate) fn capture(session: &Session, args: Args) -> ToolResult<Check> {
-    let target = super::target(session, args.directory.as_deref())?;
+    let target = super::lookup_target(session, args.directory.as_deref())?;
     let mode = match (args.device, args.devices) {
         (Some(id), None) => {
             let device = required_uuid(&id, "device")?;

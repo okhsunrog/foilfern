@@ -81,6 +81,24 @@ struct Group {
     negated: bool,
 }
 
+/// One specification at the top level, or a batch in parts.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Preview {
+    // Keep the original argument schema discoverable. Deserialize all single
+    // fields together only after checking for a mixed request. Flattening
+    // Option<Spec> directly would silently drop partial specifications.
+    #[serde(flatten)]
+    #[schemars(with = "Option<Spec>")]
+    fields: serde_json::Map<String, Value>,
+    /// One to 64 complete specifications. Omit top-level specification fields.
+    #[schemars(length(min = 1, max = 64))]
+    parts: Option<Vec<Spec>>,
+    /// Return symbol and top footprint PNGs. Defaults to true for one top-level
+    /// spec and false for a batch. Batch images are ordered by input.
+    include_images: Option<bool>,
+}
+
 /// Use exactly the apply object from part_create_preview.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -102,7 +120,7 @@ pub struct Apply {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
-    Preview,
+    Preview { batch: bool, images: bool },
     Install,
     InstallBatch,
 }
@@ -113,8 +131,16 @@ pub(crate) struct Batch<T> {
 }
 
 impl Action {
+    fn preview(self) -> bool {
+        matches!(self, Self::Preview { .. })
+    }
+
+    fn batch(self) -> bool {
+        matches!(self, Self::Preview { batch: true, .. } | Self::InstallBatch)
+    }
+
     fn context(self, index: usize, mut error: ToolError) -> ToolError {
-        if self == Self::InstallBatch {
+        if self.batch() {
             error.message = format!("parts[{index}]: {}", error.message);
         }
         error
@@ -146,7 +172,7 @@ fn fingerprint(bytes: &[u8]) -> String {
 fn capture(session: &Session, spec: Spec, digest: Option<String>) -> ToolResult<Request> {
     Ok(Request {
         data: session.workspace()?.data_path().clone(),
-        target: docs::target(session, spec.directory.as_deref())?,
+        target: docs::lookup_target(session, spec.directory.as_deref())?,
         artwork: spec
             .symbol_template
             .as_ref()
@@ -157,11 +183,30 @@ fn capture(session: &Session, spec: Spec, digest: Option<String>) -> ToolResult<
     })
 }
 
-pub(crate) fn capture_preview(session: &Session, spec: Spec) -> ToolResult<Batch<Request>> {
-    Ok(Batch {
-        action: Action::Preview,
-        items: vec![capture(session, spec, None)?],
-    })
+pub(crate) fn capture_preview(session: &Session, args: Preview) -> ToolResult<Batch<Request>> {
+    let batch = args.parts.is_some();
+    let action = Action::Preview {
+        batch,
+        images: args.include_images.unwrap_or(!batch),
+    };
+    let specs = match args.parts {
+        Some(parts) if args.fields.is_empty() && (1..=64).contains(&parts.len()) => parts,
+        Some(_) => {
+            return Err(ToolError::invalid(
+                "Supply a single specification, or parts with 1 to 64 specifications and no top-level specification fields.",
+            ));
+        }
+        None => vec![
+            serde_json::from_value(Value::Object(args.fields))
+                .map_err(|e| ToolError::invalid(e.to_string()))?,
+        ],
+    };
+    let items = specs
+        .into_iter()
+        .enumerate()
+        .map(|(i, spec)| capture(session, spec, None).map_err(|e| action.context(i, e)))
+        .collect::<ToolResult<_>>()?;
+    Ok(Batch { action, items })
 }
 
 pub(crate) fn capture_apply(session: &Session, args: Apply) -> ToolResult<Batch<Request>> {
@@ -213,11 +258,23 @@ impl Batch<Request> {
     pub(crate) async fn prepare(self) -> ToolResult<Batch<Prepared>> {
         tokio::task::spawn_blocking(move || {
             let action = self.action;
+            let images = matches!(action, Action::Preview { images: true, .. });
+            let mut reader = docs::CitationReader::default();
+            let mut image_bytes = 0;
             let items = self
                 .items
                 .into_iter()
                 .enumerate()
-                .map(|(i, r)| r.build().map_err(|e| action.context(i, e)))
+                .map(|(i, r)| {
+                    let item = r.build(&mut reader, images).map_err(|e| action.context(i, e))?;
+                    image_bytes += item.output.images.iter().map(Vec::len).sum::<usize>();
+                    if action.batch() && image_bytes > 16 * 1024 * 1024 {
+                        return Err(ToolError::invalid(
+                            "Batch previews exceed 16 MiB of PNGs. Use fewer parts or disable include_images.",
+                        ));
+                    }
+                    Ok(item)
+                })
                 .collect::<ToolResult<_>>()?;
             Ok(Batch { action, items })
         })
@@ -227,7 +284,7 @@ impl Batch<Request> {
 }
 
 impl Request {
-    fn build(self) -> ToolResult<Prepared> {
+    fn build(self, reader: &mut docs::CitationReader, images: bool) -> ToolResult<Prepared> {
         let spec = self.spec;
         if [&spec.manufacturer, &spec.mpn, &spec.variant]
             .iter()
@@ -237,7 +294,7 @@ impl Request {
                 "Supply exact nonempty manufacturer, MPN and package variant.",
             ));
         }
-        let citation = docs::cited_pdf(&self.target, &spec.document, &spec.sha256, &spec.pages)?;
+        let citation = reader.cited_pdf(&self.target, &spec.document, &spec.sha256, &spec.pages)?;
         let url = citation.url();
         let bound = citation.binds(&spec.mpn);
         let digest = hash(&(
@@ -341,15 +398,17 @@ impl Request {
             output.result["validation"] = comparison.result;
         }
         if self.digest.is_none() {
-            let artwork = preview::artwork(part, Some(&native.labels))?;
             output.result["mapping"] = json!(native.mapping);
-            output.result["images"] = json!(["symbol", "footprint_top"]);
+            if images {
+                let artwork = preview::artwork(part, Some(&native.labels))?;
+                output.result["images"] = json!(["symbol", "footprint_top"]);
+                output = output
+                    .image(artwork.symbol_image)
+                    .image(artwork.package_image);
+            }
             if approved {
                 output.result["apply"] = json!(Review { spec, digest });
             }
-            output = output
-                .image(artwork.symbol_image)
-                .image(artwork.package_image);
         }
         Ok(Prepared {
             data: self.data,
@@ -365,7 +424,7 @@ impl Batch<Prepared> {
         if self.items.iter().any(|item| ws.data_path() != &item.data) {
             return Err(conflict("Workspace changed during part creation."));
         }
-        if self.action != Action::Preview {
+        if !self.action.preview() {
             library::rescan(ws)?;
         }
         let db = ws.library_db();
@@ -392,7 +451,7 @@ impl Batch<Prepared> {
                 }
             }
         }
-        if self.action == Action::Preview {
+        if self.action.preview() {
             return self.into_output();
         }
         let root = ws.local_libraries_path().path_to("CreatedParts.lplib");
@@ -416,25 +475,65 @@ impl Batch<Prepared> {
     }
 
     fn into_output(self) -> ToolResult<ToolOutput> {
+        if !self.action.batch() {
+            return self
+                .items
+                .into_iter()
+                .next()
+                .map(|item| item.output)
+                .ok_or_else(|| ToolError::internal("Expected a single part."));
+        }
         let mut parts = Vec::new();
+        let mut reviews = Vec::new();
         let mut warnings = Vec::new();
+        let mut images = Vec::new();
         for (i, item) in self.items.into_iter().enumerate() {
-            if self.action != Action::InstallBatch {
-                return Ok(item.output);
-            }
+            let mut row = item.output.result;
             warnings.extend(
                 item.output
                     .warnings
                     .into_iter()
                     .map(|w| format!("parts[{i}]: {w}")),
             );
-            parts.push(item.output.result);
+            if self.action.preview() {
+                if let Some(review) = row.as_object_mut().and_then(|row| row.remove("apply")) {
+                    reviews.push(review);
+                }
+                if !item.output.images.is_empty() {
+                    let start = images.len();
+                    images.extend(item.output.images);
+                    row["image_indices"] = json!((start..images.len()).collect::<Vec<_>>());
+                }
+            }
+            parts.push(row);
         }
-        Ok(ToolOutput::new(
-            format!("Installed {} devices in Created Parts.", parts.len()),
-            json!({"installed":true, "parts":parts}),
+        let n = parts.len();
+        if self.action == Action::InstallBatch {
+            return Ok(ToolOutput::new(
+                format!("Installed {n} devices in Created Parts."),
+                json!({"installed":true, "parts":parts}),
+            )?
+            .warnings(warnings));
+        }
+
+        // Publish exactly one complete apply argument. Never offer a
+        // shortened array when a reference blocks one of the previews.
+        let mut out = ToolOutput::new(
+            format!("Previewed {n} devices. Review pinouts and copper against the cited PDFs."),
+            json!({"installed":false,"parts":parts}),
         )?
-        .warnings(warnings))
+        .warnings(warnings);
+        out.images = images;
+        if reviews.len() == n {
+            out.result["apply"] = json!({"parts":reviews});
+        } else {
+            out.summary = format!(
+                "Installation blocked for {} of {n} devices. Inspect parts[].validation.",
+                n - reviews.len()
+            );
+            out = out.partial();
+        }
+        Ok(out)
     }
 }
 

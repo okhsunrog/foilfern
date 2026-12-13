@@ -25,6 +25,10 @@ pub(super) fn pdf(root: &Path, id: &str, count: usize) {
 }
 
 pub(super) fn call(base: &Path, tool: &str, args: Value, budget: u32) -> Value {
+    raw_response(base, tool, args, budget)["structuredContent"].clone()
+}
+
+fn raw_response(base: &Path, tool: &str, args: Value, budget: u32) -> Value {
     let mut command = Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
     if base.join("bin").is_dir() {
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -43,7 +47,7 @@ pub(super) fn call(base: &Path, tool: &str, args: Value, budget: u32) -> Value {
         .unwrap();
     let record: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
-    record["response"]["structuredContent"].clone()
+    record["response"].clone()
 }
 
 #[test]
@@ -363,6 +367,199 @@ fn ball_grid_accepts_explicit_stencil_diameters_on_both_sides_of_copper_size() {
             assert_eq!(pad["solder_paste"], inset);
         }
     }
+}
+
+#[test]
+fn preview_multiple_parts_preserves_single_reviews_and_optional_pngs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut grid = grid_spec(base);
+    grid["reference"] = grid_reference(&grid);
+    let mut lands = leaded_spec(&base.join("other"));
+    lands["mpn"] = json!("TEST-6B");
+    lands["reference"]["mpn"] = json!("TEST-6B");
+    let preview = |v: Value| raw_response(base, "part_create_preview", v, 0);
+    let pngs = |v: &Value| {
+        v["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x["type"] == "image")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let specs = [lands.clone(), grid.clone()];
+    let batch = preview(json!({"parts":specs,"include_images":true}));
+    let shown = &batch["structuredContent"]["result"];
+    let mut expected = Vec::new();
+    for (i, spec) in specs.iter().enumerate() {
+        let single = preview(spec.clone());
+        expected.extend(pngs(&single));
+        let mut row = single["structuredContent"]["result"].clone();
+        let apply = row.as_object_mut().unwrap().remove("apply").unwrap();
+        assert_eq!(apply, shown["apply"]["parts"][i]);
+        row["image_indices"] = json!([2 * i, 2 * i + 1]);
+        assert_eq!(row, shown["parts"][i]);
+    }
+    assert_eq!(expected.len(), 4);
+    assert!(pngs(&batch) == expected);
+    let quiet = preview(json!({"parts":specs}));
+    assert!(pngs(&quiet).is_empty());
+    let result = &quiet["structuredContent"]["result"];
+    assert_eq!(result["apply"], shown["apply"]);
+    assert_eq!(result["parts"][0]["mpn"], "TEST-6B");
+    assert_eq!(
+        result["parts"][1]["validation"]["status"],
+        "matches_reference"
+    );
+    assert!(result["parts"][1].get("image_indices").is_none());
+    assert!(result["parts"][0].get("images").is_none());
+    let mut lite = grid;
+    lite["include_images"] = json!(false);
+    let reply = preview(lite);
+    assert!(pngs(&reply).is_empty());
+    assert_eq!(
+        reply["structuredContent"]["result"]["apply"],
+        result["apply"]["parts"][1]
+    );
+    let library = base.join("ws/data/libraries/local/CreatedParts.lplib");
+    assert!(!library.exists());
+    let installed = call(base, "part_create_apply", result["apply"].clone(), 0);
+    assert_eq!(installed["result"]["installed"], true, "{installed}");
+    for i in 0..2 {
+        assert_eq!(
+            installed["result"]["parts"][i]["device"],
+            result["parts"][i]["device"]
+        );
+    }
+    let existing = call(base, "part_create_preview", json!({"parts":specs}), 0);
+    assert_eq!(existing["error"]["kind"], "conflict");
+    assert!(
+        existing["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("parts[0]")
+    );
+}
+
+#[test]
+fn unchanged_batch_input_rechecks_each_original_at_installation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let first = grid_spec(base);
+    let other = base.join("other");
+    let mut second = grid_spec(&other);
+    second["mpn"] = json!("TEST-6B");
+    let before = call(
+        base,
+        "part_create_preview",
+        json!({"parts":[first,second]}),
+        0,
+    );
+    assert_eq!(before["outcome"], "complete", "{before}");
+    let apply = &before["result"]["apply"];
+    assert_eq!(apply["parts"].as_array().unwrap().len(), 2);
+    pdf(&other.join("project"), "vendor", 3);
+    let after = call(base, "part_create_apply", apply.clone(), 0);
+    assert_eq!(after["error"]["kind"], "conflict", "{after}");
+    assert!(
+        after["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("parts[1]")
+    );
+    assert!(
+        !base
+            .join("ws/data/libraries/local/CreatedParts.lplib")
+            .exists()
+    );
+}
+
+#[test]
+fn batch_preview_never_offers_a_subset_when_evidence_disagrees() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut grid = grid_spec(base);
+    grid["reference"] = grid_reference(&grid);
+    let mut wrong = grid.clone();
+    wrong["mpn"] = json!("TEST-6B");
+    wrong["reference"]["mpn"] = json!("TEST-6B");
+    wrong["signals"][1]["pads"] = json!("C3");
+    wrong["signals"][2]["pads"] = json!("A3");
+    let reply = call(
+        base,
+        "part_create_preview",
+        json!({"parts":[grid,wrong]}),
+        0,
+    );
+    assert_eq!(reply["outcome"], "partial", "{reply}");
+    let result = &reply["result"];
+    assert!(result.get("apply").is_none());
+    assert_eq!(
+        result["parts"][0]["validation"]["status"],
+        "matches_reference"
+    );
+    assert_eq!(result["parts"][1]["validation"]["status"], "differences");
+    assert!(
+        result["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p.get("apply").is_none())
+    );
+    let duplicate = call(base, "part_create_preview", json!({"parts":[grid,grid]}), 0);
+    assert_eq!(duplicate["error"]["kind"], "conflict");
+    assert!(
+        duplicate["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("parts[1]")
+    );
+    assert!(
+        !base
+            .join("ws/data/libraries/local/CreatedParts.lplib")
+            .exists()
+    );
+}
+
+#[test]
+fn preview_rejects_mixed_inputs_unreadable_sources_and_unknown_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let spec = grid_spec(base);
+    let preview = |v| call(base, "part_create_preview", v, 0);
+    let mut mixed = spec.clone();
+    mixed["parts"] = json!([spec]);
+    let mut unknown = spec.clone();
+    unknown["include_image"] = json!(true);
+    for args in [
+        mixed,
+        unknown,
+        json!({"parts":[]}),
+        json!({"parts":vec![&spec;65]}),
+        json!({"mpn":"partial top-level field","parts":[spec]}),
+        json!({"directory":"wrong scope","parts":[spec]}),
+        json!({"typo":1,"parts":[spec]}),
+        json!({"include_images":false}),
+    ] {
+        let reply = preview(args);
+        assert_eq!(reply["error"]["kind"], "invalid_argument", "{reply}");
+    }
+    let mut broken = spec.clone();
+    broken["sha256"] = json!("f".repeat(64));
+    let err = preview(json!({"parts":[spec,broken]}));
+    assert_eq!(err["error"]["kind"], "conflict", "{err}");
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("parts[1]")
+    );
+    assert!(
+        !base
+            .join("ws/data/libraries/local/CreatedParts.lplib")
+            .exists()
+    );
 }
 
 #[test]

@@ -276,6 +276,35 @@ fn local_discovery_matches_the_server_catalog_and_embedded_guides() {
     assert_eq!(selected["tools"].as_array().unwrap().len(), 1);
     assert_eq!(selected["tools"][0]["name"], "design_preview");
     assert!(selected["tools"][0]["inputSchema"]["properties"]["version"].is_object());
+    let output = run(&["tools", "part_create_preview"]);
+    assert!(output.status.success());
+    let preview: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let schema = &preview["tools"][0]["inputSchema"];
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["additionalProperties"], false);
+    let properties = &schema["properties"];
+    for field in [
+        "document",
+        "signals",
+        "grid",
+        "footprint",
+        "reference",
+        "include_images",
+    ] {
+        assert!(properties[field].is_object(), "{field}");
+    }
+    assert_eq!(properties["parts"]["minItems"], 1);
+    assert_eq!(properties["parts"]["maxItems"], 64);
+    let item = properties["parts"]["items"]["$ref"].as_str().unwrap();
+    let spec = schema.pointer(item.strip_prefix('#').unwrap()).unwrap();
+    assert!(
+        spec["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "mpn")
+    );
+    assert!(spec["properties"].get("parts").is_none());
     for topic in ["schematic", "rc-lowpass", "board", "esp32-c3-devboard"] {
         let output = run(&["guide", topic]);
         assert!(output.status.success(), "{topic}");

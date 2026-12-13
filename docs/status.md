@@ -106,6 +106,9 @@ the next task merely because their last paragraph once said "next".
 - **Component acquisition and editing (2026-12-13, API 73):**
   [Batch acquisition](mcp-design.md#api-73--exact-acquisition-in-batches)
   prepares exact supplier, official KiCad and installed devices for placement.
+  API 77 also previews up to 64 new devices from indexed documents in
+  one request. Optional drawings keep visual review separate from rechecking
+  previously reviewed data. A failed reference blocks the entire apply input.
   Local library previews support signal roles, required connections, SMT pad
   geometry and mask/paste apertures. Applying a reviewed edit leaves existing
   project copies unchanged. Check source evidence and manufacturing outputs.

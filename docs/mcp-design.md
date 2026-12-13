@@ -2196,12 +2196,35 @@ exact MPN, variant and indexed PDF. This checks the generated native
 mapping and copper using the same code as a reopened part. Inspect
 `result.validation`. With a supplied reference only a complete match
 includes `result.apply`. Missing dimensions, unbound part numbers and
-differences return a partial review with both drawings. Apply repeats the
+differences return a partial review. By default a single preview includes
+both drawings. Apply repeats the
 check and includes the reference in its digest. Neither call stores the
 reference in the project. Use `part_validate` with `save_reference:true`
 for later replays.
 
-For several new devices, pass their unmodified `result.apply` objects to
+For several new devices, send `part_create_preview` a `parts` array with
+1–64 complete specifications. Keep every detail, including each document
+directory, inside its own item. Grid and explicit footprints can share a
+batch. Set `include_images:true` to inspect new drawings. It defaults to
+false for a batch and true for one top-level specification. Turning it off
+skips PNG rendering and leaves the checks, mappings and digests unchanged.
+
+- The preview checks the set for duplicate and existing identities.
+  Consecutive requests in one batch share a document index when the
+  directory matches. Each cited original still undergoes a hash check.
+- `result.parts` keeps input order. For visual batches each row's
+  `image_indices` identifies the symbol and footprint PNGs in the response
+  image list (zero-based). The combined PNG budget is 16 MiB. Use smaller
+  batches for detailed visual review.
+- Inspect the mapping, native checks and any `validation` in every row.
+  An incomplete reference or mismatch gives a partial review of the set
+  without an apply argument. Invalid inputs and identity conflicts reject
+  the request. No library elements have been written.
+- After review, pass the **whole** batch preview's `result.apply` unchanged
+  to `part_create_apply`. It already contains all `parts` in order. Apply
+  opens a fresh document index and rechecks the supplied evidence.
+
+For separate single-device previews, pass their unmodified `result.apply` objects to
 `part_create_apply` in a single `parts` array (1–64 items). Omit the
 top-level `spec` and `digest` in this form. In a CLI batch, two preceding
 reviews can supply the arguments directly.
