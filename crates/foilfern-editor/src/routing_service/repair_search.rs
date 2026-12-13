@@ -854,6 +854,7 @@ impl RepairLaunch {
             remove_traces: BTreeSet::new(),
             remove_vias: BTreeSet::new(),
             placements: Vec::new(),
+            planes: Vec::new(),
             pad_fanouts: Vec::new(),
             vias: vec![AddVia {
                 board: Some(board),
@@ -877,8 +878,8 @@ impl RepairLaunch {
                 net: Some(NetRef::Id(net)),
             }],
         };
-        let (vias, _) = plan.run(editor)?;
-        Ok(vias[0]) // The plan adds exactly one via.
+        let added = plan.run(editor)?;
+        Ok(added.vias[0]) // The plan adds exactly one via.
     }
 }
 

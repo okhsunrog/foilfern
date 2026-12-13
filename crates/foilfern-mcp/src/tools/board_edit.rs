@@ -13,7 +13,7 @@ use foilfern_core::project::board::{
     PlaneFragmentStatus, PlaneJob,
 };
 use foilfern_core::project::{
-    BoardId, BoardMutation, ComponentInstanceId, Mutation, PlaneId, Project,
+    BoardId, BoardMutation, ComponentInstanceId, Mutation, NetSignalId, PlaneId, Project,
 };
 use foilfern_core::types::{
     Angle, ElementName, Layer, Length, Point, PositiveLength, UnsignedLength,
@@ -1143,10 +1143,10 @@ pub enum ConnectStyleArg {
     None,
 }
 
-/// Arguments of `plane_add`.
+/// Native pour settings shared by direct edits and checked copper candidates.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PlaneAddArgs {
+pub struct PlaneSpec {
     /// Net name or UUID (e.g. "GND").
     pub net: String,
     /// Copper layer: top, bottom, inner1.. (default bottom).
@@ -1170,6 +1170,14 @@ pub struct PlaneAddArgs {
     /// Keep unconnected islands (default false).
     #[serde(default)]
     pub keep_islands: Option<bool>,
+}
+
+/// Arguments of `plane_add`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlaneAddArgs {
+    #[serde(flatten)]
+    pub plane: PlaneSpec,
     /// Board name, index or UUID (default: first board).
     #[serde(default)]
     pub board: Option<String>,
@@ -1178,12 +1186,22 @@ pub struct PlaneAddArgs {
     pub expected_revision: Option<u64>,
 }
 
-/// `plane_add`.
-pub fn plane_add(session: &mut Session, args: PlaneAddArgs) -> ToolResult<ToolOutput> {
-    let p = session.project()?.project();
-    let board = board_id(p, args.board.as_deref())?;
+pub(super) fn plane_command(
+    p: &Project,
+    board: BoardId,
+    args: &PlaneSpec,
+) -> ToolResult<(AddPlane, NetSignalId, Layer)> {
     let (net, _) = resolve::net(p, &args.net)?;
     let layer = copper_layer(args.layer.as_deref().unwrap_or("bottom"))?;
+    if !p
+        .board(board)
+        .is_some_and(|b| b.copper_layers().contains(&layer))
+    {
+        return Err(ToolError::invalid(format!(
+            "Plane requires an enabled copper layer: {}",
+            layer.id()
+        )));
+    }
     let outline = match &args.outline {
         Some(points) => {
             if points.len() < 3 {
@@ -1225,14 +1243,26 @@ pub fn plane_add(session: &mut Session, args: PlaneAddArgs) -> ToolResult<ToolOu
         }),
         ..PlaneSettings::default()
     };
-    let done = write(session, "plane_add", args.expected_revision, |tx| {
-        Ok(tx.run(AddPlane {
+    Ok((
+        AddPlane {
             board: Some(board),
             net: Some(NetRef::Id(net)),
             layer: Some(layer),
             outline,
             settings,
-        })?)
+        },
+        net,
+        layer,
+    ))
+}
+
+/// `plane_add`.
+pub fn plane_add(session: &mut Session, args: PlaneAddArgs) -> ToolResult<ToolOutput> {
+    let p = session.project()?.project();
+    let board = board_id(p, args.board.as_deref())?;
+    let (command, net, layer) = plane_command(p, board, &args.plane)?;
+    let done = write(session, "plane_add", args.expected_revision, |tx| {
+        Ok(tx.run(command)?)
     })?;
     let open = session.project()?;
     let p = open.project();
@@ -1251,7 +1281,7 @@ pub fn plane_add(session: &mut Session, args: PlaneAddArgs) -> ToolResult<ToolOu
         format!(
             "Added a {} plane on {} (fill it with planes_rebuild; drc_run and exports \
              rebuild planes automatically).",
-            args.net,
+            args.plane.net,
             layer.id()
         ),
         result,

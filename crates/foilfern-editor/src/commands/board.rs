@@ -1143,9 +1143,13 @@ impl Command for AddPlane {
             }
         };
         let layer = self.layer.unwrap_or(Layer::TOP_COPPER);
-        if !layer.is_copper() {
-            return Err(Error::InvalidArgument(format!(
-                "The layer \"{}\" is not a copper layer.",
+        if !resolve::board(tx.project(), Some(board))?
+            .copper_layers()
+            .contains(&layer)
+        {
+            return Err(Error::InvalidArgument(tr!(
+                "librepcb::editor::CmdBoardPlaneAdd",
+                "The layer \"{0}\" is not an enabled copper layer.",
                 layer.id()
             )));
         }

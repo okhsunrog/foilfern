@@ -2,12 +2,15 @@
 
 use std::collections::BTreeSet;
 
-use foilfern_core::project::{BoardId, ComponentInstanceId, Project};
+use foilfern_core::project::{BoardId, ComponentInstanceId, PlaneId, Project};
 use foilfern_core::types::{Angle, Layer, Point, PositiveLength, Uuid};
+use foilfern_core::utils::painter_path::PainterPathPx;
 use foilfern_i18n::tr;
+use serde::Serialize;
 
 use crate::commands::{
-    AddTrace, AddVia, Autoroute, BoardSelection, MoveDevice, NetRef, TraceEndpoint, resolve_board,
+    AddPlane, AddTrace, AddVia, Autoroute, BoardSelection, MoveDevice, NetRef, TraceEndpoint,
+    resolve_board,
 };
 use crate::{Command, Error, ProjectEditor, Result};
 
@@ -48,6 +51,81 @@ pub struct PlannedPlacement {
     pub component: ComponentInstanceId,
     pub position: Option<Point>,
     pub rotation: Option<Angle>,
+}
+
+/// A native pour and the pads whose centers must share one surviving fragment.
+#[derive(Debug, Clone)]
+pub struct PlannedPlane {
+    pub add: AddPlane,
+    pub require_pads: Vec<(ComponentInstanceId, Uuid)>,
+}
+
+/// Indices identify fragments within one fill only. Recompute after each DRC,
+/// including after replay of a base candidate and after applying the patch.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlaneFill {
+    pub uuid: PlaneId,
+    pub fragments: usize,
+    #[serde(skip)]
+    required: Vec<(ComponentInstanceId, Uuid)>,
+    /// One fragment index per required pad in request order, or null if missed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pad_fragments: Vec<Option<usize>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub single_fragment: Option<bool>,
+}
+
+impl RoutingCandidateDetails {
+    pub(super) fn measure_planes(&mut self, project: &Project, board: BoardId) -> Result<()> {
+        let Self::Copper { copper, .. } = self else {
+            return Ok(());
+        };
+        let board = resolve_board(project, Some(board))?;
+        for fill in &mut copper.planes {
+            let fragments = board.derived().fragments_of(fill.uuid);
+            fill.fragments = fragments.len();
+            if fill.required.is_empty() {
+                continue;
+            }
+            let plane = board
+                .plane(fill.uuid)
+                .ok_or_else(|| Error::not_found("Plane", fill.uuid))?;
+            let mut centers = Vec::with_capacity(fill.required.len());
+            for &(component, pad) in &fill.required {
+                let view = board
+                    .device(component)
+                    .ok_or_else(|| Error::not_found("Device", component))?
+                    .pad(&pad, project.library(), project.circuit())?
+                    .ok_or_else(|| Error::not_found("Pad", pad))?;
+                if view.net().is_none()
+                    || view.net() != plane.net()
+                    || !view.is_on_layer(plane.layer())
+                {
+                    return Err(Error::InvalidArgument(tr!(
+                        "librepcb::editor::CmdBoardPlaneAdd",
+                        "Required pad {0} must belong to the plane net and layer.",
+                        view.name_or_uuid()
+                    )));
+                }
+                centers.push(view.position().to_px());
+            }
+            // Same boundary and hole handling as the native air-wire builder.
+            // A trace or another layer cannot disguise a split in this pour.
+            fill.pad_fragments = vec![None; centers.len()];
+            for (index, fragment) in fragments.iter().enumerate() {
+                let path = PainterPathPx::from_paths([fragment]);
+                for (center, contact) in centers.iter().zip(&mut fill.pad_fragments) {
+                    if path.contains_point(*center) {
+                        *contact = Some(index);
+                    }
+                }
+            }
+            let first = fill.pad_fragments[0];
+            fill.single_fragment =
+                Some(first.is_some() && fill.pad_fragments.iter().all(|f| *f == first));
+        }
+        Ok(())
+    }
 }
 
 /// One SMT pad, a through via and an optional exit on another copper layer.
@@ -163,16 +241,23 @@ pub struct CopperPlan {
     pub remove_traces: BTreeSet<Uuid>,
     pub remove_vias: BTreeSet<Uuid>,
     pub placements: Vec<PlannedPlacement>,
+    pub planes: Vec<PlannedPlane>,
     pub pad_fanouts: Vec<PlannedPadFanout>,
     pub vias: Vec<AddVia>,
     pub traces: Vec<PlannedTrace>,
+}
+
+pub(super) struct StagedCopper {
+    pub vias: Vec<Uuid>,
+    pub trace_segments: usize,
+    pub planes: Vec<PlaneFill>,
 }
 
 impl CopperPlan {
     pub(super) fn run(
         mut self,
         sandbox: &mut ProjectEditor,
-    ) -> std::result::Result<(Vec<Uuid>, usize), RoutingError> {
+    ) -> std::result::Result<StagedCopper, RoutingError> {
         let removed: BTreeSet<_> = self
             .remove_traces
             .union(&self.remove_vias)
@@ -269,7 +354,22 @@ impl CopperPlan {
             let after = region::copper(project, resolve_board(project, Some(self.board))?)?;
             region::ensure_preserved_copper(&before, &after, &removed)?;
         }
-        Ok((vias, segments))
+        let mut planes = Vec::with_capacity(self.planes.len());
+        for mut plane in self.planes {
+            plane.add.board = Some(self.board);
+            planes.push(PlaneFill {
+                uuid: sandbox.execute(plane.add)?,
+                fragments: 0,
+                required: plane.require_pads,
+                pad_fragments: Vec::new(),
+                single_fragment: None,
+            });
+        }
+        Ok(StagedCopper {
+            vias,
+            trace_segments: segments,
+            planes,
+        })
     }
 }
 
@@ -298,7 +398,7 @@ pub(super) fn finish_copper(
     board: BoardId,
     base_candidate: Option<Uuid>,
     counts: PlanCounts,
-    (vias, trace_segments): (usize, usize),
+    added: StagedCopper,
     route: Option<Autoroute>,
     cancelled: impl Fn() -> bool,
 ) -> std::result::Result<RoutingCandidateDetails, RoutingError> {
@@ -327,8 +427,9 @@ pub(super) fn finish_copper(
             removed_vias: counts.removed_vias,
             placements: counts.placements,
             pad_fanouts: counts.pad_fanouts,
-            vias,
-            trace_segments,
+            planes: added.planes,
+            vias: added.vias.len(),
+            trace_segments: added.trace_segments,
         },
         route,
     })

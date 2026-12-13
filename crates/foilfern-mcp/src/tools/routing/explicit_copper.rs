@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use foilfern_core::project::{BoardId, Project};
 use foilfern_editor::commands::{AddVia, Autoroute, NetRef};
 use foilfern_editor::routing_service::{
-    CopperEndpoint, CopperPlan, PlannedPadFanout, PlannedPlacement, PlannedTrace, RoutingJob,
+    CopperEndpoint, CopperPlan, PlannedPadFanout, PlannedPlacement, PlannedPlane, PlannedTrace,
+    RoutingJob,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -28,6 +29,9 @@ pub struct RoutingCopperArgs {
     /// Through vias. Labels may be used by traces in the same request.
     #[serde(default)]
     pub vias: Vec<PlannedViaArg>,
+    /// Native pours, filled with the other edits before candidate validation.
+    #[serde(default)]
+    pub planes: Vec<PlannedPlaneArg>,
     /// Escape SMT pads through vias. Each pad uses two edits plus one for an
     /// optional exit. Check fabrication and assembly support for vias in pads.
     #[serde(default)]
@@ -47,6 +51,17 @@ pub struct RoutingCopperArgs {
     /// Continue builtin routing on the staged copper for these explicit target nets.
     pub route: Option<RoutingEditRouteArgs>,
     pub expected_revision: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedPlaneArg {
+    #[serde(flatten)]
+    pub plane: board_edit::PlaneSpec,
+    /// Pad centers that must all land in one surviving fragment of this pour.
+    /// Use solid connections for power pads. A split or missed pad blocks apply.
+    #[serde(default)]
+    pub require_pads: Vec<PadAddress>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -137,6 +152,7 @@ pub fn prepare_copper_job(session: &Session, args: RoutingCopperArgs) -> ToolRes
         .transpose()?;
     let (plan, route) = args.into_plan(project, board)?;
     if plan.vias.is_empty()
+        && plan.planes.is_empty()
         && plan.pad_fanouts.is_empty()
         && plan.traces.is_empty()
         && plan.remove_vias.is_empty()
@@ -162,6 +178,11 @@ impl RoutingCopperArgs {
         let args = self;
         let total = args.vias.len()
             + args
+                .planes
+                .iter()
+                .map(|p| 1 + p.plane.outline.as_ref().map_or(0, Vec::len) + p.require_pads.len())
+                .sum::<usize>()
+            + args
                 .pad_fanouts
                 .iter()
                 .map(|g| g.pads.len() * (2 + usize::from(g.exit.is_some())))
@@ -177,8 +198,40 @@ impl RoutingCopperArgs {
                 .sum::<usize>();
         if total > 512 {
             return Err(ToolError::invalid(
-                "Supply at most 512 placements, vias, traces, removals and intermediate points combined. Each fanout pad counts as two plus one for an optional exit.",
+                "Supply at most 512 placements, vias, traces, removals, intermediate points, planes, outline vertices and required pads combined. Each fanout pad counts as two plus one for an optional exit.",
             ));
+        }
+        let native_board = project
+            .board(board)
+            .ok_or_else(|| ToolError::not_found("Candidate board is missing."))?;
+        let mut planes = Vec::with_capacity(args.planes.len());
+        for entry in args.planes {
+            let (add, net, layer) = board_edit::plane_command(project, board, &entry.plane)?;
+            let mut seen = BTreeSet::new();
+            let mut require_pads = Vec::with_capacity(entry.require_pads.len());
+            for address in entry.require_pads {
+                let id = footprint_pad_id(project, native_board, &address)?;
+                if !seen.insert(id) {
+                    return Err(ToolError::invalid(
+                        "Supply each required pad only once per plane.",
+                    ));
+                }
+                let pad = native_board
+                    .device(id.0)
+                    .ok_or_else(|| ToolError::not_found("Plane pad device is missing."))?
+                    .pad(&id.1, project.library(), project.circuit())?
+                    .ok_or_else(|| ToolError::not_found("Plane pad is missing."))?;
+                if pad.net() != Some(net) || !pad.is_on_layer(layer) {
+                    return Err(ToolError::invalid(format!(
+                        "Required pad {} must be on net {} and layer {}.",
+                        pad.name_or_uuid(),
+                        entry.plane.net,
+                        layer.id()
+                    )));
+                }
+                require_pads.push(id);
+            }
+            planes.push(PlannedPlane { add, require_pads });
         }
         let mut pad_fanouts = Vec::new();
         let mut seen = BTreeSet::new();
@@ -188,9 +241,6 @@ impl RoutingCopperArgs {
                     "Supply at least one pad per fanout group.",
                 ));
             }
-            let native_board = project
-                .board(board)
-                .ok_or_else(|| ToolError::not_found("Candidate board is missing."))?;
             let via_offset = group
                 .via_offset
                 .map(PointMm::to_point)
@@ -316,6 +366,7 @@ impl RoutingCopperArgs {
                 remove_traces,
                 remove_vias,
                 placements,
+                planes,
                 pad_fanouts,
                 vias,
                 traces,

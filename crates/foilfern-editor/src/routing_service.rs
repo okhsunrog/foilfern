@@ -34,7 +34,10 @@ mod staged;
 pub use comparison::{
     RoutingComparison, RoutingComparisonJob, RoutingTrial, RoutingTrials, TracePreference,
 };
-pub use copper::{CopperEndpoint, CopperPlan, PlannedPadFanout, PlannedPlacement, PlannedTrace};
+pub use copper::{
+    CopperEndpoint, CopperPlan, PlaneFill, PlannedPadFanout, PlannedPlacement, PlannedPlane,
+    PlannedTrace,
+};
 pub use placement::{
     PlacementComparison, PlacementJob, PlacementRequest, PlacementResults, PlacementSearchStatus,
     PlacementSites, PlacementTarget, PlacementTrace, PlacementVia,
@@ -142,6 +145,9 @@ pub struct CopperAddition {
     /// Number of SMT pads escaped by this edit, also included in via/trace counts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pad_fanouts: Option<usize>,
+    /// Final fills, including inherited planes first when refining a candidate.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub planes: Vec<PlaneFill>,
     pub vias: usize,
     pub trace_segments: usize,
 }
@@ -178,6 +184,10 @@ impl RoutingCandidateDetails {
                 .improve_net
                 .is_none_or(|net| after.unrouted_for(net) < before.unrouted_for(net)),
             Self::Repair { repair } => repair.improves(before, after),
+            Self::Copper { copper, .. } => copper
+                .planes
+                .iter()
+                .all(|p| p.single_fragment != Some(false)),
             _ => true,
         };
         let mut validation = RoutingValidation::compare_candidate(before, after);
@@ -197,7 +207,7 @@ enum RoutingWork {
     Staged(StagedRoutingRequest),
     Copper {
         plan: CopperPlan,
-        base: Option<(Uuid, Vec<Mutation>)>,
+        base: Option<(Uuid, Vec<Mutation>, Vec<PlaneFill>)>,
         route: Option<Box<Autoroute>>,
     },
     LocalVia(ConnectLocalVia),
@@ -301,7 +311,7 @@ impl RoutingJob {
             let p = editor.project();
             region::copper(p, crate::commands::resolve_board(p, Some(board))?)
         };
-        let details = match self.work {
+        let mut details = match self.work {
             RoutingWork::Builtin(request) => {
                 RoutingCandidateDetails::run_builtin(sandbox, board, request)?
             }
@@ -330,21 +340,25 @@ impl RoutingJob {
                 staged: Box::new(request.run(sandbox, board, &before)?),
             },
             RoutingWork::Copper { plan, base, route } => {
-                let base_candidate = match base {
-                    Some((id, mutations)) => {
+                let (base_candidate, mut planes) = match base {
+                    Some((id, mutations, planes)) => {
                         sandbox.apply_mutations("Replay routing candidate", mutations)?;
-                        Some(id)
+                        (Some(id), planes)
                     }
-                    None => None,
+                    None => (None, Vec::new()),
                 };
                 let plan_counts = copper::PlanCounts::from(&plan);
-                let (vias, trace_segments) = plan.run(sandbox)?;
+                let mut added = plan.run(sandbox)?;
+                if !planes.is_empty() {
+                    planes.append(&mut added.planes);
+                    added.planes = planes;
+                }
                 copper::finish_copper(
                     sandbox,
                     board,
                     base_candidate,
                     plan_counts,
-                    (vias.len(), trace_segments),
+                    added,
                     route.map(|request| *request),
                     || false,
                 )?
@@ -374,6 +388,7 @@ impl RoutingJob {
         );
         let started = Instant::now();
         let after = capture_routing_state(sandbox, board)?;
+        details.measure_planes(sandbox.project(), board)?;
         log::debug!(
             "routing_stage candidate_checks {} us",
             started.elapsed().as_micros()
@@ -608,7 +623,11 @@ impl RoutingService {
                 )
                 .into());
             }
-            Some((id, candidate.mutations.clone()))
+            let planes = match &candidate.info.details {
+                RoutingCandidateDetails::Copper { copper, .. } => copper.planes.clone(),
+                _ => Vec::new(),
+            };
+            Some((id, candidate.mutations.clone(), planes))
         } else {
             None
         };
@@ -809,7 +828,10 @@ impl RoutingService {
             return Ok(info);
         }
         let started = Instant::now();
-        let applied = capture_routing_state(editor, info.board);
+        let applied = capture_routing_state(editor, info.board).and_then(|after| {
+            info.details.measure_planes(editor.project(), info.board)?;
+            Ok(after)
+        });
         log::debug!(
             "routing_stage apply_checks {} us",
             started.elapsed().as_micros()

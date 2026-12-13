@@ -66,6 +66,165 @@ fn board_value(session: &Session) -> Value {
 }
 
 #[test]
+fn planned_planes_use_the_final_fill_and_commit_with_other_copper() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let before = board_value(&session);
+    let history = session.project().unwrap().editor.undo_stack().index();
+    let request = json!({
+        "planes":[
+            {"net":"A","layer":"top","connect_style":"solid","require_pads":["R1.1","R2.1"]},
+            {"net":"B","layer":"bottom","connect_style":"solid"}
+        ],
+        "pad_fanouts":[{"pads":["R1.2","R2.2"],"via_offset":{"x":0,"y":1.8},
+                        "drill":0.3,"size":0.8,"width":0.25}],
+        "route":{"nets":["A","B"],"layers":["top","bottom"],"trace_width":0.2}
+    });
+    let job = routing::prepare_copper_job(&session, args(request)).unwrap();
+    let plan = routing::finish_prepare(&mut session, routing::run_job(job).unwrap())
+        .unwrap()
+        .result;
+    assert_eq!(plan["validation"]["acceptable"], true, "{plan:#}");
+    assert_eq!(plan["validation"]["after"]["unrouted"], 0);
+    assert_eq!(plan["route"]["routing"]["routed"], 0);
+    assert_eq!(plan["copper"]["vias"], 2);
+    let pours = &plan["copper"]["planes"];
+    assert_eq!(pours[0]["fragments"], 1);
+    assert_eq!(pours[0]["pad_fragments"], json!([0, 0]));
+    assert_eq!(pours[0]["single_fragment"], true);
+    assert_eq!(pours[1]["fragments"], 1);
+    assert!(pours[1].get("single_fragment").is_none());
+    let key = json!({"candidate":plan["candidate"]});
+    let preview = routing::routing_preview(&session, args(key.clone()))
+        .unwrap()
+        .result;
+    assert_eq!(&preview["copper"]["planes"], pours);
+    assert_eq!(board_value(&session), before);
+    let applied = routing::routing_apply(&mut session, args(key))
+        .unwrap()
+        .result;
+    assert_eq!(&applied["copper"]["planes"], pours);
+    let after = foilfern_mcp::tools::layout::board_get(&session, Default::default())
+        .unwrap()
+        .result;
+    for plane in pours.as_array().unwrap() {
+        assert!(
+            after["planes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["uuid"] == plane["uuid"])
+        );
+    }
+    assert_eq!(
+        session.project().unwrap().editor.undo_stack().index(),
+        history + 1
+    );
+    assert!(session.project_mut().unwrap().editor.undo().unwrap());
+    assert_eq!(board_value(&session), before);
+    assert!(session.project_mut().unwrap().editor.redo().unwrap());
+    assert_eq!(
+        foilfern_mcp::tools::layout::board_get(&session, Default::default())
+            .unwrap()
+            .result,
+        after
+    );
+}
+
+#[test]
+fn planned_planes_recheck_inherited_pads_even_when_a_trace_masks_the_split() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let before = board_value(&session);
+    let job = routing::prepare_copper_job(&session,args(json!({
+        "planes":[{"net":"A","layer":"top","connect_style":"solid","require_pads":["R1.1","R2.1"],
+            "outline":[{"x":2,"y":7},{"x":18,"y":7},{"x":18,"y":10},{"x":2,"y":10}]}],
+        "traces":[{"from":"R1.1","to":"R2.1","layer":"top","width":0.25,
+            "points":[{"x":5,"y":5},{"x":15,"y":5}]}]
+    }))).unwrap();
+    let base = routing::finish_prepare(&mut session, routing::run_job(job).unwrap())
+        .unwrap()
+        .result;
+    assert_eq!(base["validation"]["acceptable"], true, "{base:#}");
+    assert_eq!(base["copper"]["planes"][0]["single_fragment"], true);
+    let job = routing::prepare_copper_job(
+        &session,
+        args(json!({
+            "base_candidate":base["candidate"],
+            "traces":[{"from":"R1.2","to":{"x":10,"y":6},"layer":"top","width":0.25,
+                "points":[{"x":10,"y":10.975}]}]
+        })),
+    )
+    .unwrap();
+    let split = routing::finish_prepare(&mut session, routing::run_job(job).unwrap())
+        .unwrap()
+        .result;
+    assert_eq!(split["validation"]["new_error_count"], 0, "{split:#}");
+    assert_eq!(split["validation"]["after"]["unrouted"], 1);
+    let fill = &split["copper"]["planes"][0];
+    assert_eq!(fill["uuid"], base["copper"]["planes"][0]["uuid"]);
+    assert_eq!(fill["fragments"], 2, "{split:#}");
+    assert_eq!(fill["single_fragment"], false);
+    assert_ne!(fill["pad_fragments"][0], fill["pad_fragments"][1]);
+    assert_eq!(split["validation"]["acceptable"], false);
+    let error = routing::routing_apply(&mut session, args(json!({"candidate":split["candidate"]})))
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert_eq!(board_value(&session), before);
+    let job = routing::prepare_copper_job(
+        &session,
+        args(json!({
+            "base_candidate":base["candidate"],
+            "planes":[{"net":"B","layer":"top","connect_style":"solid","priority":10,
+                "outline":[{"x":12,"y":6},{"x":18,"y":6},{"x":18,"y":13},{"x":12,"y":13}]}]
+        })),
+    )
+    .unwrap();
+    let second = routing::finish_prepare(&mut session, routing::run_job(job).unwrap())
+        .unwrap()
+        .result;
+    // The applied pad clearance protects the other net. The actual fill, not
+    // the polygon outlines, decides if both centers still share a fragment.
+    assert_eq!(second["copper"]["planes"].as_array().unwrap().len(), 2);
+    assert_eq!(second["copper"]["planes"][0]["single_fragment"], false);
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
+fn planned_planes_reject_missed_pads_and_invalid_requests() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let before = board_value(&session);
+    for plane in [
+        json!({"net":"A","layer":"inner1"}),
+        json!({"net":"A","layer":"bottom","require_pads":["R1.1"]}),
+        json!({"net":"A","layer":"top","require_pads":["R1.2"]}),
+        json!({"net":"A","layer":"top","require_pads":["R1.1","R1.1"]}),
+        json!({"net":"A","outline":[{"x":0,"y":0},{"x":1,"y":0}]}),
+        json!({"net":"A","require_pads":vec!["R1.1";512]}),
+    ] {
+        let error =
+            routing::prepare_copper_job(&session, args(json!({"planes":[plane]}))).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidArgument);
+    }
+    let invalid = json!({"planes":[{"net":"A","board":"other"}]});
+    assert!(serde_json::from_value::<routing::RoutingCopperArgs>(invalid).is_err());
+    let job = routing::prepare_copper_job(&session,args(json!({
+        "planes":[{"net":"A","layer":"top","connect_style":"solid","require_pads":["R1.1","R2.1"],
+            "outline":[{"x":2,"y":7},{"x":8,"y":7},{"x":8,"y":10},{"x":2,"y":10}]}]
+    }))).unwrap();
+    let plan = routing::finish_prepare(&mut session, routing::run_job(job).unwrap())
+        .unwrap()
+        .result;
+    assert_eq!(plan["validation"]["acceptable"], false);
+    assert_eq!(
+        plan["copper"]["planes"][0]["pad_fragments"],
+        json!([0, null])
+    );
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
 fn explicit_escape_and_builtin_continuation_share_one_candidate() {
     use foilfern_mcp::tools::layout::board_get;
 

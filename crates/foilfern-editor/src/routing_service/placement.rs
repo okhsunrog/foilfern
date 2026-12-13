@@ -488,7 +488,7 @@ impl PlacementJob {
                 }
             }
             let counts = PlanCounts::from(&plan);
-            let (vias, trace_segments) = match plan.run(&mut source.sandbox) {
+            let added = match plan.run(&mut source.sandbox) {
                 Ok(added) => added,
                 Err(error) => {
                     trial.rejection = Some(error.to_string());
@@ -508,7 +508,7 @@ impl PlacementJob {
                     break;
                 }
                 trial.clearance_conflicts =
-                    PlacementClearanceConflict::introduced(baseline, errors, &vias);
+                    PlacementClearanceConflict::introduced(baseline, errors, &added.vias);
                 trial.clearance_errors = trial
                     .clearance_conflicts
                     .iter()
@@ -551,12 +551,12 @@ impl PlacementJob {
                 break;
             }
             phase(Phase::Routing);
-            let details = match finish_copper(
+            let mut details = match finish_copper(
                 &mut source.sandbox,
                 board,
                 None,
                 counts,
-                (vias.len(), trace_segments),
+                added,
                 self.request.route.clone(),
                 interrupted,
             ) {
@@ -591,6 +591,7 @@ impl PlacementJob {
                     .map(placement_route_failure)
                     .collect();
             }
+            details.measure_planes(source.sandbox.project(), board)?;
             let validation = details.validate(&before, &after);
             let (traces, length) =
                 measure_traces(source.sandbox.project(), board, &self.request.traces)?;

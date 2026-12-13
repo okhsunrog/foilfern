@@ -611,12 +611,21 @@ pub fn finish_comparison(session: &mut Session, trials: RoutingTrials) -> ToolRe
 
 fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<ToolOutput> {
     let mut out = ToolOutput::new(summary, info)?;
-    if let RoutingCandidateDetails::Copper { copper, .. } = &info.details
-        && copper.pad_fanouts.is_some()
-    {
-        out = out.warn(
-            "Inspect fanout drills, mask and paste openings. For via-in-pad, confirm filling, capping and land geometry with the manufacturer. DRC does not verify these processes.",
-        );
+    if let RoutingCandidateDetails::Copper { copper, .. } = &info.details {
+        if copper.pad_fanouts.is_some() {
+            out = out.warn(
+                "Inspect fanout drills, mask and paste openings. For via-in-pad, confirm filling, capping and land geometry with the manufacturer. DRC does not verify these processes.",
+            );
+        }
+        if copper
+            .planes
+            .iter()
+            .any(|p| p.single_fragment == Some(false))
+        {
+            out = out.warn(
+                "Required pad centers do not share one filled plane fragment. Inspect copper.planes[].pad_fragments in request order. Null marks a missed pad.",
+            );
+        }
     }
     if !info.validation.acceptable || info.validation.after.unrouted > 0 {
         out = out.partial();

@@ -202,7 +202,7 @@ is no longer an accurate inventory. New operations should reuse domain services
 and batch inputs where appropriate rather than add aliases for existing behavior.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `78`, including SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `79`, including checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1456,7 +1456,7 @@ contacts. The sample covers up to 20 nets and eight air wires per net.
 precedence. `unrouted_improvements` lists up to 20 nets with their names and
 counts before and after, so a caller can tell whether the target net improved.
 
-`routing_copper_prepare` previews an explicit batch of vias and trace paths.
+`routing_copper_prepare` previews an explicit batch of planes, vias and trace paths.
 Give each new via a label and use `{"via":"label"}` as a trace endpoint;
 pad names, existing anchor UUIDs and coordinates also work. The whole batch
 is checked against the board as one candidate and applies in one undo step.
@@ -1468,7 +1468,8 @@ devices to the same candidate. Each entry names a `component` and supplies an
 absolute `position` in mm and/or `rotation` in degrees. Include the traces that
 must change in `remove_traces` and provide their replacement paths. Unlisted
 traces and vias remain protected. The combined request allows up to 512
-placements, vias, paths, intermediate points and removals.
+placements, vias, paths, intermediate points, removals, planes, supplied
+outline vertices and required plane pads in total.
 Use `base_candidate` to add the explicit geometry to an earlier candidate,
 including a rejected route with a plane split. The combined patch is checked
 against the unchanged live board and remains independently previewable.
@@ -1483,6 +1484,40 @@ candidate is checked against the original live board.
 Candidate validation reports new DRC warnings by identity as well as errors.
 Review warnings such as undersized drills before applying; warnings alone
 do not block a candidate.
+
+#### Check a plane against the finished copper
+
+API 79 accepts `planes` in `routing_copper_prepare` and the copper template
+in `routing_placement_compare`. Entries use the settings of `plane_add`.
+Specify the board and expected revision once at the request level.
+
+```json
+{
+  "planes": [
+    {"net": "GND", "layer": "inner1", "connect_style": "solid"},
+    {"net": "VIN", "layer": "top", "connect_style": "solid",
+     "outline": [{"x": 2, "y": 3}, {"x": 12, "y": 3},
+                 {"x": 12, "y": 7}, {"x": 2, "y": 7}],
+     "clearance": 0.2, "min_width": 0.2,
+     "require_pads": ["P1.1", "C1.1", "U1.A2"]}
+  ]
+}
+```
+
+Use `require_pads` to require all listed centers on the specified net and
+layer to land in **one surviving fragment** of that particular pour. A split
+or missed center blocks apply even when a trace or another layer keeps the
+net connected. The check uses the native air-wire predicate on the final
+fill after moves, vias and optional routing. A plane without required pads
+can have zero fragments. For power pads, use solid connections.
+
+`copper.planes` lists the generated plane UUIDs and surviving fragment counts
+in request order. With required pads, `single_fragment` reports the result and
+`pad_fragments` lists zero-based fragment indices in pad order, with `null`
+for a miss. Fragment numbers are local to one fill. A continuation rechecks
+the inherited planes and lists them first. The check is scoped to the
+candidate. Later independent edits can change the fill. Inspect necks,
+current paths, solder-mask openings and stencil data separately.
 
 #### Escape SMT pads through vias
 

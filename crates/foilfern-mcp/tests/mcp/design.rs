@@ -446,14 +446,16 @@ fn design_rc_circuit_with_populated_library() {
     board_edit::plane_add(
         &mut session,
         PlaneAddArgs {
-            net: "GND".into(),
-            layer: Some("top".into()), // SMT only: the bottom has no GND pads
-            outline: None,
-            clearance: None,
-            min_width: None,
-            connect_style: None,
-            priority: None,
-            keep_islands: None,
+            plane: board_edit::PlaneSpec {
+                net: "GND".into(),
+                layer: Some("top".into()), // SMT only: the bottom has no GND pads
+                outline: None,
+                clearance: None,
+                min_width: None,
+                connect_style: None,
+                priority: None,
+                keep_islands: None,
+            },
             board: None,
             expected_revision: None,
         },

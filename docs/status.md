@@ -133,6 +133,11 @@ the next task merely because their last paragraph once said "next".
   use a verified PDF, including diagrams with no text. Queries withhold
   changed figure previews. Paid OCR needs a separate
   opt-in, an external CLI and an explicit host page budget.
+- **Checked copper pours (2026-12-14, API 79)** —
+  [Prepare planes alongside routing](mcp-design.md#check-a-plane-against-the-finished-copper).
+  Optional pad lists require one continuous fragment even if other copper
+  already connects the net. Placement trials and candidate refinements
+  recheck contacts against the final fill.
 - **SMT pad fanouts (2026-12-13, API 78)** —
   [Route named pads through vias](mcp-design.md#escape-smt-pads-through-vias)
   with an optional exit on another layer and builtin continuation. Trial
