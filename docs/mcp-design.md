@@ -287,6 +287,19 @@ Value, designator, position and rotation edits take `expected` and `set` values.
 To edit a designator, bind by `uuid` and use `name`, for example
 `{"expected":"R1","set":"R2"}`. The target name must be free, and the
 component keeps its UUID and connectivity.
+
+Use `components.<key>.attributes` to update selected instance attributes
+together with other component edits. For example,
+`{"LIMITS":{"expected":null,"set":"0.1%"},"OLD":{"expected":"x","set":null}}`
+adds a string and removes a known old value. Both keys are required for
+each attribute. A literal `null` denotes absence. An empty string is a stored
+value. An existing typed attribute keeps its type and unit, so supply the
+raw value in that unit. Invalid typed values, ambiguous or reserved keys and
+stale baselines reject the preview. Unlisted attributes, selected parts and
+part attributes stay intact. Read current values from `component_get` or
+`component_list` with `include_details:true`. Specify plain initial strings
+under `add_components.<key>.attributes` when creating new instances.
+
 Component-level placement fields require a single symbol on the selected
 sheet. To edit individual gates, use `components.<key>.symbols` keyed by
 placed symbol UUID from `schematic_get` or `component_get`. Each entry accepts

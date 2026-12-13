@@ -84,17 +84,11 @@ pub(super) fn rename_nets(
 #[serde(deny_unknown_fields)]
 pub(super) struct ManagedNet {
     /// Baseline net name, or null for an unconnected pin.
-    #[serde(deserialize_with = "explicit_net")]
+    #[serde(deserialize_with = "super::explicit_string")]
     expected: Option<String>,
     /// Desired net name, or null to disconnect.
-    #[serde(deserialize_with = "explicit_net")]
+    #[serde(deserialize_with = "super::explicit_string")]
     set: Option<String>,
-}
-
-fn explicit_net<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    Option::deserialize(deserializer)
 }
 
 #[derive(Default)]

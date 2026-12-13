@@ -5856,6 +5856,104 @@ async fn stdio_block_packs_new_notes_and_no_connect_markers_once() {
 }
 
 #[tokio::test]
+async fn stdio_design_manages_instance_attributes_together() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lpp = crate::common::copy_test_project("Nested Planes", tmp.path());
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--project").arg(&lpp);
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let read = json!({"components":["R1","R2"],"include_details":true});
+    let before = call_ok(&client, "component_list", read.clone()).await;
+    let doc = json!({"version":1,"schematic":"Main","components":{
+        "first":{"designator":"R1","attributes":{"LIMITS":{"expected":null,"set":"0.1%"},"NOTE":{"expected":null,"set":""}}},
+        "second":{"designator":"R2","attributes":{"LIMITS":{"expected":null,"set":"1%"}}}
+    }});
+    let preview = call_ok(&client, "design_preview", doc.clone()).await;
+    assert_eq!(preview["diff"].as_array().unwrap().len(), 3);
+    assert_eq!(preview["diff"][0]["attribute"], "LIMITS");
+    assert!(preview["diff"][0]["before"].is_null());
+    assert_eq!(
+        call_ok(&client, "component_list", read.clone()).await,
+        before
+    );
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":preview["preview"]}),
+    )
+    .await;
+    let after = call_ok(&client, "component_list", read.clone()).await;
+    for (i, limits) in ["0.1%", "1%"].iter().enumerate() {
+        let c = &after["components"][i];
+        assert!(
+            c["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["key"] == "LIMITS" && a["value"] == *limits)
+        );
+        assert_eq!(
+            c["assembly_options"],
+            before["components"][i]["assembly_options"]
+        );
+        assert_eq!(c["signals"], before["components"][i]["signals"]);
+    }
+    assert_eq!(
+        call_ok(&client, "design_preview", doc.clone()).await["diff"],
+        json!([])
+    );
+    call_ok(&client, "undo", json!({})).await;
+    assert_eq!(
+        call_ok(&client, "component_list", read.clone()).await,
+        before
+    );
+    call_ok(&client, "redo", json!({})).await;
+    let mut update = doc.clone();
+    update["components"]["first"]["attributes"] = json!({"NOTE":{"expected":"","set":null}});
+    for invalid in [
+        json!({"LIMITS":{"expected":null,"set":"2%"}}),
+        json!({"FOILFERN_DESIGN_KEY":{"expected":null,"set":"override"}}),
+        json!({"bad key":{"expected":null,"set":""}}),
+    ] {
+        let mut conflict = update.clone();
+        conflict["components"]["second"]["attributes"] = invalid;
+        assert_eq!(
+            call(&client, "design_preview", conflict).await.is_error,
+            Some(true)
+        );
+        assert_eq!(
+            call_ok(&client, "component_list", read.clone()).await,
+            after
+        );
+    }
+    let preview = call_ok(&client, "design_preview", update.clone()).await;
+    assert_eq!(preview["diff"][0]["before"], "");
+    assert!(preview["diff"][0]["after"].is_null());
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":preview["preview"]}),
+    )
+    .await;
+    call_ok(&client, "project_save", json!({})).await;
+    call_ok(&client, "project_close", json!({})).await;
+    call_ok(&client, "project_open", json!({"path":lpp})).await;
+    assert_eq!(
+        call_ok(&client, "design_preview", update).await["diff"],
+        json!([])
+    );
+    let saved = call_ok(&client, "component_list", read).await;
+    assert!(
+        !saved["components"][0]["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["key"] == "NOTE")
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn stdio_design_and_update_manage_do_not_populate() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));

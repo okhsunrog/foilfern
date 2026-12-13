@@ -51,6 +51,25 @@ pub struct ManagedValue {
     set: String,
 }
 
+// Unlike an ordinary optional field, an omitted key is never a request to
+// remove a value (or to assume there was none).
+fn explicit_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Option::deserialize(deserializer)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ManagedAttribute {
+    /// Existing raw attribute value, or explicit null if absent.
+    #[serde(deserialize_with = "explicit_string")]
+    expected: Option<String>,
+    /// New raw value, or explicit null to remove. Empty strings are values.
+    #[serde(deserialize_with = "explicit_string")]
+    set: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManagedPosition {
@@ -80,6 +99,10 @@ pub struct ExistingComponent {
     name: Option<ManagedValue>,
     /// Managed value. Omission preserves the current value.
     value: Option<ManagedValue>,
+    /// Managed instance attributes by key. Unlisted attributes are untouched.
+    /// New values use string attributes. Updates preserve existing types and units.
+    #[serde(default)]
+    attributes: BTreeMap<String, ManagedAttribute>,
     /// Managed do-not-populate state: true removes the component from every
     /// assembly variant, false populates its selected device in all of them.
     /// Omission preserves the current assembly options.
@@ -349,6 +372,72 @@ fn design_attributes(values: &BTreeMap<String, String>) -> ToolResult<AttributeL
         );
     }
     Ok(result)
+}
+
+fn edit_attributes(
+    key: &str,
+    id: ComponentInstanceId,
+    current: &AttributeList,
+    edits: &BTreeMap<String, ManagedAttribute>,
+    diff: &mut Vec<serde_json::Value>,
+) -> ToolResult<Option<AttributeList>> {
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    let mut list = current.clone();
+    for (name, change) in edits {
+        if name == DESIGN_KEY {
+            return Err(ToolError::invalid(
+                "The design ownership attribute is reserved.",
+            ));
+        }
+        let attr_key = AttributeKey::new(name)?;
+        let mut matches = list
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.key() == &attr_key);
+        let found = matches.next();
+        if matches.next().is_some() {
+            return Err(ToolError::new(
+                ErrorKind::Conflict,
+                format!("{key}.attributes.{name} is ambiguous."),
+            ));
+        }
+        let before = found.map(|(_, a)| a.value());
+        if before == change.set.as_deref() {
+            continue;
+        }
+        if before != change.expected.as_deref() {
+            return Err(ToolError::new(
+                ErrorKind::Conflict,
+                format!(
+                    "{key}.attributes.{name}: expected {:?}, found {before:?}, desired {:?}.",
+                    change.expected, change.set
+                ),
+            ));
+        }
+        diff.push(
+            json!({"component":key,"uuid":id,"field":"attributes","attribute":name,
+            "before":before,"after":change.set}),
+        );
+        let (kind, unit) = found.map_or((AttributeType::String, None), |(_, a)| {
+            (a.attribute_type(), a.unit())
+        });
+        let index = found.map(|(i, _)| i);
+        if let Some(i) = index {
+            list.take(i);
+        }
+        if let Some(value) = &change.set {
+            let attr = Attribute::new(attr_key, kind, value, unit)
+                .map_err(|e| ToolError::invalid(format!("{key}.attributes.{name}: {e}")))?;
+            if let Some(i) = index {
+                list.insert(i, attr);
+            } else {
+                list.push(attr);
+            }
+        }
+    }
+    Ok((&list != current).then_some(list))
 }
 
 impl DesignPart {
@@ -790,7 +879,13 @@ fn prepare_one(
             component: id.into(),
             name: None,
             value: None,
-            attributes: None,
+            attributes: edit_attributes(
+                key,
+                id,
+                component.attributes(),
+                &spec.attributes,
+                &mut diff,
+            )?,
             assembly_options: None,
             lock_assembly: None,
         };
@@ -861,7 +956,11 @@ fn prepare_one(
                 edit.assembly_options = assembly_with_population(p, component, !flag.set)?;
             }
         }
-        if edit.name.is_some() || edit.value.is_some() || edit.assembly_options.is_some() {
+        if edit.name.is_some()
+            || edit.value.is_some()
+            || edit.attributes.is_some()
+            || edit.assembly_options.is_some()
+        {
             edits.push(DesignEdit::Component(edit));
         }
         let shorthand = spec.position.is_some() || spec.rotation.is_some();
@@ -2503,6 +2602,32 @@ fn natural_designator_order(a: &str, b: &str) -> std::cmp::Ordering {
 mod tests {
     use super::*;
     use crate::tools::project::{ProjectCreateArgs, project_create};
+
+    #[test]
+    fn managed_attributes_require_explicit_keys_and_preserve_units() {
+        for invalid in [json!({"set": "x"}), json!({"expected":"x"}), json!({})] {
+            assert!(serde_json::from_value::<ManagedAttribute>(invalid).is_err());
+        }
+        let id = ComponentInstanceId(Uuid::new_random());
+        let mut attrs = AttributeList::new();
+        let typed: Attribute = serde_json::from_value(json!({
+            "key":"RESISTANCE", "type":"resistance", "unit":"ohm","value":"10"
+        }))
+        .unwrap();
+        attrs.push(typed.clone());
+        let update = |value: &str| {
+            let edits = serde_json::from_value(json!({"RESISTANCE":{"expected":"10","set":value}}))
+                .unwrap();
+            edit_attributes("r", id, &attrs, &edits, &mut Vec::new())
+        };
+        assert!(update("10").unwrap().is_none());
+        assert!(update("invalid").is_err());
+        let changed = update("20").unwrap().unwrap();
+        let new = changed.by_name("RESISTANCE", true).unwrap();
+        assert_eq!(new.attribute_type(), typed.attribute_type());
+        assert_eq!(new.unit(), typed.unit());
+        assert_eq!(new.value(), "20");
+    }
 
     #[test]
     fn schematic_preview_admission_is_shared_and_released() {
