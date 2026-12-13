@@ -94,6 +94,11 @@ the next task merely because their last paragraph once said "next".
   Local library previews support signal roles, required connections, SMT pad
   geometry and mask/paste apertures. Applying a reviewed edit leaves existing
   project copies unchanged. Check source evidence and manufacturing outputs.
+- **Project datasheets (2026-12-13, API 74):**
+  [Sync and query](mcp-design.md#api-74--project-datasheets) maintain a
+  project-local index of originals, page-numbered OCR and figures. Batch
+  acquisition can retrieve documentation independently of CAD results.
+  Paid OCR needs an external CLI and an explicit host page budget.
 - **Saved CLI previews (2026-12-13):** [Use `--patch`](mcp-schematic-workflow.md#keep-the-reviewed-layout-between-cli-calls)
   to apply an inspected layout in a fresh process with a project content check.
 - **Single-call schematic review (2026-12-13, API 70):** `design_review`

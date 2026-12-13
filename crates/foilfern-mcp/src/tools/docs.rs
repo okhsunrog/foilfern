@@ -1,0 +1,195 @@
+//! Project documentation lives beside the native project, outside its undo
+//! history. Capture the selected project and library resources under the
+//! session lock. All filesystem, network and OCR work runs after releasing it.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+use foilfern_core::library::{LibraryBaseElement, LibraryElement};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{ErrorKind, Session, ToolError, ToolOutput, ToolResult};
+
+mod catalog;
+mod query;
+mod store;
+mod sync;
+mod transfer;
+use catalog::Index;
+pub use query::Query;
+
+/// A single document can cover several orderable variants. All paths are
+/// relative to docs, with no parent components.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    /// Stable filename stem. Keep distinct revisions under distinct IDs.
+    pub id: String,
+    /// Exact MPNs or family names.
+    #[serde(default)]
+    pub parts: BTreeSet<String>,
+    /// Original public HTTPS PDF, if known.
+    pub url: Option<String>,
+    /// Informational designation from the manufacturer.
+    pub revision: Option<String>,
+    /// Default datasheets/<id>/<id>.pdf.
+    pub pdf: Option<String>,
+    /// Default ocr/<id>.md. Existing relative image references are retained.
+    pub ocr: Option<String>,
+}
+impl Source {
+    fn pdf(&self) -> String {
+        self.pdf
+            .clone()
+            .unwrap_or_else(|| format!("datasheets/{0}/{0}.pdf", self.id))
+    }
+    fn ocr(&self) -> String {
+        self.ocr
+            .clone()
+            .unwrap_or_else(|| format!("ocr/{}.md", self.id))
+    }
+    fn binds(&self, part: &str) -> bool {
+        self.parts.iter().any(|p| p.eq_ignore_ascii_case(part))
+    }
+    fn validate(&self) -> ToolResult<()> {
+        if self.id.is_empty()
+            || self.id.len() > 160
+            || self.id.starts_with('.')
+            || !self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_+.".contains(&b))
+        {
+            return Err(ToolError::invalid(format!(
+                "Invalid document ID {:?}",
+                self.id
+            )));
+        }
+        if let Some(url) = &self.url {
+            transfer::validate_url(url)?;
+        }
+        store::relative(&self.pdf(), "datasheets", "pdf")?;
+        store::relative(&self.ocr(), "ocr", "md")?;
+        Ok(())
+    }
+}
+
+/// Project documentation synchronization. Omitting both catalog and
+/// documents scans existing PDFs and the open project's selected parts.
+#[derive(Default, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct SyncArgs {
+    /// Project directory containing docs, defaults to the open .lpp's parent.
+    pub directory: Option<String>,
+    /// Optional project Markdown file with a table of PDF and OCR links.
+    /// Limits this pass to those rows and explicit documents.
+    pub catalog: Option<String>,
+    /// Optional exact document bindings. Can also supply a missing URL.
+    pub documents: Vec<Source>,
+    /// Allow missing public HTTPS PDFs to be fetched. Local files win.
+    pub download_missing: bool,
+    /// Run the installed CLI on missing pages if enabled on the host.
+    pub ocr_missing: bool,
+    /// Additional per-call cap (cannot raise the configured host limit).
+    pub max_ocr_pages: Option<u32>,
+    /// Return per-document paths and status in addition to the summary.
+    pub details: bool,
+}
+
+/// Paths captured from a project; no references to live model objects.
+pub(crate) struct Target {
+    root: PathBuf,
+    cache: Option<PathBuf>,
+    parts: BTreeMap<String, Option<String>>,
+    batch_only: bool,
+}
+
+impl Target {
+    pub fn for_parts(mut self, parts: BTreeMap<String, Option<String>>) -> Self {
+        self.parts = parts;
+        self.batch_only = true;
+        self
+    }
+}
+
+pub(crate) fn resource(element: &impl LibraryElement) -> Option<String> {
+    element
+        .element_metadata()
+        .resources()
+        .iter()
+        .find(|r| r.media_type() == "application/pdf" && r.url().starts_with("https://"))
+        .map(|r| r.url().clone())
+}
+
+pub(crate) fn target(session: &Session, directory: Option<&str>) -> ToolResult<Target> {
+    let mut parts = BTreeMap::new();
+    let root = if let Some(dir) = directory {
+        if dir.trim().is_empty() {
+            return Err(ToolError::invalid("Empty project directory."));
+        }
+        PathBuf::from(dir)
+    } else {
+        let open = session.project()?;
+        let project = open.project();
+        for instance in project.circuit().component_instances().values() {
+            let component = project.library().component(&instance.lib_component());
+            if component.is_some_and(|c| c.schematic_only()) {
+                continue;
+            }
+            for option in instance.assembly_options().iter() {
+                let device = project.library().device(&option.device());
+                let url = device
+                    .and_then(resource)
+                    .or_else(|| component.and_then(resource));
+                if option.parts().is_empty() {
+                    if let Some(device) = device {
+                        parts.insert(device.metadata().name().as_str().to_owned(), url);
+                    }
+                } else {
+                    for part in option.parts().iter() {
+                        parts.insert(part.mpn().as_str().to_string(), url.clone());
+                    }
+                }
+            }
+        }
+        Path::new(&open.file_path())
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| ToolError::invalid("Project has no local directory."))?
+            .to_owned()
+    };
+    Ok(Target {
+        root,
+        batch_only: false,
+        cache: session
+            .workspace
+            .as_ref()
+            .map(|w| w.data_path().as_path().to_path_buf()),
+        parts,
+    })
+}
+
+fn io(e: std::io::Error) -> ToolError {
+    ToolError::new(ErrorKind::Io, e.to_string())
+}
+fn conflict(msg: impl Into<String>) -> ToolError {
+    ToolError::new(ErrorKind::Conflict, msg)
+}
+fn directory(target: &Target, create: bool) -> ToolResult<PathBuf> {
+    let root = target.root.canonicalize().map_err(io)?;
+    store::dir(&root, "docs", create)
+}
+pub(crate) async fn synchronize(target: Target, args: SyncArgs) -> ToolResult<ToolOutput> {
+    tokio::task::spawn_blocking(move || sync::run(target, args))
+        .await
+        .map_err(|e| ToolError::internal(e.to_string()))?
+}
+pub(crate) async fn search(target: Target, args: Query) -> ToolResult<ToolOutput> {
+    tokio::task::spawn_blocking(move || query::run(&directory(&target, false)?, args))
+        .await
+        .map_err(|e| ToolError::internal(e.to_string()))?
+}

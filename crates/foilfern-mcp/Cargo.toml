@@ -35,15 +35,21 @@ foilfern-import = { version = "0.1.0", path = "../foilfern-import" }
 foilfern-network = { version = "0.1.0", path = "../foilfern-network" }
 foilfern-scene = { version = "0.1.0", path = "../foilfern-scene" }
 foilfern-step = { version = "0.1.0", path = "../foilfern-step" }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 log = "0.4.34"
+lopdf = { version = "0.48.0", default-features = false }
 parking_lot = { version = "0.12.5", features = ["arc_lock"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+regex = "1.13.2"
+reqwest = "0.13.5"
 rmcp = { version = "3.10.0", features = ["server", "transport-io", "macros"] }
 schemars = "1.2.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.11.1"
+tempfile = "3.27.0"
 thiserror = "2.0.21"
-tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "sync", "io-std"] }
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "sync", "io-std", "process", "time", "net"] }
 tokio-util = { version = "0.7.19", optional = true }
 
 [lints]

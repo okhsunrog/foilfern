@@ -1142,6 +1142,13 @@ fn device_detail(src: &ElementSource<'_>, d: &Device, source: &str) -> ToolResul
     let mut v = element_header(d, "device", source);
     let component = src.component(d.component_uuid())?;
     let package = src.package(d.package_uuid())?;
+    if let Some(url) = super::docs::resource(d).or_else(|| {
+        component
+            .as_ref()
+            .and_then(|(c, _)| super::docs::resource(&**c))
+    }) {
+        v["datasheet_url"] = json!(url);
+    }
     v["component"] = json!({
         "uuid": d.component_uuid(),
         "name": component.as_ref().map(|(c, _)| c.metadata().name().as_str().to_owned()),

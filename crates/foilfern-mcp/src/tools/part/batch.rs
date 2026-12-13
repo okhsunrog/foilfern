@@ -11,6 +11,7 @@ use tokio::task::JoinSet;
 
 use super::{AcquiredPart, ImportTarget, PartCache, PartImportArgs};
 use crate::outcome::Outcome;
+use crate::tools::docs;
 use crate::tools::import::{ImportFormat, LibraryImportArgs, official};
 use crate::tools::library::{self, LibKind, LibrarySearchArgs};
 use crate::{Session, ToolError, ToolOutput, ToolResult};
@@ -24,6 +25,16 @@ pub struct BatchArgs {
     /// Cache policy for all external sources.
     #[serde(default)]
     pub cache: PartCache,
+    /// Ensure project datasheets even for unresolved CAD rows. Offline forbids downloads and OCR.
+    pub docs: Option<DocsMode>,
+    /// Project directory containing docs, defaults to the open project's directory.
+    pub docs_directory: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocsMode {
+    Ensure,
 }
 
 /// Optional designator produces a ready design_preview.add_components entry.
@@ -42,6 +53,8 @@ pub struct Request {
     designator: Option<String>,
     /// Initial value in the design document. Defaults to the selected MPN or device name.
     value: Option<String>,
+    /// Optional public HTTPS PDF for docs=ensure.
+    datasheet_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,6 +88,7 @@ impl Request {
 /// A batch is validated before any installation. Repeated identifiers share work.
 pub(crate) struct Batch {
     args: BatchArgs,
+    docs: Option<docs::Target>,
     sources: Vec<Source>,
     pending: Vec<Source>,
     supplier: ImportTarget,
@@ -116,7 +130,19 @@ impl Batch {
             .filter(|s| seen.insert(*s))
             .cloned()
             .collect();
+        let docs = if args.docs.is_some() {
+            Some(docs::target(session, args.docs_directory.as_deref())?)
+        } else {
+            if args.docs_directory.is_some() || args.parts.iter().any(|r| r.datasheet_url.is_some())
+            {
+                return Err(ToolError::invalid(
+                    "Set docs to ensure to request datasheets.",
+                ));
+            }
+            None
+        };
         Ok(Self {
+            docs,
             args,
             sources,
             pending,
@@ -171,7 +197,7 @@ impl Batch {
                 Ok(json!({
                     "source": "easyeda", "lcsc": r["source"]["lcsc"],
                     "sha256": r["source"]["sha256"], "reused": r["reused"],
-                    "model": r["model"], "device": r["device"]["uuid"],
+                    "datasheet_url":r["device"]["datasheet_url"],"model": r["model"], "device": r["device"]["uuid"],
                     "name": r["device"]["name"], "add_component": r["add_component"],
                     "orderable_part": r["orderable_part"], "outcome": out.outcome,
                     "warnings": out.warnings
@@ -213,8 +239,9 @@ impl Batch {
         }
     }
 
-    pub(crate) fn output(self) -> ToolResult<ToolOutput> {
+    pub(crate) async fn output(self) -> ToolResult<ToolOutput> {
         let mut rows = Vec::new();
+        let mut bindings = BTreeMap::new();
         let mut additions = BTreeMap::new();
         let mut ready = 0;
         let mut partial = false;
@@ -229,6 +256,24 @@ impl Batch {
                     json!({"outcome":"failed","error":{"kind":error.kind.as_str(),"message":error.message}})
                 }
             };
+            if self.docs.is_some() {
+                let name = row["orderable_part"]["mpn"]
+                    .as_str()
+                    .or(request.mpn.as_deref())
+                    .or(row["name"].as_str())
+                    .unwrap_or_else(|| match &source {
+                        Source::KiCad(s) => s.rsplit(':').next().unwrap_or(s),
+                        Source::Mpn(s) | Source::Native(s) | Source::Lcsc(s) => s,
+                    });
+                let url = request
+                    .datasheet_url
+                    .clone()
+                    .or_else(|| row["datasheet_url"].as_str().map(str::to_owned));
+                let existing = bindings.entry(name.to_string()).or_insert(None);
+                if existing.is_none() {
+                    *existing = url;
+                }
+            }
             row["index"] = json!(index);
             if let Some(name) = &request.designator {
                 row["designator"] = json!(name);
@@ -263,11 +308,38 @@ impl Batch {
             ),
             json!({"parts":rows,"ready":ready,"unique":self.results.len(),"add_components":additions}),
         )?;
-        Ok(if partial {
+        let mut out = if partial {
             out.partial().warn("Some rows failed or need review. Inspect each outcome; successful installations were retained.")
         } else {
             out
-        })
+        };
+        if let Some(target) = self.docs {
+            let online = !matches!(self.args.cache, PartCache::Offline);
+            let args = docs::SyncArgs {
+                download_missing: online,
+                ocr_missing: online,
+                details: true,
+                ..Default::default()
+            };
+            match docs::synchronize(target.for_parts(bindings), args).await {
+                Ok(report) => {
+                    out.result["docs"] = report.result;
+                    out.summary.push(' ');
+                    out.summary.push_str(&report.summary);
+                    out = out.warnings(report.warnings);
+                    if report.outcome != Outcome::Complete {
+                        out = out.partial();
+                    }
+                }
+                Err(e) => {
+                    out.result["docs"] = json!({"error":{"kind":e.kind,"message":e.message}});
+                    out = out
+                        .partial()
+                        .warn("Could not synchronize datasheets. Inspect docs.error.");
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -393,7 +465,7 @@ fn compact(
         }
     }
     Ok(
-        json!({"source":source,"device":uuid,"name":device["name"],"outcome":status,"warnings":warnings,
+        json!({"source":source,"datasheet_url":device["datasheet_url"],"device":uuid,"name":device["name"],"outcome":status,"warnings":warnings,
         "add_component":add,"orderable_part":orderable,"candidates":if parts.len()>1 {parts} else {&[]}}),
     )
 }

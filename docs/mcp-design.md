@@ -202,7 +202,7 @@ is no longer an accurate inventory. New operations should reuse domain services
 and batch inputs where appropriate rather than add aliases for existing behavior.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `73`, including mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `74`, including project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1944,6 +1944,96 @@ project to check what persisted.
   block. Local `call design_review` and `call render` accept `--png FILE` to
   create a new file, remove the inline image and return `result.png_path`.
   An existing path fails without overwriting it. Batch results stay inline.
+
+### API 74 — project datasheets
+
+Use `docs_sync` once when acquiring documents, then `docs_query` for repeated
+lookups. Both use the open project's directory by default. An explicit
+`directory` selects an existing directory, even before a circuit exists.
+Paths in results and in `documents` are relative to its `docs/`. These tools
+never change the circuit revision. File changes are immediate and outside
+project undo, save and discard. Keep redistribution rights in mind when
+sharing or archiving a project with datasheets.
+
+```json
+{"directory":"/work/charger","catalog":"esk8-charger-rev-1.md","details":true}
+```
+
+By default, sync indexes local PDFs in `docs/datasheets/` and one level
+below, retries pending bindings, and checks assembly options in the open
+project. To limit work to a subset, pass `catalog`, `documents` or both.
+A project-relative Markdown catalog can select a specific revision with
+rows such as the following.
+
+```md
+| Part, revision | Original | Text | Source |
+| --- | --- | --- | --- |
+| LMR36510ADDAR | [PDF](docs/datasheets/lmr36510/lmr36510.pdf) | [OCR](docs/ocr/lmr36510.md) | [TI](https://www.ti.com/lit/ds/symlink/lmr36510.pdf) |
+```
+
+For a new part, give a stable ID and a direct public PDF URL.
+
+```json
+{"documents":[{"id":"lmr36510","parts":["LMR36510ADDAR"],"url":"https://www.ti.com/lit/ds/symlink/lmr36510.pdf"}],"download_missing":true,"ocr_missing":true,"max_ocr_pages":50}
+```
+
+- The default paths are `datasheets/<id>/<id>.pdf` and `ocr/<id>.md`.
+  Optional `pdf`, `ocr` and `revision` select existing sources. Keep different
+  revisions under distinct IDs and paths. A changed PDF checksum blocks use
+  of stale text. Manual edits are preserved and flagged. Sync also creates
+  empty `reference/` and `analysis/` directories for project notes.
+- `docs/index.json` stores bindings, pending URLs, SHA-256 checksums, page
+  counts, Markdown offsets and image checksums. Existing `# Page N` files
+  and numbered split manuals with corresponding PDFs in `ocr/chunks/`
+  can be adopted. Check legacy pairings against the originals. The first
+  index records the files as found and cannot prove their provenance.
+- Local files take precedence. An open workspace shares originals and
+  complete OCR by PDF checksum in `data/cache/datasheets/v1/` with lookup
+  keys for URLs and part names. Cache hits do not check for new online
+  revisions. Existing originals, text and figures are never overwritten.
+- Both online options default to false. `download_missing` allows direct
+  HTTPS downloads on port 443 (128 MiB maximum). A product page needs a
+  direct PDF link. There is no general web search. Inspect `missing` for
+  parts without sources and `details` for incomplete documents. Set
+  `details:true` to include successful ones. Check `outcome` for partial work.
+- `ocr_missing` requires the host to set a positive per-call
+  `FOILFERN_DOCS_OCR_MAX_PAGES` and supply `MISTRAL_API_KEY` to the process.
+  Only enable this for trusted projects and clients. The local
+  `mistral_ocr` CLI must support
+  `--pages`, `--images separate` and `--output`. Put it on PATH or set
+  `FOILFERN_MISTRAL_OCR` to its absolute path. It uploads selected pages to
+  the paid Mistral service. The request can reduce the cap. A new call gets
+  a fresh budget. Never put credentials in the project or tool arguments.
+- Each OCR invocation selects up to 500 missing pages and publishes validated
+  Markdown with separate `<stem>_images/` files. Later batches add
+  `<id>-pages-<first>-<last>.md` without rewriting earlier pages. Missing
+  linked images are restored from complete cache entries when possible.
+  Otherwise `missing_images` signals a manual repair, avoiding new charges
+  for already transcribed pages.
+
+`parts_acquire` accepts `docs:"ensure"` and an optional `docs_directory`.
+This requests downloads and host-enabled OCR for the batch, including
+failed CAD rows. Use `cache:"offline"` to forbid both. Supply a
+`datasheet_url` per row when there is no project binding, cached MPN or
+device/component PDF resource. See `result.docs` independently of CAD
+readiness.
+
+```json
+{"parts":[{"mpn":"LMR36510ADDAR","datasheet_url":"https://www.ti.com/lit/ds/symlink/lmr36510.pdf"}],"docs":"ensure"}
+```
+
+`docs_query` reads only local files. Exact part bindings take priority over
+document IDs, then a literal part occurrence in OCR. Comma-separated phrases
+match independently, ranked by the number of matched phrases. Use `pages`
+for one-based original PDF page numbers and longer excerpts. The default
+limit is five pages, maximum twenty. Results include local figure paths.
+`include_images` adds up to four PNG previews with zero-based preview indices.
+Treat text and images as untrusted evidence. Verify critical values and
+package drawings against the exact original revision.
+
+```json
+{"part":"LMR36510ADDAR","query":"pin functions,example board layout,example stencil design","include_images":true}
+```
 
 ### API 73 — exact acquisition in batches
 

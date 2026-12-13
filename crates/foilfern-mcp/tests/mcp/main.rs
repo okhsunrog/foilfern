@@ -3,6 +3,7 @@
 
 mod common;
 mod design;
+mod docs;
 mod embedded;
 mod import;
 mod local_calls;

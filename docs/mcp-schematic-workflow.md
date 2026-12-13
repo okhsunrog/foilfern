@@ -99,6 +99,13 @@ The selected library must contain the required symbol variant and dependencies.
 A symbol-variant UUID identifies an entry inside its component. To read pin
 geometry with `library_element`, use that variant gate's symbol UUID.
 
+Use `parts_acquire` with `docs:"ensure"` for exact parts and their
+datasheets together. This allows downloads and host-enabled paid OCR.
+Use `cache:"offline"` for local reuse only. For an existing folder,
+run [`docs_sync`](mcp-design.md#api-74--project-datasheets) once. Check
+`docs_query` by part, phrase or PDF page before selecting a package.
+Inspect `missing` and incomplete documents before requesting more work.
+
 ## Compose the whole local circuit
 
 Prefer one `design_preview` document containing `add_components`, `add_nets`,
