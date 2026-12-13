@@ -55,8 +55,7 @@ fn text_layer(text: &str, count: u32) -> ToolResult<Vec<&str>> {
 }
 
 fn render(stage: &Path, pages: &[u32], folder: &str) -> ToolResult<()> {
-    // One command per continuous run. Skip already indexed and textless
-    // pages even when the pages adjacent to them do need to be rendered.
+    // One command per continuous run of requested pages. Never expand gaps.
     store::dir(stage, "frames", true)?;
     for group in pages.chunk_by(|a, b| *b == *a + 1) {
         let (Some(first), Some(last)) = (group.first(), group.last()) else {
@@ -110,6 +109,34 @@ fn render(stage: &Path, pages: &[u32], folder: &str) -> ToolResult<()> {
         return Err(conflict("pdftoppm did not render every requested page."));
     }
     Ok(())
+}
+
+/// Render a small explicit selection even when the PDF has no text.
+/// Group adjacent pages, but keep the caller's order in the response.
+pub(super) fn previews(pdf: &[u8], pages: &[u32]) -> ToolResult<Vec<Vec<u8>>> {
+    let stage = tempfile::tempdir().map_err(io)?;
+    store::write(stage.path(), "input.pdf", pdf, false)?;
+    let mut sorted = pages.to_vec();
+    sorted.sort_unstable();
+    render(stage.path(), &sorted, "preview")?;
+    let mut total = 0;
+    pages
+        .iter()
+        .map(|n| {
+            let png = store::read(
+                stage.path(),
+                &format!("preview/page-{n:03}.png"),
+                store::IMAGE_LIMIT,
+            )?;
+            total += png.len() as u64;
+            if total > store::IMAGE_LIMIT {
+                return Err(ToolError::invalid(
+                    "Page previews exceed 16 MiB. Request fewer pages.",
+                ));
+            }
+            Ok(png)
+        })
+        .collect()
 }
 
 pub(super) fn extract(

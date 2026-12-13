@@ -115,7 +115,9 @@ the next task merely because their last paragraph once said "next".
   acquisition can retrieve documentation independently of CAD results.
   API 77 adds optional Poppler extraction for embedded text with original
   page PNGs. Both sync and batch acquisition reuse indexed pages and distinguish
-  empty text layers from exhausted render budgets. Paid OCR needs a separate
+  empty text layers from exhausted render budgets. Direct page previews
+  use a verified PDF, including diagrams with no text. Queries withhold
+  changed figure previews. Paid OCR needs a separate
   opt-in, an external CLI and an explicit host page budget.
 - **Ball grid creation (2026-12-13, API 76)** —
   [Create a native device](mcp-design.md#api-76--create-a-ball-grid-device)

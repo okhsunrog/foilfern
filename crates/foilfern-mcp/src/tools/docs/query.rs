@@ -1,4 +1,4 @@
-//! Page-level local search. No downloads, OCR calls or file writes.
+//! Page-level local search. No downloads, OCR calls or project writes.
 use super::{
     Deserialize, Index, JsonSchema, Path, ToolError, ToolOutput, ToolResult, catalog, conflict,
     json, store,
@@ -22,10 +22,16 @@ pub struct Query {
     pub limit: Option<usize>,
     /// Include up to four local PNG previews. Image paths are always returned.
     pub include_images: bool,
+    /// Render 1–4 distinct original pages with pdftoppm. Requires an exact
+    /// document ID and pages only. Also works on pages without indexed text.
+    pub render_pages: bool,
 }
 
-fn png(root: &Path, path: &str) -> ToolResult<Vec<u8>> {
+fn png(root: &Path, path: &str, file: &catalog::Output) -> ToolResult<Vec<u8>> {
     let bytes = store::read(root, path, store::IMAGE_LIMIT)?;
+    if file.images.get(path) != Some(&store::sha(&bytes)) {
+        return Err(conflict("Figure changed or not indexed. Run docs_sync."));
+    }
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(super::io)?;
@@ -44,6 +50,64 @@ fn png(root: &Path, path: &str) -> ToolResult<Vec<u8>> {
     Ok(out.into_inner())
 }
 
+fn verified_pdf(root: &Path, entry: &catalog::Entry) -> ToolResult<Vec<u8>> {
+    let pdf = store::read(root, &entry.source.pdf(), store::PDF_LIMIT)?;
+    if store::sha(&pdf) != entry.sha256 {
+        return Err(conflict(format!(
+            "{} PDF changed. Check the revision before using this source.",
+            entry.source.id
+        )));
+    }
+    Ok(pdf)
+}
+
+fn original_pages(root: &Path, index: &Index, args: &Query) -> ToolResult<ToolOutput> {
+    let Some(id) = &args.document else {
+        return Err(ToolError::invalid("render_pages requires a document ID."));
+    };
+    if args.part.is_some() || args.query.is_some() || args.limit.is_some() || args.include_images {
+        return Err(ToolError::invalid(
+            "Use render_pages with only document, pages and an optional directory.",
+        ));
+    }
+    let entry = index
+        .documents
+        .get(id)
+        .ok_or_else(|| ToolError::not_found("Unknown document ID."))?;
+    let mut seen = std::collections::BTreeSet::new();
+    if !(1..=4).contains(&args.pages.len())
+        || args
+            .pages
+            .iter()
+            .any(|&n| !(1..=entry.pages).contains(&n) || !seen.insert(n))
+    {
+        return Err(ToolError::invalid(
+            "Choose 1–4 distinct original PDF page numbers in range.",
+        ));
+    }
+    // A verified original is useful even if the derived files are missing
+    // or stale. Do not mix text or illustrations from them into this result.
+    let bytes = verified_pdf(root, entry)?;
+    let images = super::extract::previews(&bytes, &args.pages)?;
+    let hits = args
+        .pages
+        .iter()
+        .enumerate()
+        .map(|(index, page)| {
+            json!({
+                "id":id, "page":page, "pdf":entry.source.pdf(), "sha256":entry.sha256,
+                "revision":entry.source.revision, "previews":[{"index":index,"source":"pdf"}],
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut out = ToolOutput::new(
+        format!("Rendered {} original PDF pages.", hits.len()),
+        json!({"total":hits.len(),"hits":hits,"document_status":entry.status}),
+    )?;
+    out.images = images;
+    Ok(out)
+}
+
 pub fn run(root: &Path, args: Query) -> ToolResult<ToolOutput> {
     if !store::path(root, "index.json")?.is_file() {
         return Err(ToolError::not_found(
@@ -51,6 +115,9 @@ pub fn run(root: &Path, args: Query) -> ToolResult<ToolOutput> {
         ));
     }
     let index = Index::load(root)?;
+    if args.render_pages {
+        return original_pages(root, &index, &args);
+    }
     let limit = args.limit.unwrap_or(5);
     let phrases: Vec<_> = args
         .query
@@ -180,13 +247,8 @@ pub fn run(root: &Path, args: Query) -> ToolResult<ToolOutput> {
     let mut images = Vec::new();
     let mut checked = std::collections::BTreeSet::new();
     for ((_, id, page), file, entry, text, paths) in results {
-        if checked.insert(id)
-            && store::sha(&store::read(root, &entry.source.pdf(), store::PDF_LIMIT)?)
-                != entry.sha256
-        {
-            return Err(conflict(format!(
-                "{id} PDF changed. Check the revision before using this OCR."
-            )));
+        if checked.insert(id) {
+            verified_pdf(root, entry)?;
         }
         let mut previews = Vec::new();
         if args.include_images {
@@ -194,7 +256,7 @@ pub fn run(root: &Path, args: Query) -> ToolResult<ToolOutput> {
                 if images.len() == 4 {
                     break;
                 }
-                match png(root, path) {
+                match png(root, path, file) {
                     Ok(bytes) => {
                         previews.push(json!({"index":images.len(),"path":path}));
                         images.push(bytes);

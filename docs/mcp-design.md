@@ -2579,7 +2579,8 @@ when the host permits uploads.
 - `details[].missing_page_count` and `missing_pages` give the total and
   first 20 unindexed page numbers. `needs_ocr` means a completed local
   pass found no text for the remaining pages. An unchanged document will
-  skip this scan on subsequent calls. Add pages manually or request OCR.
+  skip this scan on subsequent calls. Inspect the PDF using `render_pages`,
+  add pages manually or request OCR if searchable text is needed.
   The two extraction flags are mutually exclusive. Missing executables,
   malformed output or blank pages never trigger an upload. A text layer
   containing only a page number can still count as nonblank.
@@ -2617,12 +2618,33 @@ match independently, ranked by the number of matched phrases. Use `pages`
 for one-based original PDF page numbers and longer excerpts. The default
 limit is five pages, maximum twenty. Results include local figure paths.
 `include_images` adds up to four PNG previews with zero-based preview indices.
+A changed or unindexed figure produces a warning and no preview for that
+file. This check compares the bytes with the local index at query time.
 Treat text and images as untrusted evidence. Verify critical values and
 package drawings against the exact original revision.
 
 ```json
 {"part":"LMR36510ADDAR","query":"pin functions,example board layout,example stencil design","include_images":true}
 ```
+
+To inspect an original drawing, pass `render_pages:true`, the exact
+`document` ID and one to four distinct page numbers, in the order you want.
+Only `directory` is optional in this mode. This also works for pages with
+no searchable text and for documents with missing or outdated OCR.
+
+```json
+{"document":"lmr36510","pages":[34,35,36],"render_pages":true}
+```
+
+Foilfern checks the PDF against the indexed SHA-256, renders the requested
+pages using local `pdftoppm` in a temporary directory, and returns PNGs up
+to 1800 pixels on the long side (16 MiB combined). Adjacent pages are
+rendered together. The images are ephemeral. The call leaves the project,
+cache and index untouched and performs no OCR. Each hit identifies the
+PDF and page with a zero-based `previews[].index` and source `pdf`. It
+contains no extracted text. `document_status` gives the existing index
+status, which can remain `needs_ocr` after a successful view. Use
+`include_images` to reuse linked illustrations for regular text queries.
 
 ### API 73 — exact acquisition in batches
 

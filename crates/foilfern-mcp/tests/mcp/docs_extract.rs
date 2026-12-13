@@ -349,3 +349,135 @@ fn one_budget_warning_counts_partial_and_unstarted_documents() {
     assert_eq!(complete["result"]["stats"]["extract_deferred"], 0);
     assert_eq!(complete["result"]["stats"]["ready"], 3);
 }
+
+#[cfg(unix)]
+#[test]
+fn original_pages_work_without_text_and_preserve_order_and_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let project = base.join("project");
+    pdf(&project, "photo", 6);
+    fake_extractors(base, &"\x0c".repeat(6));
+    let sync = call(
+        base,
+        "docs_sync",
+        json!({"directory":project,"extract_missing":true}),
+        10,
+    );
+    assert_eq!(sync["result"]["stats"]["needs_ocr"], 1);
+    let index = project.join("docs/index.json");
+    let snapshot = fs::read(&index).unwrap();
+    let args = json!({"directory":project,"document":"photo","render_pages":true,"pages":[6,2,1]});
+    let direct = call(base, "docs_query", args.clone(), 10);
+    assert_eq!(direct["outcome"], "complete", "{direct}");
+    assert_eq!(direct["result"]["document_status"], "needs_ocr");
+    let hits = direct["result"]["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 3);
+    for (i, page) in [6, 2, 1].into_iter().enumerate() {
+        let hit = &hits[i];
+        assert_eq!(hit["id"], "photo");
+        assert_eq!(hit["page"], page);
+        assert!(hit.get("text").is_none());
+        assert_eq!(hit["previews"], json!([{"index":i,"source":"pdf"}]));
+    }
+    assert_eq!(fs::read(index).unwrap(), snapshot);
+    assert!(
+        fs::read_dir(project.join("docs/ocr"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    // Neither a forged/stale index revision nor a replacement PDF can be used.
+    pdf(&project, "photo", 7);
+    let changed = call(base, "docs_query", args, 10);
+    assert_eq!(changed["outcome"], "failed", "{changed}");
+    assert!(changed.to_string().contains("PDF changed"));
+    assert_eq!(
+        fs::read_to_string(base.join("calls")).unwrap(),
+        "text\n1-2\n6-6\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn original_page_request_is_bounded_and_unambiguous() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let project = base.join("project");
+    pdf(&project, "photo", 6);
+    fake_extractors(base, "");
+    call(base, "docs_sync", json!({"directory":project}), 0);
+    for fields in [
+        json!({"document":null}),
+        json!({"document":"unknown"}),
+        json!({"pages":[]}),
+        json!({"pages":[0]}),
+        json!({"pages":[7]}),
+        json!({"pages":[2,2]}),
+        json!({"pages":[1,2,3,4,5]}),
+        json!({"part":"test"}),
+        json!({"query":"text"}),
+        json!({"include_images":true}),
+        json!({"limit":5}),
+    ] {
+        let mut args =
+            json!({"directory":project,"render_pages":true,"document":"photo","pages":[1]});
+        args.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let reply = call(base, "docs_query", args, 10);
+        assert_eq!(reply["outcome"], "failed", "{fields} {reply}");
+    }
+    assert!(!base.join("calls").exists());
+    fs::write(base.join("render.png"), b"broken").unwrap();
+    let failed = call(
+        base,
+        "docs_query",
+        json!({"directory":project,"document":"photo","render_pages":true,"pages":[1]}),
+        10,
+    );
+    assert_eq!(failed["outcome"], "failed", "{failed}");
+    assert!(failed.to_string().contains("Unreadable page image"));
+}
+
+#[cfg(unix)]
+#[test]
+fn changed_figure_is_not_sent_as_evidence_and_pdf_is_still_available() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let project = base.join("project");
+    pdf(&project, "data", 1);
+    fake_extractors(base, "Table\x0c");
+    let sync = call(
+        base,
+        "docs_sync",
+        json!({"directory":project,"extract_missing":true}),
+        0,
+    );
+    assert_eq!(sync["outcome"], "complete", "{sync}");
+    image::RgbImage::new(7, 8)
+        .save(project.join("docs/ocr/data_images/page-001.png"))
+        .unwrap();
+    let stale = call(
+        base,
+        "docs_query",
+        json!({"directory":project,"document":"data","pages":[1],"include_images":true}),
+        0,
+    );
+    assert_eq!(stale["outcome"], "partial", "{stale}");
+    assert!(stale["warnings"].to_string().contains("Figure changed"));
+    assert_eq!(stale["result"]["hits"][0]["previews"], json!([]));
+    fs::write(project.join("docs/ocr/data.md"), "unindexed edit").unwrap();
+    let page = call(
+        base,
+        "docs_query",
+        json!({"directory":project,"document":"data","pages":[1],"render_pages":true}),
+        0,
+    );
+    assert_eq!(page["outcome"], "complete", "{page}");
+    assert_eq!(page["result"]["hits"][0]["previews"][0]["source"], "pdf");
+    assert_eq!(
+        fs::read_to_string(base.join("calls")).unwrap(),
+        "text\n1-1\n1-1\n"
+    );
+}
