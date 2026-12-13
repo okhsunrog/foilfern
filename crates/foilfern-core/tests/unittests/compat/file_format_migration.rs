@@ -23,9 +23,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use foilfern_core::application::file_format_version;
-use foilfern_core::fileio::{
-    FilePath, TransactionalDirectory, TransactionalFileSystem, file_utils,
-};
+use foilfern_core::fileio::{FilePath, TransactionalDirectory, TransactionalFileSystem};
 use foilfern_core::library::cat::{ComponentCategory, PackageCategory};
 use foilfern_core::library::cmp::Component;
 use foilfern_core::library::dev::Device;
@@ -225,11 +223,7 @@ fn copy_twice(src: &Path, tmp: &Path, name: &str) -> (PathBuf, PathBuf) {
     let upstream = tmp.join("upstream").join(name);
     let ours = tmp.join("ours").join(name);
     for dest in [&upstream, &ours] {
-        file_utils::copy_dir_recursively(
-            &FilePath::new(src.canonicalize().unwrap()).unwrap(),
-            &FilePath::new(dest).unwrap(),
-        )
-        .unwrap();
+        super::copy_dir(src, dest);
     }
     (upstream, ours)
 }

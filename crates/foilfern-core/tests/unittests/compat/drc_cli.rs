@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+use super::copy_dir;
+
 use foilfern_core::fileio::{FilePath, TransactionalDirectory, TransactionalFileSystem};
 use foilfern_core::project::ProjectLoader;
 use foilfern_core::project::board::drc::DrcProgress;
@@ -45,18 +47,6 @@ fn upstream_cli() -> Option<PathBuf> {
         .output()
         .is_ok_and(|out| out.status.success());
     ok.then_some(cli)
-}
-
-fn copy_dir(src: &Path, dst: &Path) {
-    for entry in walkdir::WalkDir::new(src) {
-        let entry = entry.unwrap();
-        let target = dst.join(entry.path().strip_prefix(src).unwrap());
-        if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&target).unwrap();
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
-    }
 }
 
 fn lpp_file(dir: &Path) -> Option<String> {

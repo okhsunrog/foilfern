@@ -21,9 +21,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use foilfern_core::export::{BoardSide, PickPlaceSides, Timestamp};
-use foilfern_core::fileio::{
-    FilePath, TransactionalDirectory, TransactionalFileSystem, file_utils,
-};
+use foilfern_core::fileio::{FilePath, TransactionalDirectory, TransactionalFileSystem};
 use foilfern_core::project::board::{
     BoardFabricationOutputSettings, ExportInfo, export_component_layer, export_d356_netlist,
     export_fabrication_data, export_pick_place_csv,
@@ -330,11 +328,7 @@ fn export_like_upstream_cli() {
         for side in ["upstream", "ours"] {
             let project = tmp.path().join(side).join(&name).join("project");
             let out = tmp.path().join(side).join(&name).join("out");
-            file_utils::copy_dir_recursively(
-                &FilePath::new(src.canonicalize().unwrap()).unwrap(),
-                &FilePath::new(&project).unwrap(),
-            )
-            .unwrap();
+            super::copy_dir(&src, &project);
             std::fs::create_dir_all(&out).unwrap();
             dirs.push((project, out));
         }

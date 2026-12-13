@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use super::copy_dir;
+
 use foilfern_core::export::Timestamp;
 use foilfern_core::fileio::{FilePath, TransactionalDirectory, TransactionalFileSystem};
 use foilfern_core::job::OutputJobList;
@@ -71,18 +73,6 @@ fn lpp_name(dir: &Path) -> String {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .find(|n| n.ends_with(".lpp"))
         .expect("no *.lpp file")
-}
-
-fn copy_dir(src: &Path, dst: &Path) {
-    for entry in walkdir::WalkDir::new(src) {
-        let entry = entry.unwrap();
-        let target = dst.join(entry.path().strip_prefix(src).unwrap());
-        if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&target).unwrap();
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
-    }
 }
 
 /// Returns the generation date stored in the compressed BOM data of an HTML
