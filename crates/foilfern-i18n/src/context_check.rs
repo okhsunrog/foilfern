@@ -65,6 +65,18 @@ const NEW_STRINGS: &[(&str, &str)] = &[
         "librepcb::editor::CmdAddDeviceToBoard",
         "Place device legend",
     ),
+    (
+        "librepcb::editor::CmdAddDeviceToBoard",
+        "No board area for legend placement.",
+    ),
+    (
+        "librepcb::editor::CmdAddDeviceToBoard",
+        "The requested legend label has no visible strokes.",
+    ),
+    (
+        "librepcb::editor::CmdAddDeviceToBoard",
+        "Compact legend placement requires one unlocked, printed name field on {0}.",
+    ),
     ("librepcb::editor::CmdSchematicNetSegmentAdd", "Draw wires"),
     (
         "librepcb::editor::ProjectEditor",
