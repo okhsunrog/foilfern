@@ -1,5 +1,6 @@
 //! Produce all four editable native elements from the same checked pad map.
 use super::{BTreeMap, Side, Spec, ToolError, ToolResult, lands::Layout};
+use crate::tools::library_edit::aperture_id;
 use foilfern_core::{
     attribute::AttributeList,
     geometry::{
@@ -30,6 +31,7 @@ pub(super) struct Built {
     pub package_category: PackageCategory,
     pub labels: BTreeMap<Uuid, String>,
     pub physical_count: usize,
+    pub mask_count: usize,
     pub window_count: usize,
     pub mapping: BTreeMap<String, Option<String>>,
 }
@@ -241,6 +243,7 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
     component.symbol_variants_mut().push(variant);
     symbol_art(&mut symbol, &ids, half_width, half_height)?;
     let mut window_count = 0;
+    let mut mask_count = 0;
     for (name, sites) in &layout.pads {
         let signal = mapping
             .get(name)
@@ -282,12 +285,36 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
                 site.function,
                 holes,
             );
+            if let Some([w, h]) = site.mask_window {
+                let layer = Layer::TOP_STOP_MASK;
+                let id = aperture_id(footprint.uuid(), copper.uuid(), layer)?;
+                let path =
+                    Path::centered_rect(w, h, UnsignedLength::ZERO).translated(site.position);
+                footprint.polygons_mut().push(Polygon::new(
+                    id,
+                    layer,
+                    width(0)?,
+                    true,
+                    false,
+                    path,
+                ));
+                mask_count += 1;
+            }
+            let single_window = if site.windows.len() == 1 {
+                Some(aperture_id(
+                    footprint.uuid(),
+                    copper.uuid(),
+                    Layer::TOP_SOLDER_PASTE,
+                )?)
+            } else {
+                None
+            };
             footprint
                 .pads_mut()
                 .push(FootprintPad::new(copper, Some(pad)));
             for path in &site.windows {
                 footprint.polygons_mut().push(Polygon::new(
-                    ids.generate(),
+                    single_window.unwrap_or_else(|| ids.generate()),
                     Layer::TOP_SOLDER_PASTE,
                     width(0)?,
                     true,
@@ -317,6 +344,7 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
         labels,
         mapping,
         physical_count,
+        mask_count,
         window_count,
     })
 }

@@ -821,3 +821,84 @@ fn centered_plated_drills_need_clearance_and_no_stencil() {
     assert_eq!(pad["holes"][0]["slot"], false);
     assert_eq!(pad["solder_paste"], "off");
 }
+
+#[test]
+fn rectangular_thermal_mask_and_single_stencil_remain_editable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut spec = leaded_spec(base);
+    spec.as_object_mut().unwrap().remove("reference");
+    spec["footprint"]["lands"].as_array_mut().unwrap().pop();
+    spec["footprint"]["lands"][1] = json!({
+        "pads":"EP","at_mm":[0.5,0],"size_mm":[2.0,3.8],"thermal":true,
+        "mask_mm":[1.8,2.4],
+        "paste":{"columns":1,"rows":1,"pitch_mm":[0,0],"size_mm":[1.8,2.4]}
+    });
+    let mut both = spec.clone();
+    both["footprint"]["lands"][1]["mask_margin_mm"] = json!(0.05);
+    assert_eq!(
+        call(base, "part_create_preview", both, 0)["outcome"],
+        "failed"
+    );
+    let mut closed = spec.clone();
+    closed["footprint"]["lands"][1]["mask_mm"] = json!([1.8, 1.8]);
+    assert_eq!(
+        call(base, "part_create_preview", closed, 0)["outcome"],
+        "failed"
+    );
+    let review = call(base, "part_create_preview", spec, 0);
+    assert_eq!(review["result"]["mask_window_count"], 1, "{review}");
+    let saved = call(
+        base,
+        "part_create_apply",
+        review["result"]["apply"].clone(),
+        0,
+    );
+    assert_eq!(saved["result"]["installed"], true, "{saved}");
+    let id = &saved["result"]["device"];
+    let open = || {
+        call(
+            base,
+            "library_element",
+            json!({"kind":"device","uuid":id}),
+            0,
+        )
+    };
+    let reopened = open();
+    let fp = &reopened["result"]["footprints"][0];
+    assert_eq!(fp["pads"][3]["stop_mask"], -0.7);
+    assert_eq!(fp["pads"][3]["solder_paste"], "off");
+    let paths = fp["mask_polygons"].as_array().unwrap();
+    assert_eq!(paths.len(), 2);
+    for p in paths {
+        assert_eq!(p["path"][0]["x"], -0.4);
+        assert_eq!(p["path"][0]["y"], 1.2);
+        assert_eq!(p["path"][2]["x"], 1.4);
+        assert_eq!(p["path"][2]["y"], -1.2);
+    }
+    let edit = |patch| {
+        call(
+            base,
+            "library_edit_preview",
+            json!({"device":id,"pads":{"EP":patch}}),
+            0,
+        )
+    };
+    assert_eq!(edit(json!({"width":2.1}))["outcome"], "failed");
+    let same = edit(
+        json!({"stop_mask":{"width":1.8,"height":2.4},"solder_paste":{"width":1.8,"height":2.4}}),
+    );
+    assert_eq!(same["result"]["changes"], json!([]), "{same}");
+    let reset = edit(json!({"stop_mask":0.04,"solder_paste":0.0}));
+    assert!(reset["result"]["independent_aperture_artwork"].is_null());
+    let edited = call(
+        base,
+        "library_edit_apply",
+        reset["result"]["apply"].clone(),
+        0,
+    );
+    assert_eq!(edited["result"]["applied"], true, "{edited}");
+    let final_fp = &open()["result"]["footprints"][0];
+    assert_eq!(final_fp["mask_polygons"], json!([]));
+    assert_eq!(final_fp["pads"][3]["stop_mask"], 0.04);
+}

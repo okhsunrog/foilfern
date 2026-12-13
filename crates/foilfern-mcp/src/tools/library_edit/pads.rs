@@ -5,7 +5,8 @@ use foilfern_core::{
     geometry::{ComponentSide, Pad, PadShape, Path, Polygon},
     library::pkg::Package,
     types::{
-        Layer, MaskConfig, Point, PositiveLength, Ratio, UnsignedLength, UnsignedLimitedRatio, Uuid,
+        Layer, Length, MaskConfig, Point, PositiveLength, Ratio, UnsignedLength,
+        UnsignedLimitedRatio, Uuid,
     },
 };
 use foilfern_editor::library_editor::{
@@ -192,7 +193,7 @@ pub(super) fn edit(
 
 // Stable native v4-shaped identifiers let a later edit find exactly the
 // polygon we own. Other artwork is never selected by proximity or layer.
-fn aperture_id(fp: Uuid, pad: Uuid, layer: Layer) -> ToolResult<Uuid> {
+pub(crate) fn aperture_id(fp: Uuid, pad: Uuid, layer: Layer) -> ToolResult<Uuid> {
     let mut hash = Sha256::digest(format!("foilfern/aperture/v1/{fp}/{pad}/{}", layer.id()));
     hash[6] = (hash[6] & 15) | 64;
     hash[8] = (hash[8] & 63) | 128;
@@ -208,6 +209,23 @@ fn aperture_id(fp: Uuid, pad: Uuid, layer: Layer) -> ToolResult<Uuid> {
         ),
         "aperture",
     )
+}
+
+/// Keep a pad-driven opening fully inside the explicit rectangle. Their
+/// union is the specified opening and the pad retains a native mask setting.
+pub(crate) fn inscribed_mask_margin(
+    [w, h]: [PositiveLength; 2],
+    [x, y]: [PositiveLength; 2],
+) -> ToolResult<Length> {
+    let delta = (x.to_nm() - w.to_nm())
+        .min(y.to_nm() - h.to_nm())
+        .div_euclid(2);
+    if w.min(h).to_nm() + delta * 2 <= 0 {
+        return Err(ToolError::invalid(
+            "No positive uniform opening fits the requested mask rectangle.",
+        ));
+    }
+    Ok(Length::new(delta))
 }
 
 fn aperture(
@@ -227,10 +245,13 @@ fn aperture(
     let previous = footprint.polygons().by_uuid(&id).cloned();
     let Some(opening) = opening else {
         if previous.is_some()
-            && (old.position() != pad.position() || old.rotation() != pad.rotation())
+            && (old.position() != pad.position()
+                || old.rotation() != pad.rotation()
+                || old.width() != pad.width()
+                || old.height() != pad.height())
         {
             return Err(ToolError::invalid(format!(
-                "Specify {} aperture when moving a pad with explicit windows.",
+                "Specify {} aperture when moving or resizing a pad with explicit windows.",
                 layer.id()
             )));
         }
@@ -294,7 +315,11 @@ fn aperture(
                 false,
                 path,
             ));
-            MaskConfig::Off
+            if layer.is_stop_mask() && previous.is_some() && old.stop_mask_config().is_enabled() {
+                MaskConfig::Manual(inscribed_mask_margin([pad.width(), pad.height()], [w, h])?)
+            } else {
+                MaskConfig::Off
+            }
         }
     };
     if layer.is_stop_mask() {

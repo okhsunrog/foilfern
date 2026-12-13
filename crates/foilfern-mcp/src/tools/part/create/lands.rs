@@ -42,7 +42,11 @@ struct Row {
     #[serde(default)]
     radius_mm: f64,
     /// Positive values expand the solder mask opening on each side.
-    mask_margin_mm: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mask_margin_mm: Option<f64>,
+    /// Alternative centered rectangular top mask opening, width and height.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mask_mm: Option<[f64; 2]>,
     /// "auto", "off", an inset on each side (0 for 1:1) or a centered stencil array.
     paste: Paste,
     /// Exposed thermal pad.
@@ -93,6 +97,7 @@ pub(super) struct Site {
     pub size: [PositiveLength; 2],
     pub radius: UnsignedLimitedRatio,
     pub mask: Length,
+    pub mask_window: Option<[PositiveLength; 2]>,
     pub paste: MaskConfig,
     pub windows: Vec<Path>,
     pub function: PadFunction,
@@ -197,7 +202,21 @@ impl Row {
         let dims = size(self.size_mm)?;
         let minor = dims[0].min(dims[1]).to_nm();
         let corner = radius(self.radius_mm, dims)?.to_nm();
-        let mask = offset(self.mask_margin_mm, minor, false)?;
+        let (mask, mask_window) = match (self.mask_margin_mm, self.mask_mm) {
+            (Some(margin), None) => (offset(margin, minor, false)?, None),
+            (None, Some(opening)) if self.hole_mm.is_none() => {
+                let window = size(opening)?;
+                (
+                    crate::tools::library_edit::inscribed_mask_margin(dims, window)?,
+                    Some(window),
+                )
+            }
+            _ => {
+                return Err(invalid(
+                    "Use mask_margin_mm or, for SMT only, mask_mm. Supply exactly one.",
+                ));
+            }
+        };
         let (paste, windows) = match &self.paste {
             Paste::Inset(d) => (MaskConfig::Manual(offset(*d, minor, true)?), Vec::new()),
             Paste::Mode(Mode::Off) => (MaskConfig::Off, Vec::new()),
@@ -224,6 +243,7 @@ impl Row {
             size: dims,
             radius: ratio(corner, minor)?,
             mask,
+            mask_window,
             paste,
             windows,
             function: if self.thermal {
@@ -314,10 +334,12 @@ impl Footprint {
                     }
                 }
                 if let Some(dot) = marker {
-                    let distance =
-                        |d: Length, half: i64| (d.to_nm().abs() - half - site.mask.to_nm()).max(0);
-                    let x = distance(dot.x - center.x, w);
-                    let y = distance(dot.y - center.y, h);
+                    let [mx, my] = site
+                        .mask_window
+                        .map(|s| s.map(|d| d.to_nm() / 2))
+                        .unwrap_or([w + site.mask.to_nm(), h + site.mask.to_nm()]);
+                    let x = ((dot.x - center.x).to_nm().abs() - mx).max(0);
+                    let y = ((dot.y - center.y).to_nm().abs() - my).max(0);
                     if x * x + y * y <= 150_000_i64.pow(2) {
                         return Err(ToolError::invalid(format!(
                             "Pin-one dot intersects mask opening {name}."
@@ -382,6 +404,7 @@ impl Layout {
                         size: [diameter; 2],
                         radius,
                         mask: g.expansion,
+                        mask_window: None,
                         paste: MaskConfig::Automatic,
                         function: PadFunction::BgaPad,
                         windows: Vec::new(),

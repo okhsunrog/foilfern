@@ -25,6 +25,7 @@ use std::{
 use crate::{ErrorKind, Session, ToolError, ToolOutput, ToolResult, resolve::required_uuid};
 
 mod pads;
+pub(crate) use pads::{aperture_id, inscribed_mask_margin};
 
 /// Exact changes to the workspace library. Omitted fields are preserved.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

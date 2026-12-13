@@ -2012,6 +2012,12 @@ may touch. `marker_mm` draws a 0.30 mm diameter dot. The courtyard extends
   `paste` shrinks each edge. Use `0` for a 1:1 aperture, `"auto"` for
   board settings, or `"off"` to disable paste. A centered plated drill
   uses `hole_mm` with `paste:"off"`. Drill geometry needs separate review.
+- For an SMT pad with unequal X and Y insets, give the overall rectangular
+  `mask_mm:[width,height]` in place of `mask_margin_mm`. The top mask uses
+  a filled rectangle and the largest uniform native opening contained
+  inside it. The two shapes form one opening of the requested dimensions.
+  Check `mask_window_count` and the exported mask. A single centered paste
+  window can use `columns:1`, `rows:1` and `pitch_mm:[0,0]`.
 - An array of stencil windows disables pad-driven paste and creates filled
   polygons on top solder paste. Check `stencil_window_count` and inspect the
   paste export. The native checker can report missing pad-driven paste on
@@ -2331,9 +2337,11 @@ rules), `off` or a signed per-side offset in mm. A positive `stop_mask`
 enlarges the opening. A positive `solder_paste` shrinks it. Use `off`
 to suppress a pad-generated aperture. A centered rectangular
 opening sets the corresponding pad option to off and adds a filled native
-mask or paste polygon in pad axes. Footprint `mask_polygons` and the
+mask or paste polygon in pad axes. An existing `mask_mm` opening from
+part creation retains its inscribed pad opening on rectangular edits.
+Footprint `mask_polygons` and the
 preview report the resulting paths in footprint axes. Repeat explicit
-windows when moving or rotating their pad. Returning to a scalar mode
+windows when moving, rotating or resizing their pad. Returning to a scalar mode
 removes only the managed polygon. Other artwork is preserved and may also
 contribute to the final openings. After a pad change,
 `independent_aperture_artwork` counts separate mask and paste objects by

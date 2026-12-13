@@ -211,6 +211,7 @@ impl Request {
                 "mpn":spec.mpn, "variant":spec.variant,
                 "signal_count":spec.signals.len(), "pad_count":native.mapping.len(),
                 "physical_pad_count":native.physical_count, "stencil_window_count":native.window_count,
+                "mask_window_count":native.mask_count,
                 "no_connect":native.mapping.iter().filter_map(|(n,s)|s.is_none().then_some(n)).collect::<Vec<_>>(),
                 "installed":false, "checks":messages,
                 "assumptions":{
