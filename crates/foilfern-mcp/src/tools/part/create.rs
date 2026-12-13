@@ -21,6 +21,7 @@ use std::{
 
 mod build;
 mod grid;
+mod lands;
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -35,7 +36,15 @@ pub struct Spec {
     mpn: String,
     /// Exact package or drawing identifier.
     variant: String,
-    grid: grid::Grid,
+    /// Ball grid or explicit footprint. Supply exactly one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grid: Option<grid::Grid>,
+    /// Top-view land rows for leaded packages, modules and exposed pads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    footprint: Option<lands::Footprint>,
+    /// Designator prefix, defaults to U.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix: Option<String>,
     /// Physical pads intentionally left without a signal or schematic pin.
     /// Same notation as signals[].pads. For missing balls use grid.omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,7 +68,7 @@ enum Side {
 #[serde(deny_unknown_fields)]
 struct Group {
     name: String,
-    /// Comma-separated balls or inclusive rectangles, e.g. A1:B9 or F5:F9,G5:G9.
+    /// Comma-separated pads, numeric ranges (1:8) or ball rectangles (A1:B9).
     pads: String,
     side: Side,
     /// passive, power, input, output, inout or opendrain. Choose from the datasheet.
@@ -159,7 +168,11 @@ impl Request {
         let url = citation.url();
         let bound = citation.binds(&spec.mpn);
         let digest = hash(&(
-            "grid-v1",
+            if spec.grid.is_some() {
+                "grid-v1"
+            } else {
+                "lands-v1"
+            },
             self.data.to_native(),
             self.target.root_path(),
             &spec,
@@ -172,7 +185,12 @@ impl Request {
             ));
         }
         let key = hash(&(spec.manufacturer.to_uppercase(), spec.mpn.to_uppercase()))?;
-        let native = build::build(&spec, &format!("FoilfernGrid/v1/{key}"), url)?;
+        let family = if spec.grid.is_some() {
+            "FoilfernGrid"
+        } else {
+            "FoilfernLands"
+        };
+        let native = build::build(&spec, &format!("{family}/v1/{key}"), url)?;
         let part = &native.part;
         let mut messages = Vec::new();
         checks(&part.symbol, &mut messages)?;
@@ -182,7 +200,7 @@ impl Request {
         let id = part.device.metadata().uuid();
         let mut output = ToolOutput::new(
             format!(
-                "{}: {} signals, {} balls. Review pinout and top copper against the cited PDF.",
+                "{}: {} signals, {} package pads. Review pinout and top copper against the cited PDF.",
                 spec.mpn,
                 spec.signals.len(),
                 native.mapping.len()
@@ -191,15 +209,26 @@ impl Request {
                 "device":id, "symbol":part.symbol.metadata().uuid(),
                 "component":part.component.metadata().uuid(), "package":part.package.metadata().uuid(),
                 "mpn":spec.mpn, "variant":spec.variant,
-                "signal_count":spec.signals.len(), "ball_count":native.mapping.len(),
+                "signal_count":spec.signals.len(), "pad_count":native.mapping.len(),
+                "physical_pad_count":native.physical_count, "stencil_window_count":native.window_count,
                 "no_connect":native.mapping.iter().filter_map(|(n,s)|s.is_none().then_some(n)).collect::<Vec<_>>(),
                 "installed":false, "checks":messages,
                 "assumptions":{
-                    "pitch_axes":"uniform, first row at top, column 1 at left",
-                    "paste":"automatic", "courtyard_margin_mm":0.25, "step_model":false
+                    "courtyard_margin_mm":0.25, "step_model":false
                 }
             }),
         )?;
+        if spec.grid.is_some() {
+            output.result["ball_count"] = json!(native.mapping.len());
+            output.result["assumptions"]["pitch_axes"] =
+                json!("uniform, first row at top, column 1 at left");
+            output.result["assumptions"]["paste"] = json!("automatic");
+        } else {
+            output.result["assumptions"]["axes"] = json!("top view, center of body, positive Y up");
+            if native.window_count != 0 {
+                output = output.warn("Stencil windows use separate top paste polygons. Check the paste export after any edit to pad positions or sizes.");
+            }
+        }
         if !bound {
             output = output.warn(
                 "The index has no exact MPN binding. Verify the order table and bind the MPN with docs_sync before part_validate.",

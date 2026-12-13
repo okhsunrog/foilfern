@@ -1945,7 +1945,7 @@ project to check what persisted.
   create a new file, remove the inline image and return `result.png_path`.
   An existing path fails without overwriting it. Batch results stay inline.
 
-### API 77 — distinguish isolated pads from missing balls
+### API 77 — explicit land patterns and independent checks before installation
 
 In `part_create_preview`, `no_connect` names physical pads left electrically
 isolated. Each remains in the footprint with a null device mapping and no
@@ -1968,6 +1968,58 @@ differences return a partial review with both drawings. Apply repeats the
 check and includes the reference in its digest. Neither call stores the
 reference in the project. Use `part_validate` with `save_reference:true`
 for later replays.
+
+For a leaded part, module or a package with a thermal pad, use
+`footprint` in place of `grid`. This example illustrates a synthetic
+package with four terminals and one exposed pad.
+
+```json
+{
+  "document": "vendor", "sha256": "<indexed PDF hash>", "pages": [1,2],
+  "mpn": "TEST-5", "manufacturer": "Test", "variant": "Test Package",
+  "prefix": "U",
+  "footprint": {
+    "body_mm": [4,4], "marker_mm": [-2.7,1.4],
+    "lands": [
+      {"pads":"1:2","at_mm":[-2,0.6],"step_mm":[0,-1.2],"size_mm":[1,0.5],
+       "radius_mm":0.05,"mask_margin_mm":0.05,"paste":0},
+      {"pads":"3:4","at_mm":[2,-0.6],"step_mm":[0,1.2],"size_mm":[1,0.5],
+       "radius_mm":0.05,"mask_margin_mm":0.05,"paste":0},
+      {"pads":"EP","at_mm":[0,0],"size_mm":[2,2],"thermal":true,
+       "mask_margin_mm":0.05,"paste":{"columns":2,"rows":2,
+       "pitch_mm":[1,1],"size_mm":[0.85,0.85],"radius_mm":0.05}}
+    ]
+  },
+  "signals": [
+    {"name":"IN","pads":"1","side":"left","role":"input","required":true},
+    {"name":"GND","pads":"2,EP","side":"left","role":"power","required":true},
+    {"name":"OUT","pads":"3","side":"right","role":"output","required":true},
+    {"name":"VCC","pads":"4","side":"right","role":"power","required":true}
+  ]
+}
+```
+
+Coordinates refer to land centers in millimeters, with the body centered
+at the origin in top view and positive Y up. `step_mm` advances in the
+order of the pad list. Use ascending numeric ranges or comma-separated
+identifiers. List a pad on several rows for split copper and assign it to
+one signal only. Check both `pad_count` and `physical_pad_count`.
+Rectangular bounds of distinct pads must be disjoint. Sites of one pad
+may touch. `marker_mm` draws a 0.30 mm diameter dot. The courtyard extends
+0.25 mm past the combined body and copper bounds on both sides.
+
+- A positive `mask_margin_mm` expands each edge. A positive numeric
+  `paste` shrinks each edge. Use `0` for a 1:1 aperture, `"auto"` for
+  board settings, or `"off"` to disable paste. A centered plated drill
+  uses `hole_mm` with `paste:"off"`. Drill geometry needs separate review.
+- An array of stencil windows disables pad-driven paste and creates filled
+  polygons on top solder paste. Check `stencil_window_count` and inspect the
+  paste export. The native checker can report missing pad-driven paste on
+  these lands. Polygons are independent of later pad moves and resizing.
+- Coordinates and half sizes must fit integer nanometers. A footprint
+  accepts at most 1024 physical sites and 4096 explicit stencil windows.
+  The generator checks rectangular bounds. Review contours, clearances,
+  mask webs, printed apertures, pin-one direction and assembly requirements.
 
 ### API 76 — create a ball grid device
 

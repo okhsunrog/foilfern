@@ -638,3 +638,186 @@ fn separate_package_drawing_uses_its_own_page_count_hash_and_part_binding() {
             .exists()
     );
 }
+
+fn leaded_spec(base: &Path) -> Value {
+    let mut spec = grid_spec(base);
+    spec.as_object_mut().unwrap().remove("grid");
+    spec["variant"] = json!("Test-4");
+    spec["prefix"] = json!("D");
+    spec["signals"] = json!([
+        {"name":"A","pads":"1","side":"left","role":"input","required":true},
+        {"name":"K","pads":"2,EP","side":"right","role":"passive","required":true}
+    ]);
+    spec["no_connect"] = json!("3");
+    spec["footprint"] = json!({
+        "body_mm":[4,4],"marker_mm":[-3,1],
+        "lands":[
+            {"pads":"1:3","at_mm":[-2,1],"step_mm":[0,-1],"size_mm":[1,0.5],"radius_mm":0.05,"mask_margin_mm":0.05,"paste":0.025},
+            {"pads":"EP","at_mm":[0.5,1],"size_mm":[1.6,1.6],"thermal":true,"mask_margin_mm":0.04,
+             "paste":{"columns":2,"rows":2,"pitch_mm":[0.8,0.8],"size_mm":[0.7,0.7],"radius_mm":0.05}},
+            {"pads":"EP","at_mm":[0.5,-1],"size_mm":[1.6,1.6],"thermal":true,"mask_margin_mm":0.04,"paste":0}
+        ]
+    });
+    spec["reference"] = json!({
+        "mpn":"TEST-6","document":"vendor","sha256":spec["sha256"],"variant":"Test-4",
+        "pin_pages":[1],"pins":{"1":"A","2":"K","3":null,"EP":"K"},
+        "land_pattern":{"page":2,"rotation_deg":90,"tolerance_mm":0.0,"pads":{
+            "1":[-1,-2,0.5,1],"2":[0,-2,0.5,1],"3":[1,-2,0.5,1],
+            "EP":[[1,0.5,1.6,1.6],[-1,0.5,1.6,1.6]]
+        }}
+    });
+    spec
+}
+
+#[test]
+fn land_rows_preserve_split_pad_stencil_and_review_after_installation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let spec = leaded_spec(base);
+    let review = call(base, "part_create_preview", spec.clone(), 0);
+    let result = &review["result"];
+    assert_eq!(
+        result["validation"]["status"], "matches_reference",
+        "{review}"
+    );
+    assert_eq!(result["mapping"], spec["reference"]["pins"]);
+    assert_eq!(result["pad_count"], 4);
+    assert_eq!(result["physical_pad_count"], 5);
+    assert_eq!(result["stencil_window_count"], 4);
+    let apply = call(base, "part_create_apply", result["apply"].clone(), 0);
+    assert_eq!(apply["result"]["installed"], true, "{apply}");
+    let id = &result["device"];
+    let reopened = call(
+        base,
+        "library_element",
+        json!({"kind":"device","uuid":id}),
+        0,
+    );
+    let fp = &reopened["result"]["footprints"][0];
+    let pads = fp["pads"].as_array().unwrap();
+    assert_eq!(pads.len(), 5);
+    assert_eq!(pads[0]["corner_radius_ratio"], 0.2);
+    assert_eq!(pads[0]["solder_paste"], 0.025);
+    assert_eq!(pads[2]["position"]["y"], -1.0);
+    assert_eq!(pads[3]["function"], "thermal");
+    assert_eq!(pads[3]["solder_paste"], "off");
+    assert_eq!(pads[4]["solder_paste"], 0.0);
+    let stencil = fp["mask_polygons"].as_array().unwrap();
+    assert_eq!(stencil.len(), 4);
+    for window in stencil {
+        assert_eq!(window["layer"], "top_solder_paste");
+        assert_eq!(window["filled"], true);
+        assert_eq!(window["line_width"], 0.0);
+        assert_eq!(window["path"][1]["arc_deg"], -90.0);
+    }
+    assert_eq!(stencil[0]["path"][0]["x"], -0.2);
+    assert_eq!(stencil[0]["path"][0]["y"], 1.75);
+    let mut args = json!({"directory":spec["directory"],"device":id,"reference":spec["reference"]});
+    let ok = call(base, "part_validate", args.clone(), 0);
+    assert_eq!(ok["result"]["copper"]["checked"], 4);
+    assert_eq!(ok["result"]["copper"]["sites"], 5);
+    assert_eq!(ok["result"]["status"], "matches_reference");
+    args["reference"]["land_pattern"]["pads"]["EP"][0][0] = json!(1.001);
+    let changed = call(base, "part_validate", args.clone(), 0);
+    assert_eq!(changed["result"]["differences"][0]["kind"], "split_copper");
+    assert!(changed["result"]["library_edit_preview"].is_null());
+    args["reference"]["land_pattern"]["pads"]["EP"] = json!([1, 0.5, 1.6, 1.6]);
+    let incomplete = call(base, "part_validate", args, 0);
+    assert_eq!(incomplete["result"]["status"], "incomplete");
+    assert_eq!(
+        incomplete["result"]["unchecked"][0]["kind"],
+        "multiple_physical_pads"
+    );
+}
+
+#[test]
+fn leaded_creation_rejects_bad_rows_or_apertures_and_blocks_mismatches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let spec = leaded_spec(base);
+    for (path, value) in [
+        ("/footprint", Value::Null),
+        ("/footprint/lands/0/step_mm", json!([0, 0])),
+        ("/footprint/lands/0/step_mm", json!([0, -0.5])),
+        ("/footprint/lands/0/pads", json!("1:4294967295")),
+        ("/footprint/lands/0/pads", json!("3:1")),
+        ("/footprint/lands/0/pads", json!("1:03")),
+        ("/footprint/lands/0/radius_mm", json!(0.26)),
+        ("/footprint/lands/0/mask_margin_mm", json!(-0.25)),
+        ("/footprint/lands/0/paste", json!(0.25)),
+        ("/footprint/lands/1/paste/columns", json!(4294967295u32)),
+        ("/footprint/lands/1/paste/rows", json!(0)),
+        ("/footprint/lands/1/paste/pitch_mm", json!([0.7, 0.8])),
+        ("/footprint/lands/1/paste/size_mm", json!([0.7, 0.95])),
+        ("/footprint/lands/2/at_mm", json!([0.5, 1])),
+        ("/footprint/marker_mm", json!([-2, 1])),
+        ("/signals/1/pads", json!("2,1,EP")),
+        ("/signals/1/pads", json!("EP")),
+        ("/signals/1/pads", json!("2,EP,3")),
+        ("/signals/1/pads", json!("2,EP,9")),
+        ("/prefix", json!("Q1")),
+    ] {
+        let mut bad = spec.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        let got = call(base, "part_create_preview", bad, 0);
+        assert_eq!(got["outcome"], "failed", "{path} {got}");
+    }
+    let mut both = spec.clone();
+    both["grid"] = grid_spec(base)["grid"].clone();
+    assert_eq!(
+        call(base, "part_create_preview", both, 0)["outcome"],
+        "failed"
+    );
+    let mut missing = spec;
+    missing["footprint"]["lands"].as_array_mut().unwrap().pop();
+    let review = call(base, "part_create_preview", missing, 0);
+    assert_eq!(
+        review["result"]["validation"]["status"], "differences",
+        "{review}"
+    );
+    assert!(review["result"]["apply"].is_null());
+    assert!(
+        !base
+            .join("ws/data/libraries/local/CreatedParts.lplib")
+            .exists()
+    );
+}
+
+#[test]
+fn centered_plated_drills_need_clearance_and_no_stencil() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let mut spec = leaded_spec(base);
+    spec.as_object_mut().unwrap().remove("reference");
+    spec["footprint"]["lands"][0]["hole_mm"] = json!(0.3);
+    assert_eq!(
+        call(base, "part_create_preview", spec.clone(), 0)["outcome"],
+        "failed"
+    );
+    spec["footprint"]["lands"][0]["paste"] = json!("off");
+    let mut too_big = spec.clone();
+    too_big["footprint"]["lands"][0]["hole_mm"] = json!(0.5);
+    assert_eq!(
+        call(base, "part_create_preview", too_big, 0)["outcome"],
+        "failed"
+    );
+    let review = call(base, "part_create_preview", spec, 0);
+    let saved = call(
+        base,
+        "part_create_apply",
+        review["result"]["apply"].clone(),
+        0,
+    );
+    assert_eq!(saved["result"]["installed"], true, "{review} {saved}");
+    let opened = call(
+        base,
+        "library_element",
+        json!({"kind":"device","uuid":saved["result"]["device"]}),
+        0,
+    );
+    let pad = &opened["result"]["footprints"][0]["pads"][1];
+    assert_eq!(pad["tht"], true);
+    assert_eq!(pad["drill"], 0.3);
+    assert_eq!(pad["holes"][0]["slot"], false);
+    assert_eq!(pad["solder_paste"], "off");
+}

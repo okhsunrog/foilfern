@@ -1,10 +1,10 @@
-//! Produce all four editable native elements from the same checked ball map.
-use super::{BTreeMap, Side, Spec, ToolError, ToolResult, grid::Layout};
+//! Produce all four editable native elements from the same checked pad map.
+use super::{BTreeMap, Side, Spec, ToolError, ToolResult, lands::Layout};
 use foilfern_core::{
     attribute::AttributeList,
     geometry::{
-        Circle, ComponentSide, Pad, PadFunction, PadHoleList, PadShape, Path, Polygon, StrokeText,
-        Text,
+        Circle, ComponentSide, NonEmptyPath, Pad, PadHole, PadHoleList, PadShape, Path, Polygon,
+        StrokeText, Text,
     },
     library::{
         BaseMetadata, LibraryBaseElement, LibraryElement, Resource,
@@ -14,12 +14,12 @@ use foilfern_core::{
             ComponentSymbolVariant, ComponentSymbolVariantItem, NormDependentPrefixMap,
         },
         dev::{Device, DevicePadSignalMapItem, Part},
-        pkg::{AssemblyType, Footprint, FootprintPad, Package, PackagePad},
+        pkg::{Footprint, FootprintPad, Package, PackagePad},
         sym::{Symbol, SymbolPin},
     },
     types::{
         Alignment, Angle, CircuitIdentifier, ElementName, HAlign, Layer, Length, MaskConfig, Point,
-        PositiveLength, Ratio, SimpleString, UnsignedLength, UnsignedLimitedRatio, Uuid, VAlign,
+        PositiveLength, SimpleString, UnsignedLength, Uuid, VAlign,
     },
 };
 use foilfern_import::{UuidGenerator, easyeda::NativePart};
@@ -29,6 +29,8 @@ pub(super) struct Built {
     pub component_category: ComponentCategory,
     pub package_category: PackageCategory,
     pub labels: BTreeMap<Uuid, String>,
+    pub physical_count: usize,
+    pub window_count: usize,
     pub mapping: BTreeMap<String, Option<String>>,
 }
 
@@ -54,8 +56,8 @@ pub(super) fn metadata(id: Uuid, name: &str, description: &str) -> ToolResult<Ba
 }
 
 pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResult<Built> {
-    let layout = spec.grid.layout()?;
-    if spec.signals.is_empty() || spec.signals.len() > layout.balls.len() {
+    let layout = spec.layout()?;
+    if spec.signals.is_empty() || spec.signals.len() > layout.pads.len() {
         return Err(ToolError::invalid("Supply one group per distinct signal."));
     }
     let ids = UuidGenerator::stable(format!("{namespace}/"));
@@ -71,18 +73,22 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
     let mut component = Component::new(metadata(component_id, &spec.mpn, &description)?)?;
     let mut package = Package::new(
         metadata(package_id, &spec.variant, &description)?,
-        AssemblyType::Smt,
+        layout.assembly,
     )?;
     let mut device = Device::new(
         metadata(device_id, &spec.mpn, &description)?,
         component_id,
         package_id,
     )?;
-    let categories = UuidGenerator::stable("FoilfernGrid/v1/categories/".into());
+    let (family, components, packages) = if spec.grid.is_some() {
+        ("FoilfernGrid", "Ball Grid ICs", "Ball Grid Arrays")
+    } else {
+        ("FoilfernLands", "Discrete Parts and ICs", "Land Patterns")
+    };
+    let categories = UuidGenerator::stable(format!("{family}/v1/categories/"));
     let component_category =
-        ComponentCategory::new(metadata(categories.generate(), "Ball Grid ICs", "")?)?;
-    let package_category =
-        PackageCategory::new(metadata(categories.generate(), "Ball Grid Arrays", "")?)?;
+        ComponentCategory::new(metadata(categories.generate(), components, "")?)?;
+    let package_category = PackageCategory::new(metadata(categories.generate(), packages, "")?)?;
     let category = component_category.metadata().uuid();
     symbol
         .element_metadata_mut()
@@ -122,7 +128,9 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
         SimpleString::new(&spec.manufacturer)?,
         AttributeList::new(),
     ));
-    component.set_prefixes(NormDependentPrefixMap::new(ComponentPrefix::new("U")?));
+    component.set_prefixes(NormDependentPrefixMap::new(ComponentPrefix::new(
+        spec.prefix.as_deref().unwrap_or("U"),
+    )?));
     component.set_default_value("{{ MPN or DEVICE }}".to_owned());
     let mut variant =
         ComponentSymbolVariant::new(ids.generate(), "", ElementName::new("default")?, "");
@@ -139,16 +147,16 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
     let mut labels = BTreeMap::new();
     let mut mapping = BTreeMap::new();
     let mut assign = |pads: &str, name: Option<&str>| -> ToolResult<()> {
-        for ball in spec.grid.expand(pads)? {
-            if !layout.balls.contains_key(&ball) {
-                return Err(ToolError::invalid(format!("Ball {ball} is omitted.")));
+        for ball in spec.expand(pads)? {
+            if !layout.pads.contains_key(&ball) {
+                return Err(ToolError::invalid(format!("Pad {ball} is absent.")));
             }
             if mapping
                 .insert(ball.clone(), name.map(str::to_owned))
                 .is_some()
             {
                 return Err(ToolError::invalid(format!(
-                    "Ball {ball} assigned more than once."
+                    "Pad {ball} assigned more than once."
                 )));
             }
         }
@@ -197,7 +205,7 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
             .collect::<Vec<_>>()
             .join(",");
         let label = if label.len() > 10 {
-            format!("{}…", &label[..9]) // expand() validated ASCII ball names.
+            format!("{}…", &label[..9]) // expand() validated ASCII pad names.
         } else {
             label
         };
@@ -232,11 +240,11 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
     variant.symbol_items_mut().push(gate);
     component.symbol_variants_mut().push(variant);
     symbol_art(&mut symbol, &ids, half_width, half_height)?;
-    let diameter = PositiveLength::new(layout.copper)?;
-    for (name, point) in &layout.balls {
+    let mut window_count = 0;
+    for (name, sites) in &layout.pads {
         let signal = mapping
             .get(name)
-            .ok_or_else(|| ToolError::invalid(format!("Missing signal for ball {name}.")))?
+            .ok_or_else(|| ToolError::invalid(format!("Missing signal for pad {name}.")))?
             .as_ref()
             .map(|s| {
                 signal_ids
@@ -249,30 +257,52 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
         package
             .pads_mut()
             .push(PackagePad::new(pad, CircuitIdentifier::new(name)?));
-        let copper = Pad::new(
-            ids.generate(),
-            *point,
-            Angle::DEG0,
-            PadShape::RoundedRect,
-            diameter,
-            diameter,
-            UnsignedLimitedRatio::new(Ratio::new(1_000_000))?,
-            Path::default(),
-            MaskConfig::Manual(layout.expansion),
-            MaskConfig::Automatic,
-            width(0)?,
-            ComponentSide::Top,
-            PadFunction::BgaPad,
-            PadHoleList::new(),
-        );
-        footprint
-            .pads_mut()
-            .push(FootprintPad::new(copper, Some(pad)));
+        for site in sites {
+            let mut holes = PadHoleList::new();
+            if let Some(drill) = site.drill {
+                holes.push(PadHole::new(
+                    ids.generate(),
+                    drill,
+                    NonEmptyPath::from_point(Point::ORIGIN),
+                ));
+            }
+            let copper = Pad::new(
+                ids.generate(),
+                site.position,
+                Angle::DEG0,
+                PadShape::RoundedRect,
+                site.size[0],
+                site.size[1],
+                site.radius,
+                Path::default(),
+                MaskConfig::Manual(site.mask),
+                site.paste,
+                width(0)?,
+                ComponentSide::Top,
+                site.function,
+                holes,
+            );
+            footprint
+                .pads_mut()
+                .push(FootprintPad::new(copper, Some(pad)));
+            for path in &site.windows {
+                footprint.polygons_mut().push(Polygon::new(
+                    ids.generate(),
+                    Layer::TOP_SOLDER_PASTE,
+                    width(0)?,
+                    true,
+                    false,
+                    path.clone(),
+                ));
+                window_count += 1;
+            }
+        }
         device
             .pad_signal_map_mut()
             .push(DevicePadSignalMapItem::new(pad, signal, false));
     }
     footprint_art(&mut footprint, &ids, &layout)?;
+    let physical_count = footprint.pads().len();
     package.footprints_mut().push(footprint);
     Ok(Built {
         component_category,
@@ -286,6 +316,8 @@ pub(super) fn build(spec: &Spec, namespace: &str, url: Option<&str>) -> ToolResu
         },
         labels,
         mapping,
+        physical_count,
+        window_count,
     })
 }
 
@@ -319,12 +351,10 @@ fn symbol_art(symbol: &mut Symbol, ids: &UuidGenerator, w: i64, h: i64) -> ToolR
 }
 
 fn footprint_art(fp: &mut Footprint, ids: &UuidGenerator, layout: &Layout) -> ToolResult<()> {
-    let w = layout.half_width.to_nm();
-    let h = layout.half_height.to_nm();
-    for (layer, margin, line) in [
-        (Layer::TOP_DOCUMENTATION, 0, 100_000),
-        (Layer::TOP_PACKAGE_OUTLINES, 0, 0),
-        (Layer::TOP_COURTYARD, 250_000, 0),
+    for (layer, [w, h], margin, line) in [
+        (Layer::TOP_DOCUMENTATION, layout.body, 0, 100_000),
+        (Layer::TOP_PACKAGE_OUTLINES, layout.body, 0, 0),
+        (Layer::TOP_COURTYARD, layout.envelope, 250_000, 0),
     ] {
         fp.polygons_mut().push(Polygon::new(
             ids.generate(),
@@ -338,15 +368,18 @@ fn footprint_art(fp: &mut Footprint, ids: &UuidGenerator, layout: &Layout) -> To
             ),
         ));
     }
-    fp.circles_mut().push(Circle::new(
-        ids.generate(),
-        Layer::TOP_LEGEND,
-        width(0)?,
-        true,
-        false,
-        Point::from_nm(-w - 450_000, h),
-        size(300_000)?,
-    ));
+    if let Some(marker) = layout.marker {
+        fp.circles_mut().push(Circle::new(
+            ids.generate(),
+            Layer::TOP_LEGEND,
+            width(0)?,
+            true,
+            false,
+            marker,
+            size(300_000)?,
+        ));
+    }
+    let h = layout.envelope[1];
     for (layer, label, y, align) in [
         (Layer::TOP_NAMES, "{{NAME}}", h + 550_000, VAlign::Bottom),
         (Layer::TOP_VALUES, "{{VALUE}}", -h - 550_000, VAlign::Top),
