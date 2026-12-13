@@ -39,6 +39,8 @@ const SCHEMATIC_HELP: &str = r#"Schematic quick start (existing sheet and librar
   Check both for response.isError. Review prints one record. Inspect its
   response.structuredContent.result for unsaved_changes, metrics, components,
   connectivity and erc. Compare the PNGs with cmp draft.png saved.png.
+  Use --png-dir DIR on call or batch for all images in a new directory.
+  Look up each image by its index in response.structuredContent.result.png_paths.
   More workflows: guide schematic. Full schema: tools design_preview."#;
 
 /// Foilfern tool server and local calls for LibrePCB-compatible projects and libraries.

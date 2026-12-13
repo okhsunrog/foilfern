@@ -492,6 +492,7 @@ are unchanged. `call design_preview --patch FILE` creates a new file with the
 reviewed operations, added library files, schematic requirements and board
 review state. The first PNG can be extracted with `--png FILE` (the after
 image for paired comparisons). Additional images remain inline.
+Use `--png-dir DIR` to save all images in the comparison.
 `call design_apply --patch FILE --save` takes no preview ID. It restores the
 operations for normal atomic apply and save without rerunning placement.
 Use the same binary for both calls. Only load patches you trust. The version
@@ -1875,6 +1876,25 @@ text, warnings and base64 image blocks. Logs and diagnostics go to stderr.
 Protocol dispatch errors have `response.isError: true` and an `error` object.
 Malformed input/setup errors print a diagnostic and return a nonzero exit code.
 
+Use `--png-dir DIR` on `call` or `batch` to save all returned PNGs in a new
+directory. Its parent must exist. Never combine this flag with `--png`.
+Image indices refer to `response.structuredContent.result.png_paths` instead
+of inline image blocks. Other content and image metadata are preserved.
+The option only changes local delivery. Request images in the tool arguments
+where needed, for example `include_images:true` on a multi-page review.
+
+- A single call writes `000.png`, `001.png` and so on. Supported tools are
+  `design_preview`, `design_review`, `render`, `part_create_preview`,
+  `part_import` with `dry_run:true`, `docs_query` and `routing_diagnose`.
+  A successful tool response without a PNG produces a CLI error and
+  creates no directory.
+- A batch reserves the directory before executing any calls. It writes
+  `000-000.png` for the first image of call 0, `002-001.png` for the second
+  image of call 2, etc. Each result gets its own zero-based `png_paths`
+  array. Calls without images are unchanged. Later `$ref` arguments see the
+  same results as stdout, including extracted paths. Earlier files remain
+  available if a later call fails.
+
 By default execution stops at the first failed call. `--continue-on-error` runs
 remaining calls but still exits unsuccessfully. Saving is explicit: use the
 `project_save` tool or `--save`, which appends a save after successful calls if a
@@ -2228,7 +2248,8 @@ project to check what persisted.
 - `render` contains image metadata. The MCP response includes a PNG image
   block. Local `call design_review` and `call render` accept `--png FILE` to
   create a new file, remove the inline image and return `result.png_path`.
-  An existing path fails without overwriting it. Batch results stay inline.
+  An existing path fails without overwriting it. Batch images stay inline
+  unless `--png-dir DIR` is supplied.
 
 ### Review multiple schematic pages together
 
@@ -2265,7 +2286,8 @@ The following options work on both single and list requests.
   into the zero-based sequence of image blocks in the response. The
   total limit is 67,108,864 pixels after dimension clamping and 32 MiB of
   encoded PNGs before base64. Split a larger review into smaller lists.
-  Local `--png` accepts one page. Leave multiple images inline.
+  Local `--png` accepts one page. For multiple images use `--png-dir DIR`
+  or leave them inline.
 
 ### API 77 — explicit land patterns and independent checks before installation
 

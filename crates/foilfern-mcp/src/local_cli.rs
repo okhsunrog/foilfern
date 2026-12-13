@@ -1,10 +1,10 @@
 //! CLI execution of tools through the shared registry, with JSON-lines results.
 
 mod patch;
+mod png;
 
 use std::io::{Read, Write};
 
-use base64::Engine;
 use clap::Subcommand;
 use foilfern_mcp::{FoilfernMcp, local::LocalRunner};
 use serde::Deserialize;
@@ -33,6 +33,9 @@ pub enum Command {
         /// Write the first PNG from design_preview, design_review or render to a new file.
         #[arg(long, value_name = "FILE")]
         png: Option<String>,
+        /// Write all PNGs in image order to a new directory, returning result.png_paths.
+        #[arg(long, value_name = "DIR", conflicts_with = "png")]
+        png_dir: Option<String>,
     },
     /// Execute a JSON array of {tool, arguments} calls in one session.
     Batch {
@@ -41,6 +44,9 @@ pub enum Command {
         /// Continue after failed calls; the final exit status still reports failure.
         #[arg(long)]
         continue_on_error: bool,
+        /// Write PNGs to a new directory by call and image index, returning result.png_paths.
+        #[arg(long, value_name = "DIR")]
+        png_dir: Option<String>,
     },
 }
 
@@ -84,6 +90,7 @@ fn prepare(command: Command) -> Result<(Vec<Call>, bool), String> {
         Command::Batch {
             file,
             continue_on_error,
+            ..
         } => {
             let calls = serde_json::from_str(&input(file.strip_prefix('@').unwrap_or(&file))?)
                 .map_err(|e| format!("invalid batch JSON: {e}"))?;
@@ -145,26 +152,6 @@ async fn invoke(runner: &LocalRunner, tool: &str, arguments: Map<String, Value>)
     }
 }
 
-fn extract_png(response: &mut Value, path: &str) -> Result<(), String> {
-    let blocks = response["content"]
-        .as_array_mut()
-        .ok_or("Missing MCP content")?;
-    let index = blocks
-        .iter()
-        .position(|v| v["type"] == "image" && v["mimeType"] == "image/png")
-        .ok_or("No PNG in the tool response")?;
-    let data = blocks[index]["data"].as_str().ok_or("Missing PNG data")?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .map_err(|e| e.to_string())?;
-    std::fs::File::create_new(path)
-        .and_then(|mut file| file.write_all(&bytes))
-        .map_err(|e| format!("cannot create PNG {path}: {e}"))?;
-    blocks.remove(index);
-    response["structuredContent"]["result"]["png_path"] = json!(path);
-    Ok(())
-}
-
 pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Result<bool, String> {
     match &command {
         Command::Tools { name } => {
@@ -210,23 +197,12 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
         }
         _ => None,
     };
-    let png = match &command {
-        Command::Call {
-            tool,
-            png: Some(path),
-            ..
-        } => {
-            if !matches!(tool.as_str(), "design_preview" | "design_review" | "render") {
-                return Err("--png requires call design_preview, design_review or render".into());
-            }
-            Some(path.clone())
-        }
-        _ => None,
-    };
+    let images = png::Output::from_command(&command)?;
     // Parse the entire batch before executing its first operation.
     let (calls, continue_on_error) = tokio::task::spawn_blocking(move || prepare(command))
         .await
         .map_err(|e| e.to_string())??;
+    images.prepare(&calls)?;
     let runner = LocalRunner::new(server);
     let result = async {
         let source = patch_file.as_ref().map(|_| patch::source(&runner)).transpose()?;
@@ -250,14 +226,7 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
                 }
                 Err(error) => json!({"isError":true,"error":{"message":error}}),
             };
-            if let Some(path) = &png && response["isError"] != true {
-                if call.tool == "design_review"
-                    && response["structuredContent"]["result"]["pages"].as_array().is_some_and(|pages| pages.len() > 1)
-                {
-                    return Err("--png requires a single review page. Omit --png to keep every image inline.".into());
-                }
-                extract_png(&mut response, path)?;
-            }
+            images.extract(index, &mut response)?;
             if let Some((path, expected)) = patch && response["isError"] != true {
                 if call.tool == "design_preview" {
                     patch::save(&runner, path, expected)?;

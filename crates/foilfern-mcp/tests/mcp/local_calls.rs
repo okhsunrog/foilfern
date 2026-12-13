@@ -1,5 +1,6 @@
 //! Process-level acceptance for local tool execution, persistence and failures.
 
+use base64::Engine;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;
@@ -706,4 +707,159 @@ fn design_review_one_snapshot_for_ordered_pages_with_geometry_and_optional_image
     assert!(!multiple.status.success());
     assert!(String::from_utf8_lossy(&multiple.stderr).contains("single review page"));
     assert!(!out.exists());
+}
+
+#[test]
+fn png_directory_follows_image_indices_and_reserves_batch_paths_before_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = crate::common::copy_test_project("Gerber Test", tmp.path());
+    let path = tmp.path().join("calls.json");
+    let single = tmp.path().join("sheets");
+    let all = tmp.path().join("batch");
+    let input =
+        json!({"schematics":["Extra","Main"], "include_images":true,"width":320,"height":240});
+    let source = batch(
+        &path,
+        json!([
+            {"tool":"schematic_add","arguments":{"name":"Extra"}},
+            {"tool":"project_save"},
+            {"tool":"design_review","arguments": input}
+        ]),
+        &["--project", project.to_str().unwrap()],
+    );
+    assert!(source.status.success());
+    let reference = &records(&source)[2]["response"];
+    let bytes = |n: usize| {
+        base64::engine::general_purpose::STANDARD
+            .decode(reference["content"][n + 1]["data"].as_str().unwrap())
+            .unwrap()
+    };
+    assert_ne!(bytes(0), bytes(1));
+    let check = |row: &Value, root: &Path, prefix: &str| {
+        let response = &row["response"];
+        assert_eq!(response["content"], json!([reference["content"][0]]));
+        let mut result = response["structuredContent"]["result"].clone();
+        let paths = result.as_object_mut().unwrap().remove("png_paths").unwrap();
+        assert_eq!(result, reference["structuredContent"]["result"]);
+        assert_eq!(paths.as_array().unwrap().len(), 2);
+        for n in 0..2 {
+            let path = root.join(format!("{prefix}{n:03}.png"));
+            assert_eq!(result["pages"][n]["render"]["images"][0]["index"], n);
+            assert_eq!(paths[n], json!(path));
+            assert_eq!(std::fs::read(path).unwrap(), bytes(n));
+        }
+    };
+    let one = |args: &Value| {
+        run(&[
+            "--project",
+            project.to_str().unwrap(),
+            "call",
+            "design_review",
+            &args.to_string(),
+            "--png-dir",
+            single.to_str().unwrap(),
+        ])
+    };
+    for args in [
+        json!({"schematics":["Extra"]}),
+        json!({"schematic":"unknown"}),
+    ] {
+        assert!(!one(&args).status.success());
+        assert!(!single.exists());
+    }
+    let output = one(&input);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    check(&records(&output)[0], &single, "");
+    std::fs::write(single.join("000.png"), b"keep").unwrap();
+    assert!(!one(&input).status.success());
+    assert_eq!(std::fs::read(single.join("000.png")).unwrap(), b"keep");
+
+    let args = [
+        "--project",
+        project.to_str().unwrap(),
+        "--png-dir",
+        all.to_str().unwrap(),
+    ];
+    let output = batch(
+        &path,
+        json!([
+            {"tool":"history"},
+            {"tool":"design_review","arguments":input},
+            {"tool":"render","arguments":{
+                "schematic":{"$ref":"1#/structuredContent/result/pages/1/page"},
+                "width":320,"height":240
+            }}
+        ]),
+        &args,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let rows = records(&output);
+    assert!(
+        rows[0]["response"]["structuredContent"]["result"]
+            .get("png_paths")
+            .is_none()
+    );
+    check(&rows[1], &all, "001-");
+    let third = all.join("002-000.png");
+    assert_eq!(
+        rows[2]["response"]["structuredContent"]["result"]["png_paths"],
+        json!([third])
+    );
+    assert_eq!(std::fs::read(third).unwrap(), bytes(1));
+
+    let refused = batch(
+        &path,
+        json!([
+            {"tool":"schematic_add","arguments":{"name":"Blocked"}},
+            {"tool":"project_save"}
+        ]),
+        &args,
+    );
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("cannot create PNG directory"));
+    let missing = run(&[
+        "--project",
+        project.to_str().unwrap(),
+        "call",
+        "schematic_get",
+        r#"{"schematic":"Blocked"}"#,
+    ]);
+    assert_eq!(
+        records(&missing)[0]["response"]["structuredContent"]["error"]["kind"],
+        "not_found"
+    );
+}
+
+#[test]
+fn png_directory_rejects_ambiguous_destinations_and_installing_a_part() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("images");
+    let target = dir.to_str().unwrap();
+    for args in [
+        vec!["call", "render", "--png", "first.png", "--png-dir", target],
+        vec![
+            "call",
+            "part_import",
+            r#"{"lcsc":"C1"}"#,
+            "--png-dir",
+            target,
+        ],
+        vec!["call", "project_save", "--png-dir", target],
+    ] {
+        let output = run(&args);
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{args:?}"
+        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--png-dir"));
+        assert!(!dir.exists());
+    }
 }

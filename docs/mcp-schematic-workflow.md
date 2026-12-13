@@ -53,7 +53,15 @@ in `review.json` and run `foilfern-mcp --project project call design_review @rev
 The response gives the layout checks in page order and one project ERC.
 Set `include_geometry:true` to inspect pins, wires and labels without
 separate `schematic_get` calls. Set `include_images:true` to render all
-selected sheets, or use `schematic` and `--png` for one area of interest.
+selected sheets. To save all PNGs without decoding JSON yourself, use
+
+```sh
+foilfern-mcp --project project call design_review @review.json --png-dir review-images
+```
+
+Choose a fresh output directory. For each page use its `render.images[0].index`
+to look up the file in `result.png_paths`. On a single sheet you can also use
+`schematic` and `--png` for one area of interest.
 
 ## Explicit topology
 
