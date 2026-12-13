@@ -438,3 +438,48 @@ on 0ead1f0, dirty, release `target/release/foilfern-mcp`, SHA-256
 The `batch/` and `verified/` reports passed 16/16 with matching library
 and request hashes and identical saved schematic metrics across modes.
 All 16 preview PNGs in `verified/` matched their reopened renders exactly.
+
+### Getting from help to a checked schematic
+
+Repeated the clock and buck tasks above with fresh isolated gpt-6.3-astra
+sessions (medium, 240 s each). Compared each task prompt byte for byte
+against its previous run. Only CLI help changed in the executable. The
+first revision put an example document and the three project commands in
+`--help`. The second explained direct image viewing, the two JSON Lines
+records returned by apply with save, and the fields to inspect in review.
+
+The target was 3–4 completed shell invocations including failures. A single
+invocation can write requests and run multiple commands. Viewing an image
+uses a separate tool. Each cell below represents a single session. These
+observations do not establish an average or a speedup.
+
+| Task | Shell calls (prior → example → clarified) | Failed calls | Output tokens |
+| --- | ---: | ---: | ---: |
+| Clock | 7 → 6 → 4 | 0 → 2 → 1 | 1295 → 1215 → 1094 |
+| Buck | 6 → 4 → 3 | 1 → 1 → 0 | 1009 → 898 → 872 |
+
+All four new sessions went from help to a single preview without reading
+a catalog or schema. Each opened the draft image before applying the
+patch. In the first clock run Pillow was missing and parsing both apply
+records as one JSON document failed. The first buck and final clock
+runs invoked an unavailable `identify` after a successful preview. The
+final buck run combined apply, review, image comparison and result
+inspection in one shell invocation after looking at the draft.
+
+All four saved projects passed `blind.py` and `review.py`. Device UUIDs
+also matched the tasks. Only the fixed IC had a supplied position. There
+were no explicit paths or anchors. Wire lengths remained 93.98 and 40.64 mm
+with zero crossings. Draft, saved and independently rendered PNGs matched
+byte for byte per case. ERC coverage still has metadata gaps, and buck
+retains its single GND warning.
+
+Local evidence is under `~/tmp_zfs/codex_tmp/foilfern-loop7/` in `base-*`
+(rechecked baseline), `clock/`, `buck/` and `refined/{clock,buck}/`.
+See `metrics/report.json`, `events.jsonl` and `recheck/` for each new run.
+Both API 70 binaries were copied from `target/release/foilfern-mcp`,
+Cargo release profile, built before committing the respective edits.
+
+- Example, 040f5b7 plus the CLI changes in f93bde5, SHA-256
+  `4b8e22853edaede0b511343d3e148a65afc6baf5060b3fe271eb7965abecf1d4`.
+- Clarified, f93bde5 plus bf00abc, SHA-256
+  `8a8964bb1a3b6c3a9c9ac9fa01da651e767c3428da9853cba578935853452106`.
