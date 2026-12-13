@@ -24,8 +24,14 @@ pub(super) fn pdf(root: &Path, id: &str, count: usize) {
     doc.save(dir.join(format!("{id}.pdf"))).unwrap();
 }
 
-fn call(base: &Path, tool: &str, args: Value, budget: u32) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"))
+pub(super) fn call(base: &Path, tool: &str, args: Value, budget: u32) -> Value {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    if base.join("bin").is_dir() {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::iter::once(base.join("bin")).chain(std::env::split_paths(&path));
+        command.env("PATH", std::env::join_paths(dirs).unwrap());
+    }
+    let output = command
         .env("MISTRAL_API_KEY", "fake")
         .env("FOILFERN_DOCS_OCR_MAX_PAGES", budget.to_string())
         .env("FOILFERN_MISTRAL_OCR", base.join("fake-ocr"))

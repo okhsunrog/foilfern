@@ -4,6 +4,7 @@
 mod common;
 mod design;
 mod docs;
+mod docs_extract;
 mod embedded;
 mod import;
 mod local_calls;

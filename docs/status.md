@@ -113,7 +113,10 @@ the next task merely because their last paragraph once said "next".
   [Sync and query](mcp-design.md#api-74--project-datasheets) maintain a
   project-local index of originals, page-numbered OCR and figures. Batch
   acquisition can retrieve documentation independently of CAD results.
-  Paid OCR needs an external CLI and an explicit host page budget.
+  API 77 adds optional Poppler extraction for embedded text with original
+  page PNGs. Both sync and batch acquisition reuse indexed pages and distinguish
+  empty text layers from exhausted render budgets. Paid OCR needs a separate
+  opt-in, an external CLI and an explicit host page budget.
 - **Ball grid creation (2026-12-13, API 76)** —
   [Create a native device](mcp-design.md#api-76--create-a-ball-grid-device)
   from a page-cited full WLCSP or BGA grid with explicit signal groups.

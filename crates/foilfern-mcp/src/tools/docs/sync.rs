@@ -5,7 +5,7 @@ use super::{
     BTreeMap, BTreeSet, Index, Path, Source, SyncArgs, Target, ToolError, ToolOutput, ToolResult,
     Value,
     catalog::{self, Entry, Output},
-    conflict, directory, io, json, store, transfer,
+    conflict, directory, extract, io, json, store, transfer,
 };
 use foilfern_core::fileio::{DirectoryLock, FilePath};
 use serde::Serialize;
@@ -15,6 +15,8 @@ struct Stats {
     downloaded: usize,
     reused: usize,
     restored: usize,
+    extract_calls: usize,
+    extracted_pages: usize,
     ocr_calls: usize,
     ocr_pages: usize,
     ready: usize,
@@ -53,6 +55,30 @@ fn copy_output(from: &Path, to: &Path, output: &Output) -> ToolResult<()> {
         &output.sha256,
         store::TEXT_LIMIT,
     )
+}
+
+// Both external tools write into private staging directories. Check
+// original page identities and all image links before publishing any file.
+fn publish(stage: &Path, root: &Path, markdown: &str, count: u32, pages: &[u32]) -> ToolResult<()> {
+    let result = catalog::scan(stage, vec![(markdown.into(), 0)], count, None)?;
+    if result.covered.iter().copied().ne(pages.iter().copied()) || result.missing_images != 0 {
+        return Err(conflict(
+            "Generated text omitted pages or referenced missing images.",
+        ));
+    }
+    let [output] = result.files.as_slice() else {
+        return Err(conflict("Expected one generated Markdown file."));
+    };
+    // Fail on a conflicting pre-existing figure before publishing any
+    // of its siblings. The final writes still use no-clobber semantics.
+    for (name, hash) in &output.images {
+        if store::path(root, name)?.exists()
+            && store::sha(&store::read(root, name, store::IMAGE_LIMIT)?) != *hash
+        {
+            return Err(conflict(format!("Preserved different local file {name}.")));
+        }
+    }
+    copy_output(stage, root, output)
 }
 
 fn lookup(cache: &Path, key: &str) -> ToolResult<Option<Entry>> {
@@ -98,6 +124,7 @@ struct Sync<'a> {
     cache: Option<&'a Path>,
     args: &'a SyncArgs,
     remaining: u32,
+    local_remaining: u32,
     stats: Stats,
     warnings: Vec<String>,
     seen: BTreeMap<String, Entry>,
@@ -181,7 +208,34 @@ impl Sync<'_> {
         Ok((bytes, sha, pages))
     }
 
-    fn document(&mut self, source: Source, old: Option<&Entry>) -> ToolResult<Entry> {
+    fn local_pages(
+        &mut self,
+        source: &Source,
+        bytes: &[u8],
+        count: u32,
+        scan: &catalog::Scan,
+    ) -> ToolResult<extract::Selection> {
+        let stage = tempfile::tempdir().map_err(io)?;
+        self.stats.extract_calls += 1;
+        let selection = extract::extract(
+            stage.path(),
+            bytes,
+            source,
+            count,
+            &scan.covered,
+            &mut self.local_remaining,
+        )?;
+        if let Some(markdown) = &selection.markdown {
+            if store::path(self.root, markdown)?.exists() {
+                return Err(conflict(format!("Preserved existing file {markdown}.")));
+            }
+            publish(stage.path(), self.root, markdown, count, &selection.pages)?;
+            self.stats.extracted_pages += selection.pages.len();
+        }
+        Ok(selection)
+    }
+
+    fn document(&mut self, source: Source, old: Option<&Entry>) -> ToolResult<(Entry, Vec<u32>)> {
         let (bytes, sha, count) = self.pdf(&source, old)?;
         let mut files = catalog::outputs(self.root, &source, old)?;
         let need_restore = files.is_empty()
@@ -234,6 +288,42 @@ impl Sync<'_> {
         } else {
             "ready"
         };
+        // Preserve the negative result of a complete text-layer scan until
+        // a file goes missing. Repeated syncs then need no local subprocess.
+        let mut needs_ocr = old.is_some_and(|e| {
+            e.status == "needs_ocr"
+                && e.files.iter().all(|saved| {
+                    scan.files
+                        .iter()
+                        .any(|f| f.markdown == saved.markdown && f.sha256 == saved.sha256)
+                })
+        });
+        if status == "ready"
+            && scan.covered.len() < count as usize
+            && self.args.extract_missing
+            && !needs_ocr
+        {
+            if self.local_remaining == 0 {
+                self.warnings
+                    .push(format!("{}: Local page budget exhausted.", source.id));
+            } else {
+                match self.local_pages(&source, &bytes, count, &scan) {
+                    Ok(selection) => {
+                        if let Some(markdown) = selection.markdown {
+                            files.push((markdown, 0));
+                            scan = catalog::scan(self.root, files.clone(), count, old)?;
+                        }
+                        if selection.limited {
+                            self.warnings
+                                .push(format!("{}: Local page budget exhausted.", source.id));
+                        } else {
+                            needs_ocr = true;
+                        }
+                    }
+                    Err(e) => self.warnings.push(format!("{}: {e}", source.id)),
+                }
+            }
+        }
         if status == "ready" && scan.covered.len() < count as usize && self.args.ocr_missing {
             let missing: Vec<_> = (1..=count).filter(|n| !scan.covered.contains(n)).collect();
             for pages in missing.chunks(500) {
@@ -266,16 +356,7 @@ impl Sync<'_> {
                     self.stats.ocr_calls += 1;
                     self.stats.ocr_pages += take;
                 })
-                .and_then(|()| {
-                    let result =
-                        catalog::scan(stage.path(), vec![(markdown.clone(), 0)], count, None)?;
-                    if result.covered.iter().copied().ne(pages.iter().copied())
-                        || result.missing_images != 0
-                    {
-                        return Err(conflict("OCR omitted pages or referenced missing images."));
-                    }
-                    copy_output(stage.path(), self.root, &result.files[0])
-                });
+                .and_then(|()| publish(stage.path(), self.root, &markdown, count, pages));
                 if let Err(e) = generated {
                     self.warnings.push(format!("{}: {e}", source.id));
                     break;
@@ -293,8 +374,17 @@ impl Sync<'_> {
             status = "missing_images";
         }
         if status == "ready" && scan.covered.len() != count as usize {
-            status = "missing_pages";
+            status = if needs_ocr {
+                "needs_ocr"
+            } else {
+                "missing_pages"
+            };
         }
+        let missing = if scan.covered.len() == count as usize {
+            Vec::new()
+        } else {
+            (1..=count).filter(|n| !scan.covered.contains(n)).collect()
+        };
         let entry = Entry {
             source,
             sha256: sha,
@@ -315,7 +405,7 @@ impl Sync<'_> {
             self.stats.ready += 1;
         }
         self.seen.insert(entry.sha256.clone(), entry.clone());
-        Ok(entry)
+        Ok((entry, missing))
     }
 }
 
@@ -342,6 +432,19 @@ fn merge(sources: &mut BTreeMap<String, Source>, spec: Source) -> ToolResult<()>
 }
 
 pub(super) fn run(target: Target, args: SyncArgs) -> ToolResult<ToolOutput> {
+    if args.extract_missing && args.ocr_missing {
+        return Err(ToolError::invalid(
+            "Use extract_missing or ocr_missing in separate calls. Local extraction never falls back to paid OCR.",
+        ));
+    }
+    let local_remaining = args.max_extract_pages.unwrap_or(extract::DEFAULT_PAGES);
+    if args.max_extract_pages.is_some()
+        && (!args.extract_missing || !(1..=extract::MAX_PAGES).contains(&local_remaining))
+    {
+        return Err(ToolError::invalid(
+            "max_extract_pages requires extract_missing and a value from 1 to 500.",
+        ));
+    }
     let root = directory(&target, true)?;
     let mut lock = DirectoryLock::new(
         &FilePath::new(&root).ok_or_else(|| ToolError::invalid("Invalid docs directory."))?,
@@ -473,6 +576,7 @@ pub(super) fn run(target: Target, args: SyncArgs) -> ToolResult<ToolOutput> {
         cache: cache.as_deref(),
         args: &args,
         remaining: transfer::budget(args.max_ocr_pages),
+        local_remaining,
         stats: Stats::default(),
         warnings: Vec::new(),
         seen: BTreeMap::new(),
@@ -481,11 +585,12 @@ pub(super) fn run(target: Target, args: SyncArgs) -> ToolResult<ToolOutput> {
     let mut details = Vec::<Value>::new();
     for (id, source) in sources {
         match job.document(source.clone(), index.documents.get(&id)) {
-            Ok(entry) => {
+            Ok((entry, pages)) => {
                 if args.details || entry.status != "ready" {
                     details.push(json!({
                         "id":id, "status":entry.status, "parts":entry.source.parts,
                         "pdf":entry.source.pdf(), "pages":entry.pages,
+                        "missing_page_count":pages.len(), "missing_pages":&pages[..pages.len().min(20)],
                         "ocr":entry.files.iter().map(|f|&f.markdown).collect::<Vec<_>>()
                     }));
                 }

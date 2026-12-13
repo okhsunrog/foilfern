@@ -25,7 +25,8 @@ pub struct BatchArgs {
     /// Cache policy for all external sources.
     #[serde(default)]
     pub cache: PartCache,
-    /// Ensure project datasheets even for unresolved CAD rows. Offline forbids downloads and OCR.
+    /// Include project datasheets for unresolved rows too. Offline forbids
+    /// downloads and paid OCR, but permits explicit local extraction.
     pub docs: Option<DocsMode>,
     /// Project directory containing docs, defaults to the open project's directory.
     pub docs_directory: Option<String>,
@@ -34,7 +35,10 @@ pub struct BatchArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DocsMode {
+    /// Download missing originals and use host-enabled Mistral OCR unless offline.
     Ensure,
+    /// Use local Poppler on embedded text, downloading missing PDFs unless offline.
+    Extract,
 }
 
 /// Optional designator produces a ready design_preview.add_components entry.
@@ -53,7 +57,7 @@ pub struct Request {
     designator: Option<String>,
     /// Initial value in the design document. Defaults to the selected MPN or device name.
     value: Option<String>,
-    /// Optional public HTTPS PDF for docs=ensure.
+    /// Optional public HTTPS PDF for docs=ensure or docs=extract.
     datasheet_url: Option<String>,
 }
 
@@ -136,7 +140,7 @@ impl Batch {
             if args.docs_directory.is_some() || args.parts.iter().any(|r| r.datasheet_url.is_some())
             {
                 return Err(ToolError::invalid(
-                    "Set docs to ensure to request datasheets.",
+                    "Set docs to ensure or extract to request datasheets.",
                 ));
             }
             None
@@ -317,7 +321,8 @@ impl Batch {
             let online = !matches!(self.args.cache, PartCache::Offline);
             let args = docs::SyncArgs {
                 download_missing: online,
-                ocr_missing: online,
+                extract_missing: matches!(self.args.docs, Some(DocsMode::Extract)),
+                ocr_missing: online && matches!(self.args.docs, Some(DocsMode::Ensure)),
                 details: true,
                 ..Default::default()
             };

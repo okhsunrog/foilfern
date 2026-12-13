@@ -2515,10 +2515,21 @@ rows such as the following.
 | LMR36510ADDAR | [PDF](docs/datasheets/lmr36510/lmr36510.pdf) | [OCR](docs/ocr/lmr36510.md) | [TI](https://www.ti.com/lit/ds/symlink/lmr36510.pdf) |
 ```
 
-For a new part, give a stable ID and a direct public PDF URL.
+For a new part, give a stable ID and a direct public PDF URL. API 77 adds
+local extraction for documents containing selectable text.
 
 ```json
-{"documents":[{"id":"lmr36510","parts":["LMR36510ADDAR"],"url":"https://www.ti.com/lit/ds/symlink/lmr36510.pdf"}],"download_missing":true,"ocr_missing":true,"max_ocr_pages":50}
+{"documents":[{"id":"lmr36510","parts":["LMR36510ADDAR"],"url":"https://www.ti.com/lit/ds/symlink/lmr36510.pdf"}],"download_missing":true,"extract_missing":true,"details":true}
+```
+
+Omit `download_missing` for local files and workspace cache only. When the
+original and all indexed pages are present, this same request performs no
+PDF extraction, download or OCR. To handle scans, inspect the pending pages
+first. A **separate** request can send just the missing pages to paid OCR
+when the host permits uploads.
+
+```json
+{"documents":[{"id":"lmr36510"}],"ocr_missing":true,"max_ocr_pages":5}
 ```
 
 - The default paths are `datasheets/<id>/<id>.pdf` and `ocr/<id>.md`.
@@ -2544,6 +2555,28 @@ For a new part, give a stable ID and a direct public PDF URL.
   direct PDF link. There is no general web search. Inspect `missing` for
   parts without sources and `details` for incomplete documents. Set
   `details:true` to include successful ones. Check `outcome` for partial work.
+- `extract_missing` uses Poppler's `pdftotext -layout` and `pdftoppm` from the
+  server's PATH. On NixOS the command can be prefixed with
+  `nix shell nixpkgs#poppler-utils --command`. Extraction writes literal
+  page text to the normal Markdown location
+  and a PNG of each newly extracted page to `<id>_images/page-NNN.png`
+  beside it. Additional runs use `ocr/<id>-text-<first>-<last>.md` to
+  preserve previous pages. Page numbers always refer to the original PDF.
+  Layout, fonts and text encoding can affect the result. Inspect the
+  linked image or original for symbols, tables and any critical dimensions.
+- `max_extract_pages` limits new local page renders across the call (1–500,
+  default 128). It requires `extract_missing`. A local scan reads the PDF
+  text layer once, then renders only missing pages with nonblank text, in
+  contiguous groups. `stats.extract_calls` counts document attempts and
+  `stats.extracted_pages` counts published pages. Both are separate from
+  `ocr_calls` and `ocr_pages`. Repeat the request if the budget ran out.
+- `details[].missing_page_count` and `missing_pages` give the total and
+  first 20 unindexed page numbers. `needs_ocr` means a completed local
+  pass found no text for the remaining pages. An unchanged document will
+  skip this scan on subsequent calls. Add pages manually or request OCR.
+  The two extraction flags are mutually exclusive. Missing executables,
+  malformed output or blank pages never trigger an upload. A text layer
+  containing only a page number can still count as nonblank.
 - `ocr_missing` requires the host to set a positive per-call
   `FOILFERN_DOCS_OCR_MAX_PAGES` and supply `MISTRAL_API_KEY` to the process.
   Only enable this for trusted projects and clients. The local
@@ -2559,15 +2592,17 @@ For a new part, give a stable ID and a direct public PDF URL.
   Otherwise `missing_images` signals a manual repair, avoiding new charges
   for already transcribed pages.
 
-`parts_acquire` accepts `docs:"ensure"` and an optional `docs_directory`.
-This requests downloads and host-enabled OCR for the batch, including
-failed CAD rows. Use `cache:"offline"` to forbid both. Supply a
+`parts_acquire` accepts `docs:"extract"` or `docs:"ensure"` and an optional
+`docs_directory`. Both allow PDF downloads for the batch, including failed
+CAD rows. `extract` uses local Poppler and never requests paid OCR.
+`ensure` requests host-enabled OCR. `cache:"offline"` forbids downloads
+and paid OCR and still allows explicit local extraction. Supply a
 `datasheet_url` per row when there is no project binding, cached MPN or
 device/component PDF resource. See `result.docs` independently of CAD
 readiness.
 
 ```json
-{"parts":[{"mpn":"LMR36510ADDAR","datasheet_url":"https://www.ti.com/lit/ds/symlink/lmr36510.pdf"}],"docs":"ensure"}
+{"parts":[{"mpn":"LMR36510ADDAR","datasheet_url":"https://www.ti.com/lit/ds/symlink/lmr36510.pdf"}],"docs":"extract"}
 ```
 
 `docs_query` reads only local files. Exact part bindings take priority over

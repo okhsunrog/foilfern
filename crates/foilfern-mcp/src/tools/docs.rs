@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::{ErrorKind, Session, ToolError, ToolOutput, ToolResult};
 
 mod catalog;
+mod extract;
 mod query;
 mod store;
 mod sync;
@@ -94,7 +95,12 @@ pub struct SyncArgs {
     pub documents: Vec<Source>,
     /// Allow missing public HTTPS PDFs to be fetched. Local files win.
     pub download_missing: bool,
-    /// Run the installed CLI on missing pages if enabled on the host.
+    /// Use local Poppler tools on PDFs with embedded text. Saves the original
+    /// page image alongside the text. Cannot be combined with ocr_missing.
+    pub extract_missing: bool,
+    /// Cap new local page renders across the call (1–500, default 128).
+    pub max_extract_pages: Option<u32>,
+    /// Run the installed Mistral CLI on missing pages if enabled on the host.
     pub ocr_missing: bool,
     /// Additional per-call cap (cannot raise the configured host limit).
     pub max_ocr_pages: Option<u32>,
