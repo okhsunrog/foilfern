@@ -712,7 +712,8 @@ fn workspace_library_tools() {
     let out = library::library_element(
         &session,
         LibraryElementArgs {
-            uuid: device["uuid"].as_str().unwrap().into(),
+            uuid: Some(device["uuid"].as_str().unwrap().into()),
+            uuids: None,
             kind: None,
         },
     )
@@ -743,7 +744,8 @@ fn workspace_library_tools() {
     let out = library::library_element(
         &session,
         LibraryElementArgs {
-            uuid: component,
+            uuid: Some(component),
+            uuids: None,
             kind: Some(LibKind::Component),
         },
     )
@@ -760,12 +762,35 @@ fn workspace_library_tools() {
     let err = library::library_element(
         &session,
         LibraryElementArgs {
-            uuid: "00000000-0000-4000-8000-000000000000".into(),
+            uuid: Some("00000000-0000-4000-8000-000000000000".into()),
+            uuids: None,
             kind: None,
         },
     )
     .unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
+
+    let batch = |args| library::library_element(&session, serde_json::from_value(args).unwrap());
+    let read = batch(json!({"uuids":[c["uuid"], d["uuid"]]})).unwrap();
+    assert_eq!(read.outcome, foilfern_mcp::outcome::Outcome::Complete);
+    assert_eq!(read.result, json!({"found":2,"failed":0,"elements":[c,d]}));
+    let read = batch(json!({"kind":"device","uuids":[c["uuid"], d["uuid"]]})).unwrap();
+    assert_eq!(read.outcome, foilfern_mcp::outcome::Outcome::Partial);
+    assert_eq!(read.result["found"], 1);
+    assert_eq!(read.result["failed"], 1);
+    assert_eq!(read.result["elements"][0]["uuid"], c["uuid"]);
+    assert_eq!(read.result["elements"][0]["error"]["kind"], "not_found");
+    assert_eq!(&read.result["elements"][1], d);
+    for bad in [
+        json!({}),
+        json!({"uuid":d["uuid"],"uuids":[c["uuid"]]}),
+        json!({"uuids":[]}),
+        json!({"uuids":[d["uuid"],d["uuid"]]}),
+        json!({"uuids":[c["uuid"],"malformed"]}),
+        json!({"uuids":vec![d["uuid"].clone();65]}),
+    ] {
+        assert_eq!(batch(bad).unwrap_err().kind, ErrorKind::InvalidArgument);
+    }
 
     // New project in the workspace: like upstream's wizard.
     let out = project::project_create(

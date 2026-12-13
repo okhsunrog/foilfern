@@ -91,9 +91,11 @@ pub struct LibrarySearchArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LibraryElementArgs {
-    /// UUID of the element.
-    pub uuid: String,
-    /// Kind of the element (default: detected).
+    /// UUID of one element. Use exactly one of uuid and uuids.
+    pub uuid: Option<String>,
+    /// Return details for 1 to 64 distinct UUIDs in request order.
+    pub uuids: Option<Vec<String>>,
+    /// Kind for all requested elements (default: detected per element).
     #[serde(default)]
     pub kind: Option<LibKind>,
 }
@@ -653,14 +655,7 @@ fn library_search_exact(session: &Session, args: LibrarySearchArgs) -> ToolResul
             ElementKind::Symbol => LibKind::Symbol,
             _ => continue,
         };
-        let mut detail = library_element(
-            session,
-            LibraryElementArgs {
-                uuid: uuid.to_string(),
-                kind: Some(kind),
-            },
-        )?
-        .result;
+        let mut detail = element(session, uuid, Some(kind))?.result;
         let parts: Vec<_> = detail["parts"]
             .as_array()
             .into_iter()
@@ -884,9 +879,43 @@ impl<'a> ElementSource<'a> {
 
 /// `library_element`.
 pub fn library_element(session: &Session, args: LibraryElementArgs) -> ToolResult<ToolOutput> {
-    let uuid = required_uuid(&args.uuid, "element")?;
+    let names = match (args.uuid, args.uuids) {
+        (Some(id), None) => return element(session, required_uuid(&id, "element")?, args.kind),
+        (None, Some(ids)) if (1..=64).contains(&ids.len()) => ids,
+        _ => return Err(ToolError::invalid("Supply uuid or 1 to 64 uuids.")),
+    };
+    let mut ids = Vec::with_capacity(names.len());
+    for name in names {
+        let uuid = required_uuid(&name, "element")?;
+        if ids.contains(&uuid) {
+            return Err(ToolError::invalid(format!("Duplicate element {uuid}.")));
+        }
+        ids.push(uuid);
+    }
+    let mut failed = 0;
+    let mut elements = Vec::with_capacity(ids.len());
+    for uuid in ids {
+        match element(session, uuid, args.kind) {
+            Ok(out) => elements.push(out.result),
+            Err(error) => {
+                failed += 1;
+                elements.push(json!({"uuid": uuid, "error": {
+                    "kind": error.kind, "message": error.message
+                }}));
+            }
+        }
+    }
+    let found = elements.len() - failed;
+    let out = ToolOutput::new(
+        format!("Read {found} library elements. {failed} failed."),
+        json!({"elements": elements, "found": found, "failed": failed}),
+    )?;
+    Ok(if failed == 0 { out } else { out.partial() })
+}
+
+fn element(session: &Session, uuid: Uuid, kind: Option<LibKind>) -> ToolResult<ToolOutput> {
     let src = ElementSource::new(session);
-    let kinds: Vec<LibKind> = match args.kind {
+    let kinds: Vec<LibKind> = match kind {
         Some(k) => vec![k],
         None => vec![
             LibKind::Component,

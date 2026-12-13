@@ -93,7 +93,8 @@ the next task merely because their last paragraph once said "next".
   in an empty workspace, including shared dependencies and referenced STEP
   files. Creation supports sparse ball grids, dimensioned lands, native
   symbol templates, separate paste apertures and a single transaction for
-  multiple reviewed parts. Batch component reads and guarded attributes feed
+  multiple reviewed parts. Ordered batch reads cover library elements and
+  project components. Guarded attributes feed
   repeatable native BOMs. Placement packs reference labels and reports
   rejected poses with named obstacles. Existing labels can move together
   under one final geometry check per side. Output jobs can produce a

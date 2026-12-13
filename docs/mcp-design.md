@@ -844,6 +844,15 @@ produces `outcome:partial`, including an all-failed batch. Successful native fil
 are retained and rescanned. A downloaded library can be listed under `installed`
 while its request is partial because a dependency failed; the dependency report
 must be checked before using it. A failed list fetch remains a tool error.
+
+`library_element` accepts one `uuid` or 1–64 distinct `uuids`. Use the latter
+for an ordered snapshot, e.g. `{"kind":"device","uuids":["<id1>","<id2>"]}`.
+An omitted `kind` allows mixed element kinds. Each row of `elements` has the
+same fields as a single lookup or the requested `uuid` with an `error` object.
+Check `found` and `failed`. Any lookup error yields `outcome:partial`. Empty,
+ambiguous, malformed or repeated selectors fail the whole call. Limit the
+selection when inspecting large footprints interactively.
+
 `part_import` (exactly one of `lcsc` or `mpn`,
 `cache: prefer_cache|offline|refresh`, `require_model`)
 acquires an exact supplier part into `SupplierParts.lplib` in the workspace's

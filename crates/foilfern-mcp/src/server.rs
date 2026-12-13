@@ -774,7 +774,7 @@ impl FoilfernMcp {
     #[tool(
         description = "Details of a library element: component signals, gates and symbol \
                        variants (pin to signal map); device pad to signal map, parts, package \
-                       footprints with pad positions and sizes; symbol pins."
+                       footprints with pad positions and sizes; symbol pins. Supply uuid for one or uuids for 1–64 ordered results with per-entry errors."
     )]
     async fn library_element(
         &self,
