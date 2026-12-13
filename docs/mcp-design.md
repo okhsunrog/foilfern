@@ -202,7 +202,7 @@ is no longer an accurate inventory. New operations should reuse domain services
 and batch inputs where appropriate rather than add aliases for existing behavior.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `77`, including isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `78`, including SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1438,7 +1438,10 @@ The builtin router connects coincident same-net round-rect SMT pads of a
 single footprint before grid routing. It uses the pad's copper layer and a
 native trace between the two pad UUIDs when the trace width fits within both
 pads. The saved trace preserves connectivity in LibrePCB. `trace_add` accepts
-the same connection when given both pad anchors.
+the same connection when given both pad anchors. It also accepts a centered
+via and an SMT pad in either order on the same net. The layer must meet
+both anchors. The trace width must fit the round-rect pad and the effective
+via diameter. A native zero-length trace records the two distinct anchors.
 The optional nonnegative `via_cost` expresses the cost of a layer change
 in equivalent millimeters of trace, with a default of 2 mm. The same
 preference is available in comparisons, regional routing and post-edit
@@ -1480,6 +1483,42 @@ candidate is checked against the original live board.
 Candidate validation reports new DRC warnings by identity as well as errors.
 Review warnings such as undersized drills before applying; warnings alone
 do not block a candidate.
+
+#### Escape SMT pads through vias
+
+API 78 adds `pad_fanouts` to `routing_copper_prepare` and the copper template
+in `routing_placement_compare`. To escape two pads on different nets, adapt
+the dimensions, pad references and net names in this example.
+
+```json
+{
+  "pad_fanouts": [{
+    "pads": ["U1.B2", "U1.B3"],
+    "drill": 0.1, "size": 0.3, "width": 0.2,
+    "exit": {"layer": "in2_cu", "offset": {"x": 0, "y": 1.1}}
+  }],
+  "route": {"nets": ["READY", "ENABLE"], "trace_width": 0.2}
+}
+```
+
+Each pad keeps its net and solder layer. The via is centered on the pad by
+default. Set `via_offset` in a group for a displaced via. The optional
+`exit.offset` is measured from that via. Both offsets use fixed board axes in
+mm, even on rotated or mirrored devices. The origins follow trial placements
+and earlier candidates. Omit `exit` to let a continuation choose the next
+layer and direction. An explicit exit must have nonzero length and use a
+different enabled copper layer. Each unique, connected SMT pad contributes
+one via and one pad link to the 512-edit limit, plus one trace for an exit.
+`copper.pad_fanouts` counts pads. The via and trace totals include these edits.
+
+Review `validation.unrouted_improvements` and measure each path from its
+actual pad with `routing_preview.trace_paths`. An accepted partial route
+can leave a pad open. Inspect the exported drill, copper, mask and paste
+geometry. A drill in a solderable land may require filling, capping and
+planarization. Confirm the process with the fabricator and assembler.
+The candidate does not change board rules or library apertures.
+
+#### Compare placements with routing
 
 `routing_placement_compare` accepts one or two explicitly authorized unlocked
 `targets`. Give each a list of absolute board `positions` and optional

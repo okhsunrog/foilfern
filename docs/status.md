@@ -133,6 +133,12 @@ the next task merely because their last paragraph once said "next".
   use a verified PDF, including diagrams with no text. Queries withhold
   changed figure previews. Paid OCR needs a separate
   opt-in, an external CLI and an explicit host page budget.
+- **SMT pad fanouts (2026-12-13, API 78)** —
+  [Route named pads through vias](mcp-design.md#escape-smt-pads-through-vias)
+  with an optional exit on another layer and builtin continuation. Trial
+  placement, explicit copper and continuation share one checked undo step.
+  Centered pad-to-via connections preserve both anchors across save and
+  reopen. The fabrication process and aperture design need separate review.
 - **Ball grid escape (2026-12-13, API 77)** —
   [Manufacturing profiles](mcp-design.md#board-manufacturing-profile) report
   blocked and zero-margin trace exits in square rings of round SMT pads.

@@ -1290,7 +1290,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Prepare explicit traces and through vias together as a checked routing candidate. Optionally replace existing traces by UUID and continue builtin routing for selected nets on the staged geometry. Traces can refer to new vias by label. Coordinates and dimensions are in millimeters. Review with routing_preview and apply in one undo step with routing_apply."
+        description = "Prepare explicit traces, through vias and pad_fanouts as a checked routing candidate. Escape named SMT pads through centered or offset vias with a short exit on another layer. Confirm via-in-pad fabrication separately. Optionally replace existing traces by UUID and continue builtin routing for selected nets. Traces can refer to new vias by label. Dimensions in mm. Review with routing_preview and apply in one undo step with routing_apply."
     )]
     async fn routing_copper_prepare(
         &self,

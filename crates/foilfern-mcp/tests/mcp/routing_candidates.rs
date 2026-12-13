@@ -156,6 +156,189 @@ fn explicit_escape_and_builtin_continuation_share_one_candidate() {
 }
 
 #[test]
+fn pad_fanouts_follow_trial_placements_and_keep_each_pad_on_its_net() {
+    use foilfern_mcp::tools::layout::board_get;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let before = board_value(&session);
+    let history = session.project().unwrap().editor.undo_stack().index();
+    let job = routing::prepare_copper_job(
+        &session,
+        args(json!({
+            "placements":[{"component":"R1","position":{"x":6,"y":10}}],
+            "pad_fanouts":[
+                {"pads":["R1.1","R1.2"],"drill":0.3,"size":0.7,"width":0.2,
+                 "exit":{"layer":"bot_cu","offset":{"x":1,"y":0}}},
+                {"pads":["R2.1","R2.2"],"drill":0.3,"size":0.7,"width":0.2,
+                 "via_offset":{"x":-1.5,"y":0},
+                 "exit":{"layer":"bot_cu","offset":{"x":-1,"y":0}}}
+            ],
+            "route":{"nets":["A","B"],"layers":["bot_cu"],"trace_width":0.2}
+        })),
+    )
+    .unwrap();
+    let trial = routing::run_job(job).unwrap();
+    let prepared = routing::finish_prepare(&mut session, trial).unwrap();
+    assert!(prepared.warnings.iter().any(|w| w.contains("via-in-pad")));
+    let candidate = prepared.result;
+    assert_eq!(board_value(&session), before);
+    assert_eq!(candidate["validation"]["acceptable"], true, "{candidate:#}");
+    assert_eq!(
+        candidate["validation"]["after"]["unrouted"], 0,
+        "{candidate:#}"
+    );
+    assert_eq!(candidate["copper"]["pad_fanouts"], 4);
+    assert_eq!(candidate["copper"]["vias"], 4);
+    assert_eq!(candidate["copper"]["trace_segments"], 8);
+    routing::routing_apply(
+        &mut session,
+        args(json!({"candidate":candidate["candidate"]})),
+    )
+    .unwrap();
+    let after = board_get(&session, Default::default()).unwrap().result;
+    assert_eq!(after["air_wires"], json!([]));
+    for net in ["A", "B"] {
+        let vias = after["vias"].as_array().unwrap();
+        for x in [6.0, 13.5] {
+            assert!(
+                vias.iter()
+                    .any(|v| v["net"] == net && v["position"]["x"] == x)
+            );
+        }
+        assert!(after["traces"].as_array().unwrap().iter().any(|t| {
+            t["net"] == net
+                && t["layer"] == "top_cu"
+                && t["width"] == 0.2
+                && t["from"]["position"]["x"] == 6.0
+                && t["from"]["position"] == t["to"]["position"]
+        }));
+    }
+    assert_eq!(
+        session.project().unwrap().editor.undo_stack().index(),
+        history + 1
+    );
+    write::undo_redo(&mut session, Default::default(), false).unwrap();
+    assert_eq!(board_value(&session), before);
+    write::undo_redo(&mut session, Default::default(), true).unwrap();
+    let path = session.project().unwrap().file_path();
+    project::project_save(&mut session, Default::default()).unwrap();
+    project::project_close(&mut session, Default::default()).unwrap();
+    project::project_open(&mut session, args(json!({"path":path}))).unwrap();
+    assert_eq!(
+        board_get(&session, Default::default()).unwrap().result,
+        after
+    );
+}
+
+#[test]
+fn pad_fanout_checks_ambiguous_edits_and_layer_geometry_without_touching_the_board() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = board_session(temp.path());
+    let before = board_value(&session);
+    let group = json!({"pads":["R1.1"],"drill":0.3,"size":0.7,"width":0.2});
+    for (field, value, message) in [
+        ("pads", json!([]), "at least one"),
+        (
+            "pads",
+            json!(["R1.1",{"component":"R1","pad":"1"}]),
+            "only one fanout",
+        ),
+        ("pads", json!(vec!["R1.1"; 257]), "512"),
+        ("pads", json!(["R1.missing"]), "does not exist"),
+        ("size", json!(0.3), "exceed"),
+        ("width", json!(0.71), "contain the trace"),
+        (
+            "exit",
+            json!({"layer":"top","offset":{"x":1,"y":0}}),
+            "different enabled",
+        ),
+        (
+            "exit",
+            json!({"layer":"in1_cu","offset":{"x":1,"y":0}}),
+            "different enabled",
+        ),
+        (
+            "exit",
+            json!({"layer":"bottom","offset":{"x":0,"y":0}}),
+            "nonzero",
+        ),
+    ] {
+        let mut bad = group.clone();
+        bad[field] = value;
+        let request = json!({"pad_fanouts":[bad]});
+        let error = match routing::prepare_copper_job(&session, args(request)) {
+            Ok(job) => routing::run_job(job).unwrap_err().to_string(),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains(message), "{error}");
+    }
+    let job = routing::prepare_copper_job(&session, args(json!({"pad_fanouts":[group]}))).unwrap();
+    let trial = routing::run_job(job).unwrap();
+    assert_eq!(trial.info().validation.after.unrouted, 2);
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
+fn centered_via_links_check_both_anchors_and_allow_reverse_order() {
+    use foilfern_mcp::tools::layout::board_get;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let original = board_get(&session, Default::default()).unwrap().result;
+    let r1 = original["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|dev| dev["designator"] == "R1")
+        .unwrap();
+    let pad = r1["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["net"] == "A")
+        .unwrap();
+    let via = board_edit::via_add(
+        &mut session,
+        args(json!({
+            "net":"A","position":pad["position"]
+        })),
+    )
+    .unwrap()
+    .result["uuid"]
+        .clone();
+    let before = board_value(&session);
+    for patch in [
+        json!({"width":1.8}),
+        json!({"layer":"bot_cu"}),
+        json!({"net":"B"}),
+        json!({"to":via}),
+        json!({"to":pad["position"]}),
+    ] {
+        let mut input = json!({"from":via,"to":"R1.1","width":0.2});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(
+            board_edit::trace_add(&mut session, args(input)).is_err(),
+            "{patch}"
+        );
+        assert_eq!(board_value(&session), before);
+    }
+    board_edit::trace_add(
+        &mut session,
+        args(json!({"from":via,"to":"R1.1","width":0.2})),
+    )
+    .unwrap();
+    let board = board_get(&session, Default::default()).unwrap().result;
+    let trace = &board["traces"][0];
+    assert_eq!(trace["net"], "A");
+    assert_eq!(trace["from"]["position"], pad["position"]);
+    assert_eq!(trace["to"]["position"], pad["position"]);
+}
+
+#[test]
 fn board_get_reports_effective_dimensions_for_automatic_vias() {
     use foilfern_mcp::tools::layout::board_get;
 

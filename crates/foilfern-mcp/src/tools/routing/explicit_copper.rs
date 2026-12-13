@@ -1,11 +1,11 @@
 //! MCP arguments for a checked batch of explicit copper.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use foilfern_core::project::{BoardId, Project};
 use foilfern_editor::commands::{AddVia, Autoroute, NetRef};
 use foilfern_editor::routing_service::{
-    CopperEndpoint, CopperPlan, PlannedPlacement, PlannedTrace, RoutingJob,
+    CopperEndpoint, CopperPlan, PlannedPadFanout, PlannedPlacement, PlannedTrace, RoutingJob,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use super::{RoutingEditRouteArgs, board_edit, candidate_id, routing_error, write
 use crate::error::{ToolError, ToolResult};
 use crate::resolve;
 use crate::session::Session;
+use crate::tools::trace_path::{PadAddress, footprint_pad_id};
 use crate::units::{PointMm, angle};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -27,6 +28,10 @@ pub struct RoutingCopperArgs {
     /// Through vias. Labels may be used by traces in the same request.
     #[serde(default)]
     pub vias: Vec<PlannedViaArg>,
+    /// Escape SMT pads through vias. Each pad uses two edits plus one for an
+    /// optional exit. Check fabrication and assembly support for vias in pads.
+    #[serde(default)]
+    pub pad_fanouts: Vec<PadFanoutArg>,
     /// Explicit same-layer paths, with optional corners in board mm.
     #[serde(default)]
     pub traces: Vec<PlannedTraceArg>,
@@ -42,6 +47,32 @@ pub struct RoutingCopperArgs {
     /// Continue builtin routing on the staged copper for these explicit target nets.
     pub route: Option<RoutingEditRouteArgs>,
     pub expected_revision: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PadFanoutArg {
+    /// Unique connected SMT pads, e.g. ["U1.B2", "U1.B3"]. Each keeps its own net.
+    pub pads: Vec<PadAddress>,
+    /// Via center relative to each pad in board mm. Omit for a centered via in pad.
+    pub via_offset: Option<PointMm>,
+    /// Optional exit trace. Omit to let the builtin continuation pick a path.
+    pub exit: Option<PadFanoutExitArg>,
+    /// Through drill diameter in mm.
+    pub drill: f64,
+    /// Via copper diameter in mm.
+    pub size: f64,
+    /// Width in mm of both the pad link and any escape trace.
+    pub width: f64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PadFanoutExitArg {
+    /// Enabled copper layer different from the pad layer.
+    pub layer: String,
+    /// Nonzero board-axis offset from via center to escape endpoint in mm.
+    pub offset: PointMm,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -106,6 +137,7 @@ pub fn prepare_copper_job(session: &Session, args: RoutingCopperArgs) -> ToolRes
         .transpose()?;
     let (plan, route) = args.into_plan(project, board)?;
     if plan.vias.is_empty()
+        && plan.pad_fanouts.is_empty()
         && plan.traces.is_empty()
         && plan.remove_vias.is_empty()
         && plan.remove_traces.is_empty()
@@ -129,6 +161,11 @@ impl RoutingCopperArgs {
     ) -> ToolResult<(CopperPlan, Option<Autoroute>)> {
         let args = self;
         let total = args.vias.len()
+            + args
+                .pad_fanouts
+                .iter()
+                .map(|g| g.pads.len() * (2 + usize::from(g.exit.is_some())))
+                .sum::<usize>()
             + args.traces.len()
             + args.remove_traces.len()
             + args.remove_vias.len()
@@ -140,8 +177,50 @@ impl RoutingCopperArgs {
                 .sum::<usize>();
         if total > 512 {
             return Err(ToolError::invalid(
-                "Supply at most 512 placements, vias, traces, removals and intermediate points combined.",
+                "Supply at most 512 placements, vias, traces, removals and intermediate points combined. Each fanout pad counts as two plus one for an optional exit.",
             ));
+        }
+        let mut pad_fanouts = Vec::new();
+        let mut seen = BTreeSet::new();
+        for group in args.pad_fanouts {
+            if group.pads.is_empty() {
+                return Err(ToolError::invalid(
+                    "Supply at least one pad per fanout group.",
+                ));
+            }
+            let native_board = project
+                .board(board)
+                .ok_or_else(|| ToolError::not_found("Candidate board is missing."))?;
+            let via_offset = group
+                .via_offset
+                .map(PointMm::to_point)
+                .transpose()?
+                .unwrap_or_default();
+            let exit = group
+                .exit
+                .map(|e| -> ToolResult<_> {
+                    Ok((board_edit::copper_layer(&e.layer)?, e.offset.to_point()?))
+                })
+                .transpose()?;
+            let drill = board_edit::positive(group.drill, "drill")?;
+            let size = board_edit::positive(group.size, "size")?;
+            let width = board_edit::positive(group.width, "width")?;
+            for address in group.pads {
+                let pad = footprint_pad_id(project, native_board, &address)?;
+                if !seen.insert(pad) {
+                    return Err(ToolError::invalid(
+                        "Supply only one fanout per footprint pad.",
+                    ));
+                }
+                pad_fanouts.push(PlannedPadFanout {
+                    pad,
+                    via_offset,
+                    exit,
+                    drill,
+                    size,
+                    width,
+                });
+            }
         }
         let route = args
             .route
@@ -237,6 +316,7 @@ impl RoutingCopperArgs {
                 remove_traces,
                 remove_vias,
                 placements,
+                pad_fanouts,
                 vias,
                 traces,
             },

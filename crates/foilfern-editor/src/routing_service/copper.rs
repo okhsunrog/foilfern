@@ -2,8 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use foilfern_core::project::{BoardId, ComponentInstanceId};
+use foilfern_core::project::{BoardId, ComponentInstanceId, Project};
 use foilfern_core::types::{Angle, Layer, Point, PositiveLength, Uuid};
+use foilfern_i18n::tr;
 
 use crate::commands::{
     AddTrace, AddVia, Autoroute, BoardSelection, MoveDevice, NetRef, TraceEndpoint, resolve_board,
@@ -49,19 +50,127 @@ pub struct PlannedPlacement {
     pub rotation: Option<Angle>,
 }
 
+/// One SMT pad, a through via and an optional exit on another copper layer.
+/// Offsets are board-axis vectors from the pad and the via respectively.
+#[derive(Debug, Clone)]
+pub struct PlannedPadFanout {
+    pub pad: (ComponentInstanceId, Uuid),
+    pub via_offset: Point,
+    pub exit: Option<(Layer, Point)>,
+    pub drill: PositiveLength,
+    pub size: PositiveLength,
+    pub width: PositiveLength,
+}
+
+impl PlannedPadFanout {
+    /// Resolve against the trial board after any base candidate and placements.
+    fn expand(
+        &self,
+        project: &Project,
+        board_id: BoardId,
+        vias: &mut Vec<AddVia>,
+        traces: &mut Vec<PlannedTrace>,
+    ) -> Result<()> {
+        let board = resolve_board(project, Some(board_id))?;
+        let (component, pad) = self.pad;
+        let view = board
+            .device(component)
+            .ok_or_else(|| Error::not_found("Device", component))?
+            .pad(&pad, project.library(), project.circuit())?
+            .ok_or_else(|| Error::not_found("Pad", pad))?;
+        let net = view.net().ok_or(Error::PadNotConnected)?;
+        if view.properties().is_tht() {
+            return Err(Error::InvalidArgument(tr!(
+                "librepcb::editor::BoardEditorState_DrawTrace",
+                "Pad fanout requires an SMT pad."
+            )));
+        }
+        if self.size <= self.drill {
+            return Err(Error::InvalidArgument(tr!(
+                "librepcb::editor::BoardEditorState_AddVia",
+                "Pad fanout via size must exceed its drill diameter."
+            )));
+        }
+        let translated = |origin: Point, offset: Point| -> Result<Point> {
+            let overflow = || {
+                Error::InvalidArgument(tr!(
+                    "librepcb::editor::BoardEditorState_DrawTrace",
+                    "Pad fanout coordinate out of range."
+                ))
+            };
+            Ok(Point::from_nm(
+                origin
+                    .x
+                    .to_nm()
+                    .checked_add(offset.x.to_nm())
+                    .ok_or_else(overflow)?,
+                origin
+                    .y
+                    .to_nm()
+                    .checked_add(offset.y.to_nm())
+                    .ok_or_else(overflow)?,
+            ))
+        };
+        let position = translated(view.position(), self.via_offset)?;
+        let via = CopperEndpoint::NewVia(vias.len());
+        vias.push(AddVia {
+            board: Some(board_id),
+            position,
+            net: Some(NetRef::Id(net)),
+            start_layer: None,
+            end_layer: None,
+            drill_diameter: Some(self.drill),
+            size: Some(self.size),
+            exposure: None,
+        });
+        let link = |start, end, layer| PlannedTrace {
+            start,
+            end,
+            layer: Some(layer),
+            width: Some(self.width),
+            points: Vec::new(),
+            net: None,
+        };
+        traces.push(link(
+            CopperEndpoint::Existing(TraceEndpoint::FootprintPad { component, pad }),
+            via.clone(),
+            view.solder_layer(),
+        ));
+        if let Some((layer, offset)) = self.exit {
+            if layer == view.solder_layer()
+                || !board.copper_layers().contains(&layer)
+                || offset.is_origin()
+            {
+                return Err(Error::InvalidArgument(tr!(
+                    "librepcb::editor::BoardEditorState_DrawTrace",
+                    "Pad fanout requires a nonzero exit on a different enabled copper layer."
+                )));
+            }
+            let exit = translated(position, offset)?;
+            traces.push(link(
+                via,
+                CopperEndpoint::Existing(TraceEndpoint::Point(exit)),
+                layer,
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CopperPlan {
     pub board: BoardId,
     pub remove_traces: BTreeSet<Uuid>,
     pub remove_vias: BTreeSet<Uuid>,
     pub placements: Vec<PlannedPlacement>,
+    pub pad_fanouts: Vec<PlannedPadFanout>,
     pub vias: Vec<AddVia>,
     pub traces: Vec<PlannedTrace>,
 }
 
 impl CopperPlan {
     pub(super) fn run(
-        self,
+        mut self,
         sandbox: &mut ProjectEditor,
     ) -> std::result::Result<(Vec<Uuid>, usize), RoutingError> {
         let removed: BTreeSet<_> = self
@@ -129,6 +238,14 @@ impl CopperPlan {
                 locked: None,
             })?;
         }
+        for fanout in self.pad_fanouts {
+            fanout.expand(
+                sandbox.project(),
+                self.board,
+                &mut self.vias,
+                &mut self.traces,
+            )?;
+        }
         let mut vias = Vec::with_capacity(self.vias.len());
         for mut via in self.vias {
             via.board = Some(self.board);
@@ -160,6 +277,7 @@ pub(super) struct PlanCounts {
     removed_traces: usize,
     removed_vias: Option<usize>,
     placements: Option<usize>,
+    pad_fanouts: Option<usize>,
 }
 
 impl From<&CopperPlan> for PlanCounts {
@@ -168,6 +286,7 @@ impl From<&CopperPlan> for PlanCounts {
             removed_traces: plan.remove_traces.len(),
             removed_vias: (!plan.remove_vias.is_empty()).then_some(plan.remove_vias.len()),
             placements: (!plan.placements.is_empty()).then_some(plan.placements.len()),
+            pad_fanouts: (!plan.pad_fanouts.is_empty()).then_some(plan.pad_fanouts.len()),
         }
     }
 }
@@ -207,6 +326,7 @@ pub(super) fn finish_copper(
             removed_traces: counts.removed_traces,
             removed_vias: counts.removed_vias,
             placements: counts.placements,
+            pad_fanouts: counts.pad_fanouts,
             vias,
             trace_segments,
         },

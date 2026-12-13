@@ -10,8 +10,9 @@ use foilfern_editor::commands::{
     Autoroute, ConnectLocalVia, NetRef, PadNeckDown, RoutingOrder, StitchPlaneIsland,
 };
 use foilfern_editor::routing_service::{
-    RegionalRoutingRequest, RoutingCandidate, RoutingCandidateInfo, RoutingComparisonJob,
-    RoutingError, RoutingJob, RoutingTrial, RoutingTrials, StagedRoutingRequest,
+    RegionalRoutingRequest, RoutingCandidate, RoutingCandidateDetails, RoutingCandidateInfo,
+    RoutingComparisonJob, RoutingError, RoutingJob, RoutingTrial, RoutingTrials,
+    StagedRoutingRequest,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -610,6 +611,13 @@ pub fn finish_comparison(session: &mut Session, trials: RoutingTrials) -> ToolRe
 
 fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<ToolOutput> {
     let mut out = ToolOutput::new(summary, info)?;
+    if let RoutingCandidateDetails::Copper { copper, .. } = &info.details
+        && copper.pad_fanouts.is_some()
+    {
+        out = out.warn(
+            "Inspect fanout drills, mask and paste openings. For via-in-pad, confirm filling, capping and land geometry with the manufacturer. DRC does not verify these processes.",
+        );
+    }
     if !info.validation.acceptable || info.validation.after.unrouted > 0 {
         out = out.partial();
     }

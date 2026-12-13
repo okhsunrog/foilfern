@@ -34,7 +34,7 @@ mod staged;
 pub use comparison::{
     RoutingComparison, RoutingComparisonJob, RoutingTrial, RoutingTrials, TracePreference,
 };
-pub use copper::{CopperEndpoint, CopperPlan, PlannedPlacement, PlannedTrace};
+pub use copper::{CopperEndpoint, CopperPlan, PlannedPadFanout, PlannedPlacement, PlannedTrace};
 pub use placement::{
     PlacementComparison, PlacementJob, PlacementRequest, PlacementResults, PlacementSearchStatus,
     PlacementSites, PlacementTarget, PlacementTrace, PlacementVia,
@@ -139,6 +139,9 @@ pub struct CopperAddition {
     pub removed_vias: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placements: Option<usize>,
+    /// Number of SMT pads escaped by this edit, also included in via/trace counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pad_fanouts: Option<usize>,
     pub vias: usize,
     pub trace_segments: usize,
 }

@@ -25,7 +25,7 @@ use foilfern_core::library::org::BoardDesignRuleCheckSettings;
 use foilfern_core::project::board::{
     BoardDesignRules, BoardHoleData, BoardItem, BoardItemKind, BoardNetSegment,
     BoardNetSegmentSplitter, BoardPlane, BoardPolygonData, BoardSegmentElements, BoardSettings,
-    BoardStrokeTextData, BoardZoneData, FootprintPadView, PlaneConnectStyle,
+    BoardStrokeTextData, BoardZoneData, FootprintPadView, PlaneConnectStyle, ViaView,
 };
 use foilfern_core::project::{
     BoardId, BoardMutation, BoardNetSegmentRef, ComponentInstanceId, DeviceRef, Mutation,
@@ -689,7 +689,25 @@ impl Command for AddTrace {
         };
 
         if positions.len() == 1 {
-            let valid = match (a.anchor, b.anchor) {
+            // A native zero-length trace joins two different anchors. Its disk
+            // must fit both copper outlines, including inherited via sizes.
+            let contains_pad = |device, id| -> Result<bool> {
+                let device = b_ref
+                    .device(ComponentInstanceId(device))
+                    .ok_or_else(|| Error::not_found("Device", device))?;
+                Ok(device
+                    .pad(&id, p.library(), p.circuit())?
+                    .is_some_and(|pad| {
+                        pad.solder_layer() == layer
+                            && centered_smt_diameter(&pad).is_some_and(|diameter| width <= diameter)
+                    }))
+            };
+            let (start, end) = if matches!(a.anchor, Some(TraceAnchor::Via(_))) {
+                (b, a)
+            } else {
+                (a, b)
+            };
+            let valid = match (start.anchor, end.anchor) {
                 (
                     Some(TraceAnchor::FootprintPad { device, pad: first }),
                     Some(TraceAnchor::FootprintPad {
@@ -697,27 +715,25 @@ impl Command for AddTrace {
                         pad: second,
                     }),
                 ) if device == second_device => {
-                    let device = b_ref
-                        .device(ComponentInstanceId(device))
-                        .ok_or_else(|| Error::not_found("Device", device))?;
-                    let mut valid = true;
-                    for id in [first, second] {
-                        valid &= device
-                            .pad(&id, p.library(), p.circuit())?
-                            .is_some_and(|pad| {
-                                pad.solder_layer() == layer
-                                    && centered_smt_diameter(&pad)
-                                        .is_some_and(|diameter| width <= diameter)
-                            });
-                    }
-                    valid
+                    contains_pad(device, first)? && contains_pad(device, second)?
+                }
+                (Some(TraceAnchor::FootprintPad { device, pad }), Some(TraceAnchor::Via(id))) => {
+                    let via = end
+                        .segment
+                        .and_then(|segment| b_ref.net_segment(segment))
+                        .and_then(|segment| segment.vias().get(&id))
+                        .ok_or_else(|| Error::not_found("Via", id))?;
+                    via.is_on_layer(layer)
+                        && contains_pad(device, pad)?
+                        && width <= ViaView::new(via, b_ref, net, p.circuit())?.size()
                 }
                 _ => false,
             };
             if !valid {
-                return Err(Error::InvalidArgument(
-                    "Coincident endpoints require two SMT pads of one footprint whose copper contains the trace on the selected layer.".into(),
-                ));
+                return Err(Error::InvalidArgument(tr!(
+                    "librepcb::editor::BoardEditorState_DrawTrace",
+                    "Coincident endpoints require two SMT pads of one footprint or an SMT pad and a via. Both must contain the trace on the selected layer."
+                )));
             }
             // Preserve both anchors in the native net segment.
             positions.push(b.position);
