@@ -23,6 +23,7 @@ use crate::result::{
 use crate::search::{DirFactors, NEUTRAL, Query, STEP, Search, SearchFailure, TURN_45};
 
 mod local_via;
+mod pad_exit;
 pub use local_via::{
     LocalViaBridge, LocalViaSite, find_escape_vias, find_local_via, find_spaced_escape_vias,
 };
@@ -1065,6 +1066,34 @@ impl<'p> Router<'p> {
                 }
             }
         }
+        // A lower tier cannot rip up critical routes. In escape recovery
+        // make that restriction visible to both A* and its reverse probe.
+        // Rasterize the actual items because overlapping inflated routes
+        // may have lost their individual owners in the merged map.
+        let mut fixed_traces = std::borrow::Cow::Borrowed(map.fixed.as_slice());
+        let mut fixed_vias = std::borrow::Cow::Borrowed(via_map.fixed.as_slice());
+        if soft
+            && self.problem.rules.pad_escape
+            && self.problem.rules.detour_search
+            && !self.problem.rules.critical_nets.is_empty()
+            && !self.is_critical(wire.net)
+        {
+            for item in self
+                .items
+                .iter()
+                .filter(|item| item.route.is_some() && self.is_critical(item.net))
+            {
+                rasterize_trace_item(
+                    &self.grid,
+                    fixed_traces.to_mut(),
+                    &self.layer_bits,
+                    item,
+                    h as f64,
+                    nm(clearance),
+                );
+                rasterize_via_item(&self.grid, fixed_vias.to_mut(), item, nm(clearance));
+            }
+        }
         let query = Query {
             grid: &self.grid,
             layers: self.routing.len(),
@@ -1073,9 +1102,9 @@ impl<'p> Router<'p> {
             } else {
                 0
             },
-            trace_fixed: &map.fixed,
+            trace_fixed: &fixed_traces,
             trace_routes: &map.routes,
-            via_fixed: &via_map.fixed,
+            via_fixed: &fixed_vias,
             via_routes: &via_map.routes,
             region: self.net_region(wire.net).map(|region| {
                 (
@@ -1312,8 +1341,9 @@ impl<'p> Router<'p> {
         if !contested.is_empty()
             && let Some(history) = &mut self.congestion
         {
+            let previous = history.used_tiles();
             history.record(contested);
-            self.stats.congestion_tiles = history.used_tiles();
+            self.stats.congestion_tiles += history.used_tiles() - previous;
         }
         (Ok(()), ripped)
     }
@@ -1617,11 +1647,12 @@ impl<'p> Router<'p> {
             .collect()
     }
 
-    pub fn run(
+    fn run_pass(
         mut self,
         progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
         stop: &dyn Fn() -> bool,
-    ) -> RoutingResult {
+        reservations: Vec<Item>,
+    ) -> (RoutingResult, bool) {
         let problem = self.problem;
         let policy = match problem.rules.order {
             RoutingOrder::Auto if problem.rules.pad_escape => RoutingOrder::ConstrainedFirst,
@@ -1666,20 +1697,38 @@ impl<'p> Router<'p> {
                 .then_with(|| x.cmp(&y))
         });
 
+        // Preserve the exact order computed on the original board. Temporary
+        // via sites only affect geometry during the critical tier.
+        let mut reserved: Vec<_> = reservations
+            .into_iter()
+            .map(|item| self.items.insert(item))
+            .collect();
+        if !reserved.is_empty() {
+            self.trace_maps.clear();
+            self.via_maps.clear();
+        }
         let mut failures = vec![AttemptFailures::default(); self.wires.len()];
         let mut soft_tries = vec![0u32; self.wires.len()];
         let max = self.problem.rules.max_rip_ups;
         let mut queue: VecDeque<usize> = order.iter().copied().collect();
-        let mut failed: Vec<usize> = Vec::new();
+        let mut failed = Vec::new();
         let mut cancelled = false;
         while let Some(w) = queue.pop_front() {
             if stop() || self.report(progress).is_break() {
                 cancelled = true;
                 break;
             }
+            if !reserved.is_empty() && !self.is_critical(self.wires[w].net) {
+                for index in reserved.drain(..) {
+                    self.items.remove(index);
+                }
+                self.trace_maps.clear();
+                self.via_maps.clear();
+            }
             if self.wire_route[w].is_some() || self.is_connected(w) {
                 continue;
             }
+            let state = (w, self.routes.len(), self.stats.rip_ups);
             match self.try_route(w, false, &mut failures[w].frontier, stop).0 {
                 Ok(()) => {
                     failures[w] = AttemptFailures::default();
@@ -1687,7 +1736,7 @@ impl<'p> Router<'p> {
                 }
                 Err(UnroutedReason::NoAccess) => {
                     failures[w].strict = Some(UnroutedReason::NoAccess);
-                    failed.push(w);
+                    failed.push(state);
                     continue;
                 }
                 Err(UnroutedReason::Cancelled) => {
@@ -1712,11 +1761,16 @@ impl<'p> Router<'p> {
                     Err(reason) => failures[w].soft = Some(reason),
                 }
             }
-            failed.push(w);
+            failed.push(state);
         }
         // Retry failed wires once, the situation may have changed.
         if !cancelled {
-            for &w in &failed {
+            for &(w, commits, removals) in &failed {
+                // Both counters are monotone. With no change since the
+                // strict attempt its deterministic search would be identical.
+                if commits == self.routes.len() && removals == self.stats.rip_ups {
+                    continue;
+                }
                 if stop() || self.report(progress).is_break() {
                     cancelled = true;
                     break;
@@ -1734,7 +1788,7 @@ impl<'p> Router<'p> {
             }
         }
         self.verify_all(&mut failures);
-        self.into_result(&failures, cancelled)
+        (self.into_result(&failures, cancelled), cancelled)
     }
 
     fn report(&self, progress: &mut dyn FnMut(Progress) -> ControlFlow<()>) -> ControlFlow<()> {
@@ -2013,7 +2067,9 @@ mod tests {
         for w in ripped {
             assert!(!router.is_connected(w));
         }
-        let result = router.run(&mut |_| ControlFlow::Continue(()), &|| false);
+        let result = router
+            .run(&mut |_| ControlFlow::Continue(()), &|| false)
+            .unwrap();
         assert!(result.is_complete());
     }
 }

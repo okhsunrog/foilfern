@@ -40,7 +40,10 @@
 //!    [`max_rip_ups`](RoutingRules::max_rip_ups) times, which guarantees
 //!    termination. Optional congestion history steers later soft searches
 //!    away from grid tiles contested by earlier successful rip-ups.
-//!    Failed wires get a final retry at the end.
+//!    Retry a failed wire after the queue changes copper. With both
+//!    pad escape and detour search enabled, one blocked signal may get
+//!    a separate pass reserving its pad exit vias during the critical tier.
+//!    Retain that pass only if the set of open connections strictly shrinks.
 //! 5. **Simplification.** Collinear steps are merged, then points are
 //!    removed greedily where a direct 45°/90° segment is free (checked
 //!    exactly).
@@ -113,7 +116,7 @@ pub fn route_with_control(
     mut progress: impl FnMut(Progress) -> ControlFlow<()>,
     cancelled: impl Fn() -> bool,
 ) -> Result<RoutingResult> {
-    Ok(router::Router::new(problem)?.run(&mut progress, &cancelled))
+    router::Router::new(problem)?.run(&mut progress, &cancelled)
 }
 
 /// An indexed input object blocking a local clearance probe.

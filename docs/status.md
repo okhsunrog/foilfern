@@ -363,6 +363,10 @@ The editor owns one `RoutingService` per open project; MCP is its transport.
 - Rip-up checks indirect dependencies when a branch starts on a terminal
   reachable only through an earlier route. In the two empty charger cases
   the search and saved-board counts now agree per net.
+- A blocked signal can reserve temporary via sites for one priority-first
+  retry with pad escape and detour search enabled. The grid checks that all
+  previously successful terminal pairs stay connected. Repeating an
+  unchanged failed strict search is skipped.
 
 - Detached preparation, exact paginated mutation preview, revision/context-bound
   apply, discard and one undo step. Storage holds at most eight candidates and

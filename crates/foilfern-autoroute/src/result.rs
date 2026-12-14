@@ -150,6 +150,12 @@ pub struct RoutingStats {
     pub searches: usize,
     /// Strict fallback searches using obstacle-aware distances.
     pub detour_searches: usize,
+    /// Isolated pad-exit searches against the original geometry.
+    pub exit_probes: usize,
+    /// Priority-first passes repeated with temporary exit sites.
+    pub exit_retries: usize,
+    /// Repeated passes retained after checking all existing connections.
+    pub exit_recoveries: usize,
     /// Number of routes ripped up for rerouting.
     pub rip_ups: usize,
     /// Trace-layer and via tiles recorded as contested by successful rip-up.

@@ -426,6 +426,12 @@ cannot rip up copper generated for a critical net in the same run.
 These are ordering and protection rules; critical connectivity still
 needs to be checked on the candidate.
 
+When detour search and pad escape are both enabled, a failed connection
+blocked by generated copper may trigger one new priority-first pass.
+The [exit probe](mcp-design.md#routing-candidates) reserves up to two via
+sites during the critical tier. It never advances an ordinary signal
+ahead of that tier. Rejected trials leave the original result intact.
+
 Plan interacting LQFP fanouts jointly when the order alone is not enough.
 Add local refinement for paths that need more than one bend, and compare
 candidate exits that overlap geometrically even when their grid nodes

@@ -1464,6 +1464,18 @@ when a [bounded reverse probe](mcp-routing-reliability.md#early-detection-of-iso
 proves that every destination is isolated on the current grid. No option
 is needed. The optional `detour_search` distance-field retry is separate.
 
+With both `pad_escape` and `detour_search` enabled, a lower tier treats
+generated critical routes as fixed obstacles during rip-up search. On
+multilayer boards one blocked signal may trigger an isolated path probe
+against the original board. At most the two vias nearest the pad ends of
+that path can be held clear while the critical tier runs again. The probe
+adds no actual copper. The router releases the sites before the ordinary
+tier, keeps the original order and accepts a retry only when the set of
+unresolved requests and terminal pairs strictly shrinks. The subsequent
+plane, connectivity and DRC checks still decide whether the patch can be
+applied. Nonzero `effort.exit_probes`, `exit_retries` and `exit_recoveries`
+count probes, extra passes and accepted search results respectively.
+
 The builtin router connects coincident same-net round-rect SMT pads of a
 single footprint before grid routing. It uses the pad's copper layer and a
 native trace between the two pad UUIDs when the trace width fits within both

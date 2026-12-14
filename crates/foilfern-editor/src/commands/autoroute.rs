@@ -361,6 +361,12 @@ pub struct RoutingEffort {
     pub searches: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub detour_searches: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub exit_probes: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub exit_retries: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub exit_recoveries: usize,
     pub rip_ups: usize,
     pub congestion_tiles: usize,
 }
@@ -492,6 +498,9 @@ impl Autoroute {
             effort: RoutingEffort {
                 searches: result.stats.searches,
                 detour_searches: result.stats.detour_searches,
+                exit_probes: result.stats.exit_probes,
+                exit_retries: result.stats.exit_retries,
+                exit_recoveries: result.stats.exit_recoveries,
                 rip_ups: result.stats.rip_ups,
                 congestion_tiles: result.stats.congestion_tiles,
             },

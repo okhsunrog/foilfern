@@ -223,6 +223,30 @@ These are individual measurements on the partial board. They do not
 establish that an empty board can be routed completely or that extra
 vias are an acceptable power-distribution tradeoff.
 
+## Temporary pad exit reservation
+
+The development build on `6d4fd8e`, Cargo `release`,
+`target/release/foilfern-mcp`, SHA-256
+`aec2933e22dc0524df2fc4d192e8880ff99cd1e58c5460628a1c912c577b94fa`,
+ran the frozen mixed request unchanged. The earlier 13/14 search had
+exhausted its soft budget trying to cross a protected trace. One isolated
+probe and one new priority-first pass completed 14/14 with no rip-ups
+(31 searches total). Including the explicit input, the patch adds 379
+segments, 32 vias and 635.85 mm of trace, 273.3 mm on In2. It preserved
+all 762 source copper objects. The prepare/apply/read/DRC/save batch ran in
+29.61 s under heavy parallel load. No speed comparison is implied.
+
+Both Foilfern and LibrePCB after reopening report one open supply connection
+and one unused via warning. The explicit edits alone had connected the
+supply. Routing the 14 signals split it again. The supply is outside the
+selected net list. This meets the signal target only.
+
+On the separate 18-open case the first automatic attempt now closes all
+connections with 38 added vias, 353 bends and 318.80 mm on In2. The
+second choice still has 46 added vias, 216 bends and 57.90 mm on In2.
+Use `automatic.keep: 2` to see both or 3 for the longer search. Reaching
+the target earlier can trade away more inner-layer copper.
+
 ## Initial label search
 
 The initial placement request on the empty schematic board tried 3,799

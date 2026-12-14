@@ -61,13 +61,17 @@ change as each improvement.
 - [x] **Choose search settings from the board.** Keep explicit settings
   and permissions fixed. Try bounded alternatives on one baseline, verify
   preserved copper and report discarded trials without retaining patches.
-  API 82 closes the 18-open case in two trials with no search tuning.
-- [ ] **Close competing signals.** Avoid repeated unsuccessful searches.
+  API 82 closes the 18-open case without caller-supplied search tuning.
+- [x] **Close competing signals.** Avoid repeated unsuccessful searches.
   Compare bounded alternatives for order, escape and layer use. Measure
   search work, route length, bends, vias and new plane cuts. The first target
   is all selected signals on the frozen mixed request without external search.
-  The original fixed mixed request still misses a signal. A protected
-  route blocks an exit. Preserve the priority tier when testing alternatives.
+  The frozen mixed request now completes 14/14 after reserving a via
+  exit. A separate supply split and one unused via remain visible.
+- [ ] **Retain plane contacts made by explicit edits.** Compare against
+  the post-edit fill as well as the original source. On the mixed request
+  preserve the supply connection without adding copper to unlisted nets.
+  Keep the original result when no safer choice improves the board.
 - [x] **Keep plane connections.** Identify new splits after refill, try
   local alternatives within the authorized scope and reject regressions.
   Target zero opens on the 18-open case while preserving all existing copper.

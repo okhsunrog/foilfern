@@ -1269,3 +1269,112 @@ fn benchmark_thirty_connections() {
     assert!(elapsed.as_secs_f64() < 20.0, "too slow: {elapsed:?}");
     assert_clean(&p, &r);
 }
+
+/// A protected trace runs across the only room for a through via at the
+/// ordinary top pad. The bottom pad requires a layer change. Both routes can
+/// fit if the protected net can bridge the exit on the other layer.
+fn crowded_exit() -> RoutingProblem {
+    let (critical, signal) = (net(1), net(2));
+    let mut p = RoutingProblem::new(
+        rect_outline(12.0, 8.0),
+        two_layers(),
+        RoutingRules {
+            pad_escape: true,
+            detour_search: true,
+            critical_nets: [critical].into(),
+            ..RoutingRules::default()
+        },
+    );
+    let a = smd(&mut p, critical, 1.0, 2.4, 0.8, 0.8);
+    let b = smd(&mut p, critical, 11.0, 2.4, 0.8, 0.8);
+    let c = smd(&mut p, signal, 6.0, 1.3, 0.6, 0.8);
+    let d = p.add_terminal(Terminal {
+        net: signal,
+        position: pt(6.0, 6.0),
+        layers: LayerScope::single(Layer::BOT_COPPER),
+        shape: Shape::rect(pt(6.0, 6.0), mm(0.8), mm(0.8)),
+        clearance: None,
+    });
+    for (x, y, w, h) in [
+        (5.0, 1.0, 0.6, 1.6),
+        (7.0, 1.0, 0.6, 1.6),
+        (6.0, 3.25, 12.0, 0.25),
+    ] {
+        p.add_obstacle(Obstacle::keepout(
+            Shape::rect(pt(x, y), mm(w), mm(h)),
+            LayerScope::single(Layer::TOP_COPPER),
+        ));
+    }
+    p.pad_terminals.extend([a, b, c, d]);
+    p.connect(a, b);
+    p.connect(c, d);
+    p
+}
+
+#[test]
+fn retry_reserves_an_exit_without_reordering_the_priority_tier() {
+    let mut p = crowded_exit();
+    p.rules.detour_search = false;
+    let original = route(&p).unwrap();
+    assert_eq!(original.routes.len(), 1);
+    assert_eq!(original.routes[0].net, net(1));
+    assert_eq!(original.stats.exit_probes, 0);
+    // No copper changed after the failure, so skip the identical final search.
+    assert_eq!(original.stats.searches, 3);
+
+    p.rules.detour_search = true;
+    let recovered = route(&p).unwrap();
+    assert_eq!(recovered, route(&p).unwrap());
+    assert!(recovered.is_complete());
+    assert_eq!(recovered.routes.len(), 2);
+    assert_eq!(recovered.routes[0].net, net(1));
+    assert_eq!(recovered.routes[1].net, net(2));
+    assert_eq!(recovered.stats.rip_ups, 0);
+    assert_eq!(recovered.stats.exit_probes, 1);
+    assert_eq!(recovered.stats.exit_retries, 1);
+    assert_eq!(recovered.stats.exit_recoveries, 1);
+    assert_eq!(recovered.stats.searches, 6);
+    assert_clean(&p, &recovered);
+}
+
+#[test]
+fn failed_exit_retry_keeps_the_original_copper_and_obeys_via_limits() {
+    let mut p = crowded_exit();
+    p.rules.no_vias.insert(net(1));
+    p.rules.detour_search = false;
+    let original = route(&p).unwrap();
+    p.rules.detour_search = true;
+    let retry = route(&p).unwrap();
+    assert_eq!(retry.stats.exit_retries, 1);
+    assert_eq!(retry.stats.exit_recoveries, 0);
+    assert_eq!(retry.routes, original.routes);
+    assert_eq!(retry.vias().count(), 0);
+    assert_eq!(retry.unrouted.len(), 1);
+    assert_eq!(retry.unrouted[0].net, net(2));
+    assert_clean(&p, &retry);
+    p.rules.no_vias.insert(net(2));
+    assert_eq!(route(&p).unwrap().stats.exit_probes, 0);
+}
+
+#[test]
+fn cancelling_the_exit_trial_discards_its_temporary_sites() {
+    let p = crowded_exit();
+    let mut count = 0;
+    let original = route_with_progress(&p, |progress| {
+        assert!(progress.searches >= count);
+        count = progress.searches;
+        if count >= 4 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .unwrap();
+    assert_eq!(count, 4);
+    assert_eq!(original.stats.exit_retries, 1);
+    assert_eq!(original.stats.exit_recoveries, 0);
+    assert_eq!(original.routes.len(), 1);
+    assert_eq!(original.routes[0].net, net(1));
+    assert_eq!(original.vias().count(), 0);
+    assert_clean(&p, &original);
+}

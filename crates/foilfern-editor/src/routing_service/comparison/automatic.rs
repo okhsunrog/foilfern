@@ -257,6 +257,9 @@ impl Search {
         for trial in info.refill.iter().flat_map(|report| &report.trials) {
             effort.searches += trial.effort.searches;
             effort.detour_searches += trial.effort.detour_searches;
+            effort.exit_probes += trial.effort.exit_probes;
+            effort.exit_retries += trial.effort.exit_retries;
+            effort.exit_recoveries += trial.effort.exit_recoveries;
             effort.rip_ups += trial.effort.rip_ups;
             effort.congestion_tiles += trial.effort.congestion_tiles;
         }
