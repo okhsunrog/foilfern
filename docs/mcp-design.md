@@ -691,11 +691,14 @@ template, a fixed center in board coordinates, or both. Fixed centers accept
 an absolute `rotation` in degrees (default zero). Explicit `legend_placements`
 own their devices and cannot share them with a label override.
 
-The planner reserves fixed labels first. It considers horizontal and vertical
-text on a 0.5 mm grid extending 6 mm from the footprint edges. It filters
-conservative boxes, prioritizes names with few nearby choices and breaks
-ties by designator. Each name retains up to 256 alternatives for up to 32
-exact trials. `gap_mm` is a spacing preference for the boxes. Mask openings,
+The planner reserves fixed labels first. It samples horizontal and vertical
+text on a 0.25 mm grid extending 6 mm from the footprint edges. It keeps
+one pose per rotation and 0.5 mm cell before the 256-choice cap. After each
+reservation it updates the number of free choices for all remaining names.
+If a name has no free choice, it can try up to 2048 alternative boxes for
+the single automatic label blocking a candidate. Fixed labels never move.
+These reservations order up to 32 exact trials per name. Unplaced labels
+keep their original ink. `gap_mm` is a spacing preference for the boxes. Mask openings,
 curved edges, cutouts, other text and bodies are checked again with the
 native ink geometry. As with ordinary placement, inspect the preview to
 confirm that the selected labels are easy to associate with their pads.
@@ -711,8 +714,9 @@ sets the aggregate `has_unresolved` and `has_unverified` flags.
 
 * With `fixed:true`, `proposed` describes the rejected request, including
   its template, rendered text, position, angle and size. For an automatic
-  search the example is the last exact trial, the first ranked candidate
-  blocked by a packed label if no exact trial ran, or null if none survived.
+  search the example is the last exact trial, a candidate blocked by a
+  packed label, or a nearby box rejected by fixed obstacles. It is null
+  when the footprint could not be evaluated.
 * `box_conflicts` lists conservative exclusions (`board_edge`, `stop_mask`,
   `device_body`, `existing_text`, `packed_label`). Owned obstacles give the
   designator and UUID. The mask is a union with no single pad identity.

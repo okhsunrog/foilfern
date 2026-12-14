@@ -69,9 +69,13 @@ change as each improvement.
 - [x] **Speed up initial label review.** Profile initial labels separately
   from explicit compact labels, dry-run checks and apply. Verify the same
   positions, diagnostics and no-fit cases before accepting a speedup.
-- [ ] **Resolve competing compact labels.** Search alternate reservations
+- [x] **Retry competing compact labels.** Search alternate reservations
   for automatic labels, preserve fixed requests and verify the resulting
   ink against the complete board. Track no-fit and unverified counts.
+  The dense case still has 19 no-fit labels and five unverified labels.
+- [ ] **Explain the remaining label conflicts.** Compare alternatives
+  for deliberately sparse printing and keep unresolved defaults visible.
+  Verify assembly readability before changing the distance or size limits.
 - [x] **Check the actual mounting geometry.** Report courtyard pairs,
   including circular solder and test pads, separately from upstream DRC.
   The early placement has seven known pairs. The revised one has none.

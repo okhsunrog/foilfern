@@ -26,6 +26,12 @@ the next task merely because their last paragraph once said "next".
 
 ## Implemented foundation
 
+- **Compact name packing (2026-12-14)** — The packer updates the number
+  of free poses after every reservation and can relocate a competing
+  automatic label. Rejected automatic searches now retain an example
+  even when all candidate boxes hit fixed geometry. Fixed labels and
+  previously placed devices remain protected.
+
 - **Footprint clearance review (2026-12-14)** — `board_get`, `device_place`
   and `design_preview.board_layout` report same-side courtyard intersections,
   including round solder and probe pads. See [placement review](mcp-design.md#declarative-board-placement).

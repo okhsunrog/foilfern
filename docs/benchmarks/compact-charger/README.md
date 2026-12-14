@@ -190,6 +190,22 @@ Each early rejection requires a point strictly inside the actual filled
 stroke and inside a forbidden area or outside the board. A miss still runs
 the complete text geometry check. The final review remains independent.
 
+## Compact name packing
+
+The explicit compact request uses 0.8 mm text, 0.15 mm strokes and a
+0.125 mm box gap on the early dense layout. A release replay of
+`target/release/foilfern-mcp` based on `baad679` found 113
+verified poses out of 137, up from 96. It reported 19 no-fit and five
+unverified labels, down from 24 and 17 respectively. The number of
+exact trials increased from 113 to 238. The packer samples 0.25 mm
+offsets and retains spatially distinct candidates. A single competing
+automatic label may yield its reservation to a more constrained one.
+
+The preview still blocks apply. Five automatic searches initially had
+no box to test at all. The new report includes a nearby rejected pose
+and its fixed obstacles so those searches can be distinguished from
+conflicts with other packed names.
+
 ## Courtyard controls
 
 Release `target/release/foilfern-mcp`, working tree based on `c832259`.
