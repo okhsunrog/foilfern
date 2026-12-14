@@ -387,6 +387,13 @@ follow the anchor and retain their UUIDs. Review the candidate with
 `validation.acceptable`. An edit that increases the rebuilt air-wire count
 on any net is refused.
 
+Before applying a candidate, call `board_assembly_review` with its ID.
+Start with `{"candidate":"<uuid>","limit":3}` to see the summary, changes
+and first contacts. Review newly exposed drills and clipped marks. Use
+`board_assembly_review {}` for the live board. Inspect the mask side,
+opening and package reference at each location before moving parts.
+After saving, [check the manufacturing plots](gerber-check.md) separately.
+
 In `board_get`, each via includes `effective_drill` and `effective_size`
 in mm, using the same net-class and board rules as DRC. The `drill` and
 `size` fields show explicit overrides and are null in automatic mode.

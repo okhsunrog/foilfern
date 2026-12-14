@@ -199,7 +199,7 @@ and intentional PCB-only omissions are distinguished from missing models.
 Use `tools/list` for the tool inventory and request schemas.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `82`, including automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `82`, including assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1150,6 +1150,45 @@ graphics include `device_uuid` to identify the placed instance.
 
 Escape hatch: `mutation_apply` (core `Mutation` JSON, full validation, one
 undo group), `mutation_schema`.
+
+### Assembly artwork review
+
+`board_assembly_review` (API 82) is read-only. Pass `board` and an optional
+`expected_revision`, or a retained routing `candidate` to replay on a
+detached snapshot. A candidate implies its own board. Stale, discarded or
+foreign candidates cannot be measured. No native rule messages or approvals
+change. The review does not gate apply.
+
+- `summary.land_vias`, `mask_vias` and `paste_vias` count distinct via drills
+  that intersect nominal lands, other mask openings or stencil apertures on
+  either drilled face. Only positive-area intersections count. A mask edge
+  can touch the drill area without covering its center. `mask_center_vias`
+  counts center coverage. `own_mask_openings` counts vias with their own
+  aperture separately. Buried drills have no surface. Invalid spans make
+  the report incomplete.
+- `legend_clips` identifies printed artwork and the openings that remove ink
+  in the negative pass of the Gerber legend plot. The review follows the
+  configured legend layers and includes placed footprint circles, polygons
+  and instance text. It cannot infer whether a circle marks polarity.
+  Bounds and overlap area are per pair. Shared area may occur in multiple
+  pairs. Arc tolerance is 0.0005 mm. Paste and mask geometry describe
+  intended apertures independently of output job switches.
+- Candidate reports include `before` and counts of added and removed via
+  and legend object IDs in `changes`. New or changed drill contacts and newly
+  clipped pairs sort first. `new_or_changed` compares side, source IDs and
+  contact flags. `introduced` compares legend and opening IDs on that layer.
+  Incomplete comparisons omit deltas. Contact counts alone cannot determine
+  whether assembly requires filled or capped vias.
+- `offset` and `limit` (1–200, default 32) page each list independently.
+  Each list has a count, items and a nullable next offset. The review caps
+  stored contacts and legend pairs at 4096 each. Truncation makes the
+  report partial and the counts lower bounds.
+
+`board_get` includes standalone land geometry in `standalone_pads`, with
+absolute positions, pad and segment UUIDs, net and lock state. It returns
+null for that inventory when `include_pads` is false. Use the
+[independent plot check](gerber-check.md) for a second connectivity check
+on a supported saved board.
 
 ### Board manufacturing profile
 

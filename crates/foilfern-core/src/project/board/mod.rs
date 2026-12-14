@@ -27,6 +27,7 @@
 
 mod air_wire;
 mod air_wires_builder;
+pub mod assembly_review;
 #[allow(clippy::module_inception)] // Upstream file name.
 mod board;
 mod board_context;

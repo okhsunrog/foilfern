@@ -1003,6 +1003,22 @@ impl FoilfernMcp {
     }
 
     #[tool(
+        description = "Review both board faces for via drills intersecting pad lands, mask or stencil openings and for legend ink clipped by mask openings. Optionally compare a retained routing candidate without applying it. Reports contact locations separately from DRC."
+    )]
+    async fn board_assembly_review(
+        &self,
+        Parameters(args): Parameters<crate::tools::assembly::AssemblyArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        use crate::tools::assembly;
+        self.run_detached(
+            move |session| assembly::prepare(session, args),
+            assembly::run,
+            |session, report| assembly::finish(session, report),
+        )
+        .await
+    }
+
+    #[tool(
         description = "Add a board (default settings, 100x80 mm outline), or a copy of an \
                        existing board (copy_from: settings and all items)."
     )]

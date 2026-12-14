@@ -344,6 +344,11 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 The editor owns one `RoutingService` per open project; MCP is its transport.
 
+- **Assembly review (API 82).** `board_assembly_review` checks both faces
+  of the live board or a detached candidate. It distinguishes nominal
+  lands, mask and paste at via drills and locates legend objects clipped by
+  mask openings. See the [contract](mcp-design.md#assembly-artwork-review)
+  and the [independent Gerber check](gerber-check.md).
 - **Automatic comparison (API 82).** `routing_compare` accepts
   `automatic: {}` with the board constraints. It records per-attempt work,
   checked connectivity, new copper by layer, bends and vias. Only the best

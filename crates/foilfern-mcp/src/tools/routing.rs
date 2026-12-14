@@ -362,7 +362,7 @@ pub(super) fn routing_error(error: RoutingError) -> ToolError {
     }
 }
 
-fn candidate_id(id: &str) -> ToolResult<Uuid> {
+pub(super) fn candidate_id(id: &str) -> ToolResult<Uuid> {
     id.parse().map_err(|_| {
         ToolError::invalid("candidate must be a UUID returned by a routing preparation tool.")
     })

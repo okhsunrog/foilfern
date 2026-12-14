@@ -296,6 +296,40 @@ placement controls report zero. All devices have usable courtyard artwork.
 The native body-against-courtyard check reports no conflicts in these
 fixtures. Keep that separate from this additional placement advice.
 
+## Assembly and independent plot checks
+
+API 82 development build on `da04eb4`, Cargo `release`,
+`target/release/foilfern-mcp`, SHA-256
+`a3708d14b5a67cd9b5068b3c8445de0408db15eb0004af8a2a8a84af9ebccfe5`.
+An automatic replay with only the physical constraints and protected nets
+completed all 18 connections on its first trial (7.54 s of worker time
+in one run). It added 412 trace segments and 38 vias, preserving all 762
+input copper objects. The saved project passed LibrePCB strict ERC/DRC.
+Both empty routing controls also matched the earlier 298/335 and 300/335
+results by trace geometry, vias and remaining air wires.
+
+| Source | Drills on lands | Mask contacts | Paste contacts | Clipped marks |
+|---|---:|---:|---:|---:|
+| Initial finished placement | 30 | 26 | 26 | 1 |
+| Corrected finished placement | 30 | 26 | 26 | 0 |
+| Frozen 18-open input | 30 | 26 | 26 | 1 |
+| Automatic result | 30 | 26 | 26 | 1 |
+
+The tool located the footprint circle cut by a neighboring mask window
+(0.01148 mm² with 0.5 µm arc tolerance). The placement correction clears
+it. The routing replay keeps the original poses, so it inherits the clip.
+Counts are distinct via drills in each category. The zero-delta result
+does not remove the need for an assembly review.
+
+The [independent checker](../../gerber-check.md) reconstructed 78 named
+nets from 428 surface sites, including 15 isolated unconnected sites,
+and 287 plated vias on the automatic result. There were no opens, shorts,
+missing terminals, lost barrels or unassigned copper islands. The saved
+278- and 295-via alternatives also passed. On the mixed request it
+independently found exactly two connected islands on the open supply.
+Synthetic plots catch a missing trace, bridge, missing annulus and
+misplaced plated hole.
+
 ## Checks for each change
 
 1. Use the same release profile and a fresh project copy per run. Record

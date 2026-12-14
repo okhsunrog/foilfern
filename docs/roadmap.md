@@ -90,11 +90,16 @@ change as each improvement.
 - [x] **Check the actual mounting geometry.** Report courtyard pairs,
   including circular solder and test pads, separately from upstream DRC.
   The early placement has seven known pairs. The revised one has none.
-- [ ] **Check printed artwork.** Include footprint marks and polarity dots
-  when checking legend strokes against mask openings before export.
-- [ ] **Check assembly and outputs.** Distinguish nominal lands, mask and
+- [x] **Check printed artwork.** Include footprint marks and polarity dots
+  when checking legend strokes against mask openings before export. The
+  early dot clip is detected and clears on the corrected placement.
+- [x] **Check assembly and outputs.** Distinguish nominal lands, mask and
   paste at each drill. Compare saved connectivity to exported copper and
-  plated holes, with open and short negative controls.
+  plated holes, with open and short negative controls. The
+  [plot checker](gerber-check.md) covers the charger and other surface-pad
+  boards with round drills.
+- [ ] **Extend the plot checker.** Add separate test cases for through-hole
+  component pads, plated slots and combined drill files before accepting them.
 - [ ] **Repeat on a different board.** Run fresh from the same input and
   compare elapsed time, generated code, uncached input, output, intervention
   count and final engineering checks. Report board-only effort separately

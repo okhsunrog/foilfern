@@ -905,10 +905,22 @@ pub fn board_get(session: &Session, args: BoardGetArgs) -> ToolResult<ToolOutput
         devices.push(device_json(p, b, d, include_pads)?);
     }
 
+    let mut standalone_pads = Vec::new();
     let mut traces = Vec::new();
     let mut vias = Vec::new();
     for seg in b.net_segments().values() {
         let net = seg.net().map(|n| resolve::net_name(p, n));
+        if include_pads {
+            for item in seg.pads().values() {
+                let pad = item.pad();
+                let mut value = views::pad_geometry(pad, pad.position(), pad.rotation());
+                value["uuid"] = json!(item.uuid());
+                value["segment"] = json!(seg.uuid());
+                value["net"] = json!(net);
+                value["locked"] = json!(item.locked());
+                standalone_pads.push(value);
+            }
+        }
         for t in seg.traces().values() {
             let p1 = b.anchor_position(seg, t.p1(), p.library(), p.circuit());
             let p2 = b.anchor_position(seg, t.p2(), p.library(), p.circuit());
@@ -987,6 +999,7 @@ pub fn board_get(session: &Session, args: BoardGetArgs) -> ToolResult<ToolOutput
             "other_polygons": polygons.len(),
             "polygons": polygons,
             "devices": devices,
+            "standalone_pads": include_pads.then_some(standalone_pads),
             "courtyard_review":courtyard_review(p,b,None),
             "traces": traces,
             "vias": vias,

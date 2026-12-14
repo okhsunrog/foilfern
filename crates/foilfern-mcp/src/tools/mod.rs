@@ -2,6 +2,7 @@
 //! returning a [`ToolOutput`](crate::outcome::ToolOutput), wired to MCP in
 //! [`server`](crate::server). Each module documents its tools.
 
+pub mod assembly;
 pub mod board_edit;
 pub mod board_requirements;
 pub mod circuit;

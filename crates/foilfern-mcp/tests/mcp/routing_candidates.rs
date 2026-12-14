@@ -4036,3 +4036,169 @@ fn automatic_comparison_rejects_mixed_modes_and_unbounded_budgets() {
         );
     }
 }
+
+#[test]
+fn assembly_review_compares_the_retained_patch_without_touching_live_copper() {
+    use foilfern_mcp::tools::assembly;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let board = board_value(&session);
+    let revision = session.project().unwrap().project().revision();
+    let job = routing::prepare_copper_job(
+        &session,
+        args(json!({
+            "pad_fanouts":[{"pads":["R1.1","R1.2"],"drill":0.3,"size":0.7,"width":0.2,
+                "exit":{"layer":"bot_cu","offset":{"x":1,"y":0}}}],
+            "pad_apertures":[{"pads":["R1.1","R2.1"],"stop_mask":"off","solder_paste":"off"}]
+        })),
+    )
+    .unwrap();
+    let candidate = routing::finish_prepare(&mut session, routing::run_job(job).unwrap())
+        .unwrap()
+        .result["candidate"]
+        .clone();
+    let review = |session: &Session, params: Value| {
+        let job = assembly::prepare(session, args(params)).unwrap();
+        assembly::finish(session, assembly::run(job).unwrap())
+            .unwrap()
+            .result
+    };
+    let first = review(
+        &session,
+        json!({"candidate":candidate,"limit":1,"expected_revision":revision}),
+    );
+    assert_eq!(first["summary"]["complete"], true);
+    assert_eq!(first["before"]["vias"], 0);
+    assert_eq!(first["summary"]["vias"], 2);
+    assert_eq!(first["summary"]["land_vias"], 2);
+    assert_eq!(first["summary"]["mask_vias"], 1);
+    assert_eq!(first["summary"]["paste_vias"], 1);
+    assert_eq!(first["summary"]["mask_center_vias"], 1);
+    assert_eq!(
+        first["changes"]["land_vias"],
+        json!({"added":2,"removed":0})
+    );
+    assert_eq!(
+        first["changes"]["paste_vias"],
+        json!({"added":1,"removed":0})
+    );
+    assert_eq!(first["drill_contacts"]["next_offset"], 1);
+    let next = review(
+        &session,
+        json!({"candidate":candidate,"offset":1,"limit":1}),
+    );
+    assert!(next["drill_contacts"]["next_offset"].is_null());
+    let a = &first["drill_contacts"]["items"][0];
+    let b = &next["drill_contacts"]["items"][0];
+    assert_ne!(a["via"], b["via"]);
+    for row in [a, b] {
+        assert_eq!(row["new_or_changed"], true);
+        assert_eq!(row["side"], "top");
+        assert_eq!(row["source"]["designator"], "R1");
+        assert_eq!(row["source"]["kind"], "pad");
+        assert_eq!(row["nominal_land"], true);
+        assert_eq!(row["drill_mm"], 0.3);
+        assert_eq!(row["mask"], row["source"]["pad"] == "2");
+        assert_eq!(row["paste"], row["mask"]);
+    }
+    assert_eq!(board_value(&session), board);
+    assert_eq!(session.project().unwrap().project().revision(), revision);
+    let inflight =
+        assembly::run(assembly::prepare(&session, args(json!({"candidate":candidate}))).unwrap())
+            .unwrap();
+    routing::routing_discard(&mut session, args(json!({"candidate":candidate}))).unwrap();
+    assert!(assembly::finish(&session, inflight).is_err());
+    assert_eq!(review(&session, json!({}))["summary"]["vias"], 0);
+}
+
+#[test]
+fn assembly_review_rejects_stale_results_and_invalid_pages() {
+    use foilfern_mcp::tools::assembly;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    for params in [
+        json!({"limit":0}),
+        json!({"limit":201}),
+        json!({"candidate":"broken"}),
+    ] {
+        assert!(assembly::prepare(&session, args(params)).is_err());
+    }
+    let job = assembly::prepare(&session, Default::default()).unwrap();
+    edit_author(&mut session);
+    assert_eq!(
+        assembly::finish(&session, assembly::run(job).unwrap())
+            .unwrap_err()
+            .kind,
+        ErrorKind::StaleRevision
+    );
+}
+
+#[test]
+fn board_get_includes_standalone_pads_in_the_fabrication_inventory() {
+    use foilfern_core::geometry::{ComponentSide, Pad, PadFunction, PadHoleList, PadShape};
+    use foilfern_core::project::{
+        BoardMutation,
+        board::{BoardNetSegment, BoardPadData},
+    };
+    use foilfern_core::types::{
+        Angle, Length, MaskConfig, Point, PositiveLength, Ratio, UnsignedLimitedRatio, Uuid,
+    };
+    use foilfern_mcp::tools::layout;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let board = session.project().unwrap().project().boards()[0].id();
+    let id = Uuid::new_random();
+    let width = PositiveLength::new(Length::new(1_000_000)).unwrap();
+    let pad = Pad::new(
+        id,
+        Point::from_nm(10_000_000, 4_000_000),
+        Angle::DEG0,
+        PadShape::RoundedRect,
+        width,
+        width,
+        UnsignedLimitedRatio::new(Ratio::ZERO).unwrap(),
+        Default::default(),
+        MaskConfig::Automatic,
+        MaskConfig::Off,
+        Default::default(),
+        ComponentSide::Bottom,
+        PadFunction::StandardPad,
+        PadHoleList::new(),
+    );
+    let segment = BoardNetSegment::with_elements(
+        Uuid::new_random(),
+        None,
+        vec![BoardPadData::new(pad, true)],
+        vec![],
+        vec![],
+        vec![],
+    );
+    session
+        .project_mut()
+        .unwrap()
+        .editor
+        .apply_mutations(
+            "Standalone pad",
+            vec![Mutation::Board(BoardMutation::AddNetSegment {
+                board,
+                segment,
+            })],
+        )
+        .unwrap();
+    let result = layout::board_get(&session, Default::default())
+        .unwrap()
+        .result;
+    let item = &result["standalone_pads"][0];
+    assert_eq!(item["uuid"], json!(id));
+    assert_eq!(item["position"], json!({"x":10.0,"y":4.0}));
+    assert_eq!(item["side"], "bottom");
+    assert_eq!(item["locked"], true);
+    assert!(item["net"].is_null());
+    let compact = layout::board_get(&session, args(json!({"include_pads":false})))
+        .unwrap()
+        .result;
+    assert!(compact["standalone_pads"].is_null());
+}
