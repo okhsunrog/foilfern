@@ -1,6 +1,6 @@
 # Foilfern roadmap
 
-Updated 2026-11-15. The original capability baseline was reviewed against
+Updated 2026-12-14. The original capability baseline was reviewed against
 `f3c3fda`, including the merged `work` branch.
 This is the delivery order for new work. [Status](status.md) describes what
 exists; [routing service design](routing-service-design.md) owns the routing
@@ -30,10 +30,50 @@ The remaining product gap is turning compact design intent into useful checked
 changes with less coordinate-by-coordinate planning. No stage is complete merely
 because its tools exist or one board has zero air wires.
 
-## Immediate priority — schematic composition
+## Immediate priority — finish partially routed boards
 
-Before further board-workflow expansion, establish binary-only ACP trials and
-make readable schematic composition a reproducible ordinary workflow. The
+The [compact charger replay](benchmarks/compact-charger/README.md) drives
+this iteration of P4 and P6. The operator supplied the component positions
+and sensitive copper. The last signal connections still required an external
+path search. Reduce that work while retaining exact validation, explicit
+rip-up permissions and a single undo step. Keep whole-board placement manual.
+
+Work in this order. A checked box requires a regression test and recorded
+evidence. Update the linked measurements and current contract in the same
+change as each improvement.
+
+- [x] **Freeze the fault.** Retain the 18-open board, mixed request, empty
+  routing controls and placement requests. Distinguish searches that fail
+  alone from competition for space and plane refill regressions.
+- [ ] **Reach existing copper.** Let ordinary air wires reach alternative
+  anchors on their own connected copper. Preserve explicit repair endpoints,
+  net identity, layer limits and regional bounds. Reopen the result and count
+  actual remaining connections.
+- [ ] **Close competing signals.** Avoid repeated unsuccessful searches.
+  Compare bounded alternatives for order, escape and layer use. Measure
+  search work, route length, bends, vias and new plane cuts. The first target
+  is all selected signals on the frozen mixed request without external search.
+- [ ] **Keep plane connections.** Identify new splits after refill, try
+  local alternatives within the authorized scope and reject regressions.
+  Target zero opens on the 18-open case while preserving all existing copper.
+- [ ] **Make placement review fast.** Profile initial labels separately
+  from explicit compact labels, dry-run checks and apply. Verify the same
+  positions, diagnostics and no-fit cases before accepting a speedup.
+- [ ] **Check the actual mounting geometry.** Report courtyard pairs,
+  including circular solder and test pads, separately from upstream DRC.
+  Check user-visible legend strokes against mask openings before export.
+- [ ] **Check assembly and outputs.** Distinguish nominal lands, mask and
+  paste at each drill. Compare saved connectivity to exported copper and
+  plated holes, with open and short negative controls.
+- [ ] **Repeat on a different board.** Run fresh from the same input and
+  compare elapsed time, generated code, uncached input, output, intervention
+  count and final engineering checks. Report board-only effort separately
+  from library conversion and report writing. Include a held-out design.
+
+## Schematic composition follow-ups
+
+The earlier focus was binary-only ACP trials and reproducible schematic
+composition. The
 [schematic workflow acceptance plan](schematic-workflow-plan.md) defines the
 initial cases, full-catalog onboarding, quality gates and measurements.
 
@@ -132,8 +172,8 @@ short design note agreed with the owner.
 | P5 | Visual candidate review in the desktop editor | Existing candidates; P2/P4 extend the displayed evidence | Planned |
 | P6 | Reproducible end-to-end acceptance across boards | P1–P5 for final acceptance | Schematic replay available; board corpus partly available |
 
-Start with P0, then P1. P2 and P3 can be developed independently once their
-contracts are defined. Select and freeze the P6 corpus before tuning P4.
+The [current iteration](#immediate-priority--finish-partially-routed-boards)
+uses the delivered parts of P0–P2. Select and freeze P6 cases before tuning P4.
 A P5 overlay for existing candidates can ship before automatic P4 planning.
 
 ## Agent-trial follow-ups (2026-11-15)
@@ -141,9 +181,8 @@ A P5 overlay for existing candidates can ship before automatic P4 planning.
 These ten follow-ups come from recurring concrete observations in the retained
 agent feedback and targeted source inspection. They refine the existing P0–P6
 stages and A1–A12 workflow queue; they do not mark previously delivered features
-as missing. F1–F9 are **delivered**; F10 is **planned**.
-The order below is the priority order, starting with acquisition, electrical metadata and review/output
-correctness. Where the cause is uncertain, reproduce and trace it before choosing
+as missing. F1–F10 have delivered scopes in the [workflow queue](agent-workflow-plan.md).
+The list records their original order. Where the cause is uncertain, reproduce and trace it before choosing
 a fix. Passing the small trial designs is not general electrical or mechanical
 acceptance.
 

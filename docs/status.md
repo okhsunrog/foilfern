@@ -1,6 +1,7 @@
 # Status and handoff
 
-Reviewed 2026-11-11 against `f3c3fda`, including `work` through `33c4dfb`.
+Original review 2026-11-11 against `f3c3fda`, including `work` through `33c4dfb`.
+Routing handoff updated 2026-12-14.
 This is a capability summary, not a claim that every listed check was rerun on
 that commit. Read `AGENTS.md` for repository rules and [roadmap.md](roadmap.md)
 for the next delivery stages and their acceptance criteria.
@@ -15,7 +16,7 @@ for the next delivery stages and their acceptance criteria.
 | What can an MCP caller use today? | [MCP contract](mcp-design.md), runtime `tools/list`, [board workflow](mcp-board-workflow.md) |
 | How are routing candidates prepared, checked and applied? | [Routing service](routing-service-design.md) |
 | What does a reviewed board require? | [Agent PCB workflow](agent-pcb-workflow.md) |
-| What has been measured on real boards? | [Routing replays](mcp-routing-reliability.md), [ESP-PD-Sink index](benchmarks/esp-pd-sink/HANDOFF.md) |
+| What has been measured on real boards? | [Compact charger](benchmarks/compact-charger/README.md), [routing replays](mcp-routing-reliability.md), [ESP-PD-Sink index](benchmarks/esp-pd-sink/HANDOFF.md) |
 | What differs from upstream or is still missing? | [COMPAT.md](../COMPAT.md) |
 | Why were the original choices made? | [Konnect research](mcp-research-konnect.md), [historical validation](history/port-validation.md) |
 
@@ -425,10 +426,9 @@ Use the original ESP-PD-Sink `inputs.tar.gz` for performance comparisons and the
 selected gate-clamp project for further layout work. They are different snapshots.
 Do not substitute one for the other in a before/after benchmark.
 
-The immediate product sequence is P0 observability, P1 declarative updates,
-P2 requirements, P3 bounded workers, P4 local planning and P5 visual review.
-P6 defines end-to-end evidence, including a held-out board. See the roadmap for
-exact dependencies and acceptance rather than adding another task list here.
+The [current routing iteration](roadmap.md#immediate-priority--finish-partially-routed-boards)
+uses the compact charger for local planning and end-to-end evidence. The
+earlier ESP-PD-Sink measurements remain a separate control.
 
 ## Validation scope
 

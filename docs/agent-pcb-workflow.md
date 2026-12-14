@@ -74,6 +74,12 @@ EMI performance, enclosure fit or hardware behavior.
 
 ## Dogfooding sequence
 
+**Compact charger.** Start with the [partial-routing replay](benchmarks/compact-charger/README.md)
+and the [active checklist](roadmap.md#immediate-priority--finish-partially-routed-boards).
+Compare the same pre-existing copper and request before changing placement,
+constraints or hand-authored launches. Keep the following cases as additional
+controls.
+
 **ESP-PD-Sink.** Finish the imported four-layer board with the existing
 connectors and OLED cable notch. The prior KiCad layout is a comparison
 point. The first trials showed that a route with no new clearance errors
