@@ -310,8 +310,24 @@ changing its revision. Apply preserves the reviewed geometry and is one undo.
 Candidates are session-local and disappear on closing the project. This first
 stage supports builtin only and returns data previews, without a GUI overlay.
 
-For the last signals on a partially routed board, try `routing_compare`
-before generating paths externally. Layer limits apply across all passes.
+For the last signals on a partially routed board, start with
+`routing_compare` and the physical constraints. Layer limits apply across
+all passes. A small example for a two-layer board follows.
+
+```json
+{
+  "options": {"layers": ["top", "bottom"], "trace_width": 0.2},
+  "automatic": {}
+}
+```
+
+Inspect `automatic.stop_reason` and the selected attempt's remaining opens,
+added vias, bends and trace length by layer. Automatic mode keeps one
+reviewable patch by default. Set `automatic.keep` to 2 for alternatives.
+Use `routing_preview` on a non-null `recommended` before `routing_apply`.
+Explicit search settings are fixed across attempts.
+
+For manual comparisons choose two or three orders or via-cost trials.
 Use `refill_passes` to retry open plane-fed nets after the initial search
 and recheck. Include any previously complete plane nets you want the tool
 to repair in the explicit net list. Without a list, repairs stay on nets
@@ -324,7 +340,7 @@ that were open before search. Check `validation.after` for the final result.
 }
 ```
 
-Use `routing_prepare.order` for a single known order. Comparison uses
+Use `routing_prepare.order` for a single known order. Manual comparison uses
 `orders` or `trials` instead. Omit both to try all three. Other options,
 including `critical_nets` and `expected_revision`, are shared.
 Compare the ranked candidates' DRC, open connections, via count and total

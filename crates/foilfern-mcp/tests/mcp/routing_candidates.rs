@@ -3880,3 +3880,159 @@ fn placement_comparison_rejects_scope_and_stale_publication() {
         ErrorKind::StaleRevision
     );
 }
+
+fn automatic_comparison(session: &mut Session, params: Value) -> Value {
+    let job = routing::prepare_comparison_job(session, args(params)).unwrap();
+    let trials = routing::run_comparison_job(job).unwrap();
+    routing::finish_comparison(session, trials).unwrap().result
+}
+
+#[test]
+fn automatic_comparison_stops_at_the_selected_target_and_applies_one_patch() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let before = board_value(&session);
+    let history = session.project().unwrap().editor.undo_stack().index();
+    let args_in = json!({"automatic":{},"options":{"nets":["A"]}});
+    let result = automatic_comparison(&mut session, args_in.clone());
+    assert_eq!(board_value(&session), before);
+    let info = &result["automatic"];
+    assert_eq!(info["stop_reason"], "target_reached");
+    assert_eq!(info["attempts"].as_array().unwrap().len(), 1);
+    let attempt = &info["attempts"][0];
+    assert_eq!(attempt["selected_unrouted"], 0);
+    assert_eq!(attempt["unrouted"], 1);
+    assert_eq!(attempt["added"]["vias"], 0);
+    assert!(attempt["added"]["length_mm"]["top_cu"].as_f64().unwrap() > 0.);
+    assert_eq!(result["candidates"][0]["attempt"], 1);
+    let chosen = &result["recommended"];
+    let preview = routing::routing_preview(&session, args(json!({"candidate":chosen})))
+        .unwrap()
+        .result;
+    assert_eq!(preview["refill"]["max_passes"], 1);
+    for key in ["pad_escape", "detour_search", "congestion_history"] {
+        assert_eq!(preview["request"][key], true);
+    }
+    routing::routing_apply(
+        &mut session,
+        args(json!({"candidate":chosen,"expected_revision":result["base_revision"]})),
+    )
+    .unwrap();
+    assert_eq!(
+        session.project().unwrap().editor.undo_stack().index(),
+        history + 1
+    );
+    let done = automatic_comparison(&mut session, args_in);
+    assert!(done["recommended"].is_null());
+    assert_eq!(done["automatic"]["stop_reason"], "no_selected_gaps");
+    assert!(session.project_mut().unwrap().editor.undo().unwrap());
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
+fn automatic_comparison_respects_explicit_costs_switches_and_retention() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let before = board_value(&session);
+    let result = automatic_comparison(
+        &mut session,
+        json!({
+            "options":{"grid_pitch":0.2,"via_cost":3.0,"bend_cost":0.0,
+                "layer_cost_percent":{"bottom":125},"pad_escape":false,"congestion_history":false,
+                "detour_search":false,"refill_passes":0},
+            "automatic":{"max_trials":8,"keep":2},
+            "trace_preferences":[{"path":{"from":"R1.1","to":"R2.1"},"max_length_mm":1}]
+        }),
+    );
+    assert_eq!(result["automatic"]["stop_reason"], "exhausted");
+    let attempts = result["automatic"]["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 3);
+    for attempt in attempts {
+        assert_eq!(attempt["grid_pitch_mm"], 0.2);
+        assert_eq!(attempt["bend_cost_mm"], 0.0);
+        assert_eq!(attempt["via_cost_mm"], 3.0);
+        assert_eq!(attempt["layer_cost_percent"], json!({"bot_cu":125}));
+        assert_eq!(attempt["unmet_preferences"], 1);
+        assert!(attempt.get("candidate").is_none());
+    }
+    let entries = result["candidates"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        let n = entry["attempt"].as_u64().unwrap() as usize;
+        assert_eq!(entry["order"], attempts[n - 1]["order"]);
+        let preview =
+            routing::routing_preview(&session, args(json!({"candidate":entry["candidate"]})))
+                .unwrap()
+                .result;
+        assert!(preview.get("refill").is_none());
+        for key in ["pad_escape", "detour_search", "congestion_history"] {
+            assert!(preview["request"].get(key).is_none());
+        }
+    }
+    // Discarded attempts did not consume any session slots.
+    for _ in entries.len()..foilfern_editor::routing_service::MAX_CANDIDATES {
+        routing::routing_prepare(&mut session, Default::default()).unwrap();
+    }
+    assert!(routing::routing_prepare(&mut session, Default::default()).is_err());
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
+fn automatic_comparison_checks_filled_planes_without_authorizing_other_nets() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut session, _) = plane_crossing_session(temp.path());
+    let before = board_value(&session);
+    let mut params = json!({"options":{"nets":["B"],"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2},
+        "automatic":{"max_trials":2}});
+    let refused = automatic_comparison(&mut session, params.clone());
+    assert!(refused["recommended"].is_null());
+    assert_eq!(refused["automatic"]["stop_reason"], "trial_limit");
+    for attempt in refused["automatic"]["attempts"].as_array().unwrap() {
+        assert_eq!(attempt["regressed_nets"], 1);
+        assert_eq!(attempt["acceptable"], false);
+    }
+    params["options"]["nets"] = json!(["A", "B"]);
+    let repaired = automatic_comparison(&mut session, params);
+    assert!(repaired["recommended"].is_string());
+    let preview =
+        routing::routing_preview(&session, args(json!({"candidate":repaired["recommended"]})))
+            .unwrap()
+            .result;
+    assert_eq!(preview["refill"]["trials"][0]["retained"], true);
+    assert_eq!(repaired["candidates"][0]["after"]["unrouted"], 0);
+    let attempt = &repaired["automatic"]["attempts"][0];
+    assert_eq!(
+        attempt["effort"]["searches"],
+        preview["routing"]["effort"]["searches"].as_u64().unwrap()
+            + preview["refill"]["trials"][0]["effort"]["searches"]
+                .as_u64()
+                .unwrap()
+    );
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
+fn automatic_comparison_rejects_mixed_modes_and_unbounded_budgets() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = board_session(temp.path());
+    for params in [
+        json!({"automatic":{},"orders":[]}),
+        json!({"automatic":{},"trials":[]}),
+        json!({"automatic":{},"options":{"order":"shortest_first"}}),
+        json!({"automatic":{"max_trials":0}}),
+        json!({"automatic":{"max_trials":9}}),
+        json!({"automatic":{"max_trials":1,"keep":2}}),
+        json!({"automatic":{"keep":4}}),
+        json!({"automatic":{"keep":0}}),
+        json!({"automatic":{"max_time_ms":0}}),
+        json!({"automatic":{"max_time_ms":300001}}),
+        json!({"automatic":{},"options":{"refill_passes":4}}),
+    ] {
+        assert_eq!(
+            routing::prepare_comparison_job(&session, args(params))
+                .unwrap_err()
+                .kind,
+            ErrorKind::InvalidArgument
+        );
+    }
+}

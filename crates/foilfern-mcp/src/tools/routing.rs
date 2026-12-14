@@ -11,9 +11,9 @@ use foilfern_editor::commands::{
     Autoroute, ComponentRef, ConnectLocalVia, NetRef, PadNeckDown, RoutingOrder, StitchPlaneIsland,
 };
 use foilfern_editor::routing_service::{
-    RegionalRoutingRequest, RoutingCandidate, RoutingCandidateDetails, RoutingCandidateInfo,
-    RoutingComparisonJob, RoutingError, RoutingJob, RoutingTrial, RoutingTrials,
-    StagedRoutingRequest,
+    AutomaticRouting, RegionalRoutingRequest, RoutingCandidate, RoutingCandidateDetails,
+    RoutingCandidateInfo, RoutingComparisonJob, RoutingError, RoutingJob, RoutingTrial,
+    RoutingTrials, StagedRoutingRequest,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -37,12 +37,12 @@ pub use placement::{RoutingPlacementArgs, finish_placement, prepare_placement, r
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoutingPrepareArgs {
-    /// Optional order within the priority tiers. For routing_compare use orders or trials instead.
+    /// Optional order within the priority tiers. Omit for routing_compare.
     pub order: Option<RoutingOrderArg>,
-    /// Extra checked searches on selected plane nets after refill (0–3, default 0).
+    /// Extra checked searches on selected plane nets after refill (0–3, default 1 in automatic comparisons, 0 otherwise).
     /// Supported by routing_prepare and routing_compare, not staged batches.
     #[serde(default)]
-    pub refill_passes: usize,
+    pub refill_passes: Option<usize>,
     #[serde(default)]
     /// Board name, index or UUID; defaults to the primary board.
     pub board: Option<String>,
@@ -79,13 +79,13 @@ pub struct RoutingPrepareArgs {
     pub search_evidence: bool,
     /// Retry a budget-limited strict search using obstacle-aware distances.
     #[serde(default)]
-    pub detour_search: bool,
+    pub detour_search: Option<bool>,
     /// Try extra exact-checked exits from nearby pads.
     #[serde(default)]
-    pub pad_escape: bool,
+    pub pad_escape: Option<bool>,
     /// Penalize tiles contested by earlier successful rip-ups in this trial.
     #[serde(default)]
-    pub congestion_history: bool,
+    pub congestion_history: Option<bool>,
     /// Net names or UUIDs to route first and protect from lower priority nets.
     #[serde(default)]
     pub critical_nets: Vec<String>,
@@ -160,13 +160,40 @@ pub struct RoutingCompareArgs {
     /// Common builtin settings, including optional expected_revision.
     #[serde(default)]
     pub options: RoutingPrepareArgs,
-    /// Two or three distinct initial orders. Omit to compare all three.
+    /// Select bounded strategies from the board and omitted options. Use {} for defaults.
+    /// Omit orders, trials and options.order. Explicit settings stay fixed.
+    pub automatic: Option<AutomaticArgs>,
+    /// Two or three distinct initial orders. Omit to compare all three in manual mode.
     pub orders: Option<Vec<RoutingOrderArg>>,
     /// Two or three distinct order and via-cost combinations, instead of orders.
     pub trials: Option<Vec<RoutingTrialArgs>>,
     /// Prefer candidates meeting these trace path limits after DRC and connectivity.
     #[serde(default)]
     pub trace_preferences: Vec<TracePreferenceArgs>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomaticArgs {
+    /// Maximum checked alternatives (1–8, default 5).
+    pub max_trials: Option<usize>,
+    /// Soft budget in milliseconds checked between trials (1–300000, default 120000).
+    pub max_time_ms: Option<u64>,
+    /// Number of candidate slots to reserve and clean solutions to seek (1–3, default 1).
+    pub keep: Option<usize>,
+}
+
+impl AutomaticArgs {
+    fn options(self) -> AutomaticRouting {
+        let defaults = AutomaticRouting::default();
+        AutomaticRouting {
+            max_trials: self.max_trials.unwrap_or(defaults.max_trials),
+            max_time: self
+                .max_time_ms
+                .map_or(defaults.max_time, Duration::from_millis),
+            keep: self.keep.unwrap_or(defaults.keep),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -402,10 +429,10 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
     command.via_cost = via_cost(args.via_cost)?;
     route_costs(&mut command, args.bend_cost, args.layer_cost_percent)?;
     command.search_evidence = args.search_evidence;
-    command.detour_search = args.detour_search;
+    command.detour_search = args.detour_search.unwrap_or(false);
     command.neck_down = args.neck_down.map(PadNeckDownArgs::command).transpose()?;
-    command.pad_escape = args.pad_escape;
-    command.congestion_history = args.congestion_history;
+    command.pad_escape = args.pad_escape.unwrap_or(false);
+    command.congestion_history = args.congestion_history.unwrap_or(false);
     command.critical_nets = net_refs(project, &args.critical_nets)?;
     command.avoid_plane_nets = net_refs(project, &args.avoid_plane_nets)?;
     command.avoid_courtyards = component_refs(project, &args.avoid_courtyards)?;
@@ -416,7 +443,7 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
 /// Snapshot under the session lock; the returned job needs no live handles.
 pub fn prepare_job(session: &Session, args: RoutingPrepareArgs) -> ToolResult<RoutingJob> {
     let open = session.project()?;
-    let passes = args.refill_passes;
+    let passes = args.refill_passes.unwrap_or(0);
     let command = builtin_request(open.project(), args)?;
     open.routing
         .prepare(&open.editor, command)
@@ -429,7 +456,7 @@ pub fn prepare_staged_job(
     args: RoutingStagedPrepareArgs,
 ) -> ToolResult<RoutingJob> {
     let open = session.project()?;
-    if args.options.refill_passes != 0 {
+    if args.options.refill_passes.unwrap_or(0) != 0 {
         return Err(ToolError::invalid(
             "Use routing_prepare or routing_compare for extra refill passes.",
         ));
@@ -594,8 +621,20 @@ pub fn prepare_comparison_job(
             "Choose orders or trials instead of options.order.",
         ));
     }
-    let passes = args.options.refill_passes;
-    let command = builtin_request(open.project(), args.options)?;
+    let mut options = args.options;
+    if args.automatic.is_some() {
+        if args.trials.is_some() || args.orders.is_some() {
+            return Err(ToolError::invalid(
+                "Automatic comparison selects its own orders and trials.",
+            ));
+        }
+        options.pad_escape.get_or_insert(true);
+        options.detour_search.get_or_insert(true);
+        options.congestion_history.get_or_insert(true);
+        options.refill_passes.get_or_insert(1);
+    }
+    let passes = options.refill_passes.unwrap_or(0);
+    let command = builtin_request(open.project(), options)?;
     if args.trace_preferences.len() > 16 {
         return Err(ToolError::invalid("Select at most 16 trace preferences."));
     }
@@ -609,6 +648,14 @@ pub fn prepare_comparison_job(
         .iter()
         .map(|args| args.resolve(project, board, true))
         .collect::<ToolResult<_>>()?;
+    if let Some(automatic) = args.automatic {
+        return open
+            .routing
+            .prepare_automatic_comparison(&open.editor, command, automatic.options())
+            .and_then(|job| job.with_refill_passes(passes))
+            .map(|job| job.with_trace_preferences(trace_preferences))
+            .map_err(routing_error);
+    }
     if let Some(trials) = args.trials {
         if args.orders.is_some() {
             return Err(ToolError::invalid("Select orders or trials, not both."));
@@ -672,6 +719,10 @@ pub fn finish_comparison(session: &mut Session, trials: RoutingTrials) -> ToolRe
                 .partial()
                 .warn("Recommended candidate leaves open connections.");
         }
+    } else if comparison.automatic.is_some() {
+        output = output
+            .partial()
+            .warn("No acceptable candidate improved connectivity without regressions.");
     } else {
         output = output
             .partial()

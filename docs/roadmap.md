@@ -58,12 +58,16 @@ change as each improvement.
 - [x] **Give the search layer and bend preferences.** Compare short paths
   and via counts against the remaining supply-layer copper on the same input.
   The compact charger replay measures both complete alternatives.
+- [x] **Choose search settings from the board.** Keep explicit settings
+  and permissions fixed. Try bounded alternatives on one baseline, verify
+  preserved copper and report discarded trials without retaining patches.
+  API 82 closes the 18-open case in two trials with no search tuning.
 - [ ] **Close competing signals.** Avoid repeated unsuccessful searches.
   Compare bounded alternatives for order, escape and layer use. Measure
   search work, route length, bends, vias and new plane cuts. The first target
   is all selected signals on the frozen mixed request without external search.
-  The native comparison closes the harder 18-open board with explicit
-  trial settings. The original fixed mixed request still misses a signal.
+  The original fixed mixed request still misses a signal. A protected
+  route blocks an exit. Preserve the priority tier when testing alternatives.
 - [x] **Keep plane connections.** Identify new splits after refill, try
   local alternatives within the authorized scope and reject regressions.
   Target zero opens on the 18-open case while preserving all existing copper.

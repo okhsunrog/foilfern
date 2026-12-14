@@ -196,6 +196,33 @@ additional drill-to-land, mask or paste intersections. Raising the layer
 cost preserved more supply copper at the expense of ten new vias and
 23.4 mm of extra travel relative to the same bend cost alone.
 
+## Automatic strategy comparison
+
+The API 82 development build on `bd28566` used Cargo `release` and
+`target/release/foilfern-mcp`, SHA-256
+`e2ad69d8d678d886260acd6e0f59fb8ae52acb453bea541e39aacc09e49af991`.
+Start with the same 18 opens and physical constraints. Preserve the layer
+allowlist, trace and via dimensions, critical nets and plane exclusions.
+Omit order, pitch, costs, pad escape, detour search, congestion history and
+refill count. Pass `automatic: {}` alongside `options` to `routing_compare`.
+
+| Attempt | Checked opens | Searches | Added traces | Bends | Added vias | Added In2 mm |
+|---|---:|---:|---:|---:|---:|---:|
+| Initial grid | 1 | 22 | 383 | 327 | 36 | 274.37 |
+| Refined grid with inner plane cost | 0 | 21 | 283 | 216 | 46 | 57.90 |
+| Refined grid, long connections first | 0 | 22 | 378 | 329 | 29 | 299.77 |
+
+The default worker stopped after trial two in 12.28 s. The full local
+check took 37.53 s including apply, save, reopen, comparison and LibrePCB
+strict ERC/DRC. All 762 prior copper objects, devices and the netlist
+matched, all 56 placement checks passed and both checkers reported zero
+errors and warnings. With `keep: 2` the worker ran all three trials in
+20.90 s and retained both complete options. The via-count tie-breaker
+favored trial three. The default retains trial two and stops early.
+These are individual measurements on the partial board. They do not
+establish that an empty board can be routed completely or that extra
+vias are an acceptable power-distribution tradeoff.
+
 ## Initial label search
 
 The initial placement request on the empty schematic board tried 3,799

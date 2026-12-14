@@ -11,7 +11,7 @@ retain the evidence for individual changes.
 | Area | Available | Remaining work |
 | --- | --- | --- |
 | Candidates | Detached prepare/preview/apply/discard, exact patches, stale guards, one undo | Desktop candidate overlay (P5) |
-| Evaluation | Full DRC and rebuilt connectivity, per-net deltas, connectivity improvement status, 2–3 builtin order comparisons | Requirement-aware objectives and disturbance costs (P2/P4) |
+| Evaluation | Full DRC and rebuilt connectivity, per-net deltas, connectivity improvement status, explicit and automatic builtin comparisons | Requirement-aware objectives and disturbance costs (P2/P4) |
 | Local repair | Local via search, bounded branch replacement with retained endpoints, joint and sequential repair, region-based placement trials with copper | Diagnose failed continuations from staged escapes and propose local alternatives; connected side changes are unsupported |
 | Router | Pad escape, critical-net ordering, neckdown, congestion history | Joint fanout planning and benchmark-driven refinements (P4) |
 | Planes and measurements | Split diagnostics, stitching, geometric reference coverage, trace-only path length | Electrical return-path analysis and broader measurement semantics |
@@ -214,7 +214,7 @@ The MCP interface for this stage is:
 | Tool | Contract |
 |---|---|
 | `routing_prepare` | Prepare one candidate using built-in parameters only; return the candidate identity and checked result metadata. |
-| `routing_compare` | Prepare two or three builtin order variants from one snapshot; return ranked metrics and previewable candidate IDs. |
+| `routing_compare` | Compare two or three explicit choices or run a bounded automatic search on a single snapshot. Return ranked metrics and retained candidate IDs. |
 | `routing_staged_prepare` | Route explicit nets in checked batches on one detached snapshot, bisect rejected or unproductive groups and freeze the retained work as one candidate. |
 | `routing_preview` | Inspect `candidate`, with `offset`/`limit` pagination (at most 200 mutations per page); return exact mutations and validation/request/result metadata. |
 | `routing_apply` | Apply `candidate` with optional caller `expected_revision`; source binding is always checked even if the caller omits that field. |
@@ -249,8 +249,11 @@ to claim the commit never occurred or that the candidate remains reusable.
 
 Preview in R1 is structured mutation/geometry data, not a PNG or GUI overlay.
 Single-candidate preparation is an asynchronous MCP call backed by
-`spawn_blocking`. `routing_compare` ranks retained candidates from two or
-three builtin order trials. Local repair search has a pollable job ID,
+`spawn_blocking`. `routing_compare` ranks retained candidates from explicit
+trials or a bounded [automatic comparison](mcp-design.md#routing-candidates).
+Each automatic trial starts from the same source, verifies preserved copper
+and keeps its post-fill measurements even if its patch is discarded.
+Local repair search has a pollable job ID,
 cooperative cancellation and an admission limit of one per open project.
 It reserves its candidate slots before starting. Other workers share the
 retained-candidate cap and continue to use their existing lifecycle.

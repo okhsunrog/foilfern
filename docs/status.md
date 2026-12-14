@@ -344,6 +344,10 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 The editor owns one `RoutingService` per open project; MCP is its transport.
 
+- **Automatic comparison (API 82).** `routing_compare` accepts
+  `automatic: {}` with the board constraints. It records per-attempt work,
+  checked connectivity, new copper by layer, bends and vias. Only the best
+  patch is retained by default. Time is checked between trials.
 - **Plane-net recovery (API 81).** A reviewed builtin candidate can retry
   selected open plane nets after refill. Compare orders on the checked
   final state or set a single order. See [routing candidates](mcp-design.md#routing-candidates)

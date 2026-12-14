@@ -13,7 +13,7 @@ use super::{
     rebuild_connectivity, region,
 };
 use crate::Error;
-use crate::commands::{Autoroute, NetRef, resolve_board, resolve_net};
+use crate::commands::{Autoroute, NetRef, RoutingEffort, resolve_board, resolve_net};
 use crate::routing_validation::{
     RoutingCheckSummary, RoutingSnapshot, RoutingValidation, capture_routing_state,
 };
@@ -34,6 +34,7 @@ pub struct RefillTrial {
     pub after: RoutingCheckSummary,
     pub traces: usize,
     pub vias: usize,
+    pub effort: RoutingEffort,
     pub retained: bool,
 }
 
@@ -163,6 +164,7 @@ impl RoutingSource {
                 nets,
                 traces: result.traces,
                 vias: result.vias,
+                effort: result.effort,
                 retained,
             });
             if !retained {

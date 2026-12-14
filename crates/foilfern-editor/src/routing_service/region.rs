@@ -368,6 +368,13 @@ impl Copper {
     pub(super) fn is_via(&self) -> bool {
         matches!(self.geometry, Geometry::Via { .. })
     }
+
+    pub(super) fn trace(&self) -> Option<(&Trace, [Point; 2])> {
+        match &self.geometry {
+            Geometry::Trace { trace, endpoints } => Some((trace, *endpoints)),
+            Geometry::Via { .. } => None,
+        }
+    }
 }
 
 /// Check that the removal set is a simple branch between two retained anchors.

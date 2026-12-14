@@ -199,7 +199,7 @@ and intentional PCB-only omissions are distinguished from missing models.
 Use `tools/list` for the tool inventory and request schemas.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `81`, including checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `82`, including automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -218,8 +218,8 @@ native project. Saved schematic and board requirements (P2) are checked
 during design apply. Design previews have worker status and cancellation.
 Schematic previews can return matched images.
 
-`routing_compare` ranks builtin candidates by order, via cost and path
-preferences. Local repair and region-based placement searches expose progress,
+`routing_compare` compares automatic or explicit strategies using checked
+results and path preferences. Local repair and region-based placement searches expose progress,
 time budgets and cooperative cancellation. The retained-candidate capacity
 does not bound the total number of active preparation workers.
 
@@ -1480,9 +1480,9 @@ continuation, and is shown in the rule provenance from `routing_diagnose`.
 API 81 adds `order` to `routing_prepare`. Select `longest_first`,
 `shortest_first` or `constrained_first` within each priority tier. Omit
 it for the existing automatic selection. For `routing_compare`, use the
-top-level `orders` or `trials` instead of `options.order`.
+top-level `automatic`, `orders` or `trials` and omit `options.order`.
 
-Optional `refill_passes` (0–3, default 0) allows further checked routing
+Optional `refill_passes` (0–3, default 1 in automatic comparisons, 0 otherwise) allows further checked routing
 of open plane nets after the first fill. It is a top-level parameter of
 `routing_prepare`, `routing_copper_prepare` and `routing_edit_prepare`
 (the latter two need a `route`). In `routing_compare` put it in `options`.
@@ -1821,7 +1821,7 @@ still-current baseline; closing the project drops it. Comparison trials share
 the same mechanism and report `baseline_reused` at the comparison level.
 
 `routing_compare` uses one detached baseline and a fresh copy of it for
-each of two or three distinct builtin initial orders. Pass common
+each builtin trial. Manual comparison accepts two or three orders. Pass common
 `routing_prepare` settings under `options` and optional `orders` at the
 top level. The default orders are `shortest_first`, `longest_first`, and
 `constrained_first`. Each still honors the same critical tier and geometry
@@ -1846,6 +1846,39 @@ has a `path: {from, to}` and at least one of `max_length_mm` and
 candidate reports the shortest anchored path's measurements and whether
 it meets both supplied limits. Missing measurements count as unmet for
 ranking. These preferences do not alter the route search or the apply gate.
+
+**Automatic comparison (API 82).** Set `automatic: {}` and omit `orders`,
+`trials` and `options.order`. The first trial uses the builtin grid and order.
+The defaults enable pad escape, detour search, congestion history and one
+checked refill pass. Explicit options, including false and zero, stay fixed.
+Every trial keeps the net and layer permissions, clearances, dimensions
+and priority tiers. It verifies source trace and via identity and geometry.
+
+Later trials can try three quarters of the actual initial pitch, twice the
+default via cost and a bend cost of two grid steps. On boards with pours on
+allowed inner layers one variant doubles the travel cost there. An explicit
+layer-cost map suppresses that adjustment. Identical requests are skipped.
+Ranking uses the same checks, with selected open connections ahead of total
+opens and new warnings ahead of via count. Recommendation requires fewer
+opens and no regression on any net. Inspect partial results before apply.
+
+`automatic` accepts `max_trials` (1–8, default 5), `max_time_ms`
+(1–300000, default 120000) and `keep` (1–3, default 1, at most
+`max_trials`). The time limit is checked between whole trials. The first
+trial always runs. Search stops once `keep` acceptable solutions close
+the selected nets without new warnings, regressions or unmet path
+preferences, or the budget or strategies run out. If the selection starts
+complete there is no recommendation. Only the best `keep` patches consume
+session slots, even when more trials ran.
+
+`automatic.stop_reason` reports `target_reached`, `no_selected_gaps`,
+`trial_limit`, `time_limit` or `exhausted`. Each retained candidate's
+one-based `attempt` links to `automatic.attempts`. Discarded trials have
+metrics only. Each record includes pitch and costs, worker time, effort
+including rejected refills, checked connectivity and new copper after
+refill. Lengths are rounded to nanometers per segment and summed by layer.
+Bends count non-collinear new traces meeting at degree-two junctions.
+A layer total does not measure plane continuity.
 
 `routing_staged_prepare` groups the explicit, nonempty `options.nets`
 allowlist into one candidate. Pass the other `routing_prepare` settings,

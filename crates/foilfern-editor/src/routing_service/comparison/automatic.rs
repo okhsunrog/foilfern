@@ -1,0 +1,404 @@
+//! Bounded builtin alternatives on the same board. No upstream counterpart.
+//! Search costs can change. Physical rules, net permissions, priority tiers,
+//! allowed layers and exclusions are inherited from the initial request.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use foilfern_core::geometry::TraceAnchor;
+use foilfern_core::project::{BoardId, NetSignalId, Project};
+use foilfern_core::types::{Layer, Length, Point, PositiveLength, Uuid};
+use foilfern_i18n::tr;
+use serde::Serialize;
+
+use super::{ComparisonEntry, ComparisonPlan, RoutingComparisonJob};
+use crate::commands::{Autoroute, RoutingEffort, RoutingOrder, resolve_board, resolve_net};
+use crate::routing_service::{
+    RoutingCandidateDetails, RoutingCandidateInfo, RoutingError, RoutingService, region,
+};
+use crate::routing_validation::RoutingSnapshot;
+use crate::{Error, ProjectEditor};
+
+#[derive(Debug, Clone, Copy)]
+pub struct AutomaticRouting {
+    pub max_trials: usize,
+    pub max_time: Duration,
+    pub keep: usize,
+}
+
+impl Default for AutomaticRouting {
+    fn default() -> Self {
+        Self {
+            max_trials: 5,
+            max_time: Duration::from_secs(120),
+            keep: 1,
+        }
+    }
+}
+
+impl RoutingService {
+    pub fn prepare_automatic_comparison(
+        &self,
+        editor: &ProjectEditor,
+        request: Autoroute,
+        options: AutomaticRouting,
+    ) -> Result<RoutingComparisonJob, RoutingError> {
+        if request.order.is_some()
+            || !(1..=8).contains(&options.max_trials)
+            || !(1..=3).contains(&options.keep)
+            || options.keep > options.max_trials
+            || options.max_time < Duration::from_millis(1)
+            || options.max_time > Duration::from_secs(300)
+        {
+            return Err(Error::InvalidArgument(tr!(
+                "Autorouter",
+                "Automatic comparison selects the order. Choose 1–8 trials, 1–3 retained candidates within that count and a budget of 1–300000 ms."
+            )).into());
+        }
+        Ok(RoutingComparisonJob {
+            source: self.capture_source(editor, options.keep)?,
+            request,
+            plan: ComparisonPlan::Automatic(options),
+            trace_preferences: Vec::new(),
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct AutomaticReport {
+    pub max_trials: usize,
+    pub max_time_ms: u128,
+    pub keep: usize,
+    pub elapsed_ms: u128,
+    pub stop_reason: StopReason,
+    pub attempts: Vec<Attempt>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    TargetReached,
+    NoSelectedGaps,
+    TrialLimit,
+    TimeLimit,
+    Exhausted,
+}
+
+/// Keep evidence for discarded trials without handing out unusable candidate IDs.
+#[derive(Debug, Serialize)]
+pub struct Attempt {
+    pub attempt: usize,
+    pub elapsed_ms: u128,
+    pub order: RoutingOrder,
+    pub grid_pitch_mm: f64,
+    pub via_cost_mm: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bend_cost_mm: Option<f64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub layer_cost_percent: BTreeMap<Layer, u16>,
+    pub effort: RoutingEffort,
+    pub acceptable: bool,
+    pub new_errors: usize,
+    pub new_warnings: usize,
+    pub regressed_nets: usize,
+    pub critical_unrouted: usize,
+    pub selected_unrouted: usize,
+    pub unrouted: usize,
+    pub unmet_preferences: usize,
+    pub added: AddedCopper,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct AddedCopper {
+    pub traces: usize,
+    pub vias: usize,
+    /// Non-collinear pairs of new traces at degree-two junctions.
+    pub bends: usize,
+    pub length_mm: BTreeMap<Layer, f64>,
+}
+
+type Copper = BTreeMap<Uuid, region::Copper>;
+
+impl AddedCopper {
+    fn measure(before: &Copper, after: &Copper) -> Result<Self, RoutingError> {
+        region::ensure_preserved_copper(before, after, &BTreeSet::new())?;
+        let mut added = Self::default();
+        let mut lengths = BTreeMap::<Layer, i128>::new();
+        let mut edges = BTreeMap::<_, Vec<Point>>::new();
+        for (id, object) in after {
+            let Some((trace, [a, b])) = object.trace() else {
+                added.vias += usize::from(!before.contains_key(id));
+                continue;
+            };
+            let delta = b - a;
+            let new = !before.contains_key(id);
+            if new {
+                added.traces += 1;
+                *lengths.entry(trace.layer()).or_default() += i128::from(delta.length().to_nm());
+            }
+            for anchor in [trace.p1(), trace.p2()] {
+                if let TraceAnchor::Junction(junction) = anchor {
+                    let directions = edges
+                        .entry((object.segment(), junction, trace.layer()))
+                        .or_default();
+                    // A retained edge at the junction excludes it from the count.
+                    if new {
+                        directions.push(delta);
+                    } else {
+                        directions.push(Point::ORIGIN);
+                    }
+                }
+            }
+        }
+        added.bends = edges
+            .values()
+            .filter(|directions| {
+                let [a, b] = directions.as_slice() else {
+                    return false;
+                };
+                let nm = |l: Length| i128::from(l.to_nm());
+                nm(a.x) * nm(b.y) != nm(a.y) * nm(b.x)
+            })
+            .count();
+        added.length_mm = lengths
+            .into_iter()
+            .map(|(layer, nm)| (layer, nm as f64 / 1e6))
+            .collect();
+        Ok(added)
+    }
+}
+
+pub(super) struct Search {
+    options: AutomaticRouting,
+    started: Instant,
+    original: Copper,
+    inner_planes: BTreeSet<Layer>,
+    selected: Option<BTreeSet<NetSignalId>>,
+    attempts: Vec<Attempt>,
+    solutions: usize,
+    stop: Option<StopReason>,
+}
+
+impl Search {
+    pub(super) fn new(
+        options: AutomaticRouting,
+        started: Instant,
+        project: &Project,
+        board: BoardId,
+        request: &Autoroute,
+    ) -> Result<Self, RoutingError> {
+        let board = resolve_board(project, Some(board))?;
+        let inner_planes = board
+            .planes()
+            .values()
+            .map(|plane| plane.layer())
+            .filter(|layer| {
+                layer.is_inner()
+                    && request
+                        .layers
+                        .as_ref()
+                        .is_none_or(|layers| layers.contains(layer))
+            })
+            .collect();
+        let selected = request
+            .nets
+            .as_ref()
+            .map(|nets| {
+                nets.iter()
+                    .map(|net| resolve_net(project, net))
+                    .collect::<Result<_, _>>()
+            })
+            .transpose()?;
+        Ok(Self {
+            options,
+            started,
+            original: region::copper(project, board)?,
+            inner_planes,
+            selected,
+            attempts: Vec::new(),
+            solutions: 0,
+            stop: None,
+        })
+    }
+
+    pub(super) fn selected_gaps(&self, snapshot: &RoutingSnapshot) -> usize {
+        self.selected
+            .as_ref()
+            .map_or(snapshot.checks.unrouted, |nets| snapshot.unrouted_on(nets))
+    }
+
+    pub(super) fn measure(
+        &self,
+        project: &Project,
+        board: BoardId,
+    ) -> Result<AddedCopper, RoutingError> {
+        AddedCopper::measure(
+            &self.original,
+            &region::copper(project, resolve_board(project, Some(board))?)?,
+        )
+    }
+
+    pub(super) fn record(
+        &mut self,
+        requests: &mut Vec<Autoroute>,
+        entry: &ComparisonEntry,
+        info: &RoutingCandidateInfo,
+        added: AddedCopper,
+        elapsed: Duration,
+        selected_before: usize,
+    ) {
+        let RoutingCandidateDetails::Builtin {
+            request, routing, ..
+        } = &info.details
+        else {
+            unreachable!("comparison runs builtin trials")
+        };
+        let mut effort = routing.effort;
+        for trial in info.refill.iter().flat_map(|report| &report.trials) {
+            effort.searches += trial.effort.searches;
+            effort.detour_searches += trial.effort.detour_searches;
+            effort.rip_ups += trial.effort.rip_ups;
+            effort.congestion_tiles += trial.effort.congestion_tiles;
+        }
+        let selected_unrouted = entry.selected_unrouted.unwrap_or(entry.after.unrouted);
+        let unmet_preferences = entry.trace_preferences.iter().filter(|p| !p.met).count();
+        self.attempts.push(Attempt {
+            attempt: self.attempts.len() + 1,
+            elapsed_ms: elapsed.as_millis(),
+            order: entry.order,
+            grid_pitch_mm: Length::new(routing.grid_pitch).to_mm(),
+            via_cost_mm: entry.via_cost_mm,
+            bend_cost_mm: request.bend_cost.map(Length::to_mm),
+            layer_cost_percent: request.layer_cost_percent.clone(),
+            effort,
+            acceptable: entry.acceptable,
+            new_errors: entry.new_error_count,
+            new_warnings: info.validation.new_warning_count,
+            regressed_nets: entry.regressed_nets,
+            critical_unrouted: entry.critical_unrouted,
+            selected_unrouted,
+            unrouted: entry.after.unrouted,
+            unmet_preferences,
+            added,
+        });
+        if entry.acceptable
+            && selected_unrouted == 0
+            && entry.regressed_nets == 0
+            && info.validation.new_warning_count == 0
+            && unmet_preferences == 0
+        {
+            self.solutions += 1;
+        }
+        self.stop = if selected_before == 0 {
+            Some(StopReason::NoSelectedGaps)
+        } else if self.solutions >= self.options.keep {
+            Some(StopReason::TargetReached)
+        } else if self.attempts.len() >= self.options.max_trials {
+            Some(StopReason::TrialLimit)
+        } else if self.started.elapsed() >= self.options.max_time {
+            Some(StopReason::TimeLimit)
+        } else {
+            if self.attempts.len() == 1 {
+                extend_requests(requests, routing.grid_pitch, &self.inner_planes);
+            }
+            None
+        };
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.stop.is_some()
+    }
+
+    pub(super) fn report(self) -> AutomaticReport {
+        AutomaticReport {
+            max_trials: self.options.max_trials,
+            max_time_ms: self.options.max_time.as_millis(),
+            keep: self.options.keep,
+            elapsed_ms: self.started.elapsed().as_millis(),
+            stop_reason: self.stop.unwrap_or(StopReason::Exhausted),
+            attempts: self.attempts,
+        }
+    }
+}
+
+/// Derive a finer pitch from the actual board-sized grid, including its memory
+/// guard. Reducing both axes to 3/4 stays well inside the explicit state limit.
+/// Changing the via/bend *cost* never resizes copper or changes a clearance.
+fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<Layer>) {
+    use RoutingOrder::{ConstrainedFirst, LongestFirst, ShortestFirst};
+    let seed = requests[0].clone();
+    let mut fine = seed.clone();
+    if fine.grid_pitch.is_none() {
+        fine.grid_pitch = PositiveLength::new(Length::new(pitch - pitch / 4)).ok();
+    }
+    let default = foilfern_autoroute::RoutingRules::default().via_cost;
+    fine.via_cost.get_or_insert(default + default);
+    let mut outer = fine.clone();
+    if outer.layer_cost_percent.is_empty() {
+        outer
+            .layer_cost_percent
+            .extend(inner.iter().map(|layer| (*layer, 200)));
+    }
+    if let Some(grid) = outer.grid_pitch {
+        outer
+            .bend_cost
+            .get_or_insert(Length::new(grid.get().to_nm().saturating_mul(2)));
+    }
+    let mut add = |options: &Autoroute, order| {
+        let choice = Autoroute {
+            order: Some(order),
+            ..options.clone()
+        };
+        if !requests.contains(&choice) {
+            requests.push(choice);
+        }
+    };
+    if !inner.is_empty() {
+        add(&outer, ConstrainedFirst);
+    }
+    add(&fine, LongestFirst);
+    add(&fine, ConstrainedFirst);
+    add(&outer, LongestFirst);
+    add(&seed, LongestFirst);
+    add(&seed, ShortestFirst);
+    add(&fine, ShortestFirst);
+    add(&outer, ShortestFirst);
+    add(&seed, ConstrainedFirst);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variants_refine_the_resolved_grid_only_and_keep_every_physical_constraint() {
+        let inner = Layer::inner_copper(1).unwrap();
+        let other = Layer::inner_copper(2).unwrap();
+        let width = PositiveLength::new(Length::new(220_000)).unwrap();
+        let seed = Autoroute {
+            layers: Some(vec![Layer::TOP_COPPER, inner, other]),
+            order: Some(RoutingOrder::ConstrainedFirst),
+            trace_width: Some(width),
+            via_drill: Some(width),
+            nets: Some(vec!["A".into(), "B".into()]),
+            critical_nets: vec!["A".into()],
+            avoid_plane_nets: vec!["C".into()],
+            ..Default::default()
+        };
+        let mut requests = vec![seed.clone()];
+        extend_requests(&mut requests, 200_000, &BTreeSet::from([inner]));
+        let first = &requests[1];
+        assert_eq!(first.grid_pitch.unwrap().get(), Length::new(150_000));
+        assert_eq!(first.bend_cost, Some(Length::new(300_000)));
+        assert_eq!(first.layer_cost_percent, BTreeMap::from([(inner, 200)]));
+        for (i, request) in requests.iter().enumerate() {
+            assert!(!requests[..i].contains(request));
+            assert_eq!(request.layers, seed.layers);
+            assert_eq!(request.trace_width, seed.trace_width);
+            assert_eq!(request.via_drill, seed.via_drill);
+            assert_eq!(request.nets, seed.nets);
+            assert_eq!(request.critical_nets, seed.critical_nets);
+            assert_eq!(request.avoid_plane_nets, seed.avoid_plane_nets);
+        }
+    }
+}

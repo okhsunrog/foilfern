@@ -33,7 +33,8 @@ pub(crate) mod region;
 mod repair_search;
 mod staged;
 pub use comparison::{
-    RoutingComparison, RoutingComparisonJob, RoutingTrial, RoutingTrials, TracePreference,
+    AutomaticRouting, RoutingComparison, RoutingComparisonJob, RoutingTrial, RoutingTrials,
+    TracePreference,
 };
 pub use copper::{
     CopperEndpoint, CopperPlan, PlaneFill, PlannedPadFanout, PlannedPlacement, PlannedPlane,

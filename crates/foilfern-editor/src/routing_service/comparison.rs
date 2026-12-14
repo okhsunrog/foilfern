@@ -1,6 +1,11 @@
 //! Compare builtin search settings against one immutable board baseline.
 
 use std::collections::BTreeSet;
+use std::time::Instant;
+
+mod automatic;
+pub use automatic::AutomaticRouting;
+use automatic::{AutomaticReport, Search};
 
 use foilfern_core::project::board::TracePath;
 use foilfern_core::project::{BoardId, ComponentInstanceId, NetSignalId, Project};
@@ -18,8 +23,14 @@ use crate::{Error, ProjectEditor};
 pub struct RoutingComparisonJob {
     source: RoutingSource,
     request: Autoroute,
-    trials: Vec<RoutingTrial>,
+    plan: ComparisonPlan,
     trace_preferences: Vec<TracePreference>,
+}
+
+#[derive(Debug)]
+enum ComparisonPlan {
+    Explicit(Vec<RoutingTrial>),
+    Automatic(AutomaticRouting),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -83,6 +94,7 @@ impl TracePreference {
 #[derive(Debug)]
 pub struct RoutingTrials {
     before: RoutingCheckSummary,
+    automatic: Option<AutomaticReport>,
     trace_preferences: Vec<TracePreference>,
     candidates: Vec<(RoutingCandidate, ComparisonEntry)>,
 }
@@ -94,6 +106,8 @@ pub struct RoutingComparison {
     pub base_revision: u64,
     pub baseline_reused: bool,
     pub before: RoutingCheckSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<AutomaticReport>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub trace_preferences: Vec<TracePreference>,
     pub recommended: Option<Uuid>,
@@ -105,6 +119,12 @@ pub struct ComparisonEntry {
     pub candidate: Uuid,
     pub order: RoutingOrder,
     pub via_cost_mm: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_unrouted: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_warnings: Option<usize>,
     pub acceptable: bool,
     pub new_error_count: usize,
     pub non_connectivity_errors: usize,
@@ -127,11 +147,13 @@ impl ComparisonEntry {
             self.non_connectivity_errors,
             self.regressed_nets,
             self.critical_unrouted,
+            self.selected_unrouted,
             self.after.unrouted,
             self.trace_preferences
                 .iter()
                 .filter(|preference| !preference.met)
                 .count(),
+            self.new_warnings,
             self.vias,
         )
     }
@@ -181,7 +203,7 @@ impl RoutingService {
         Ok(RoutingComparisonJob {
             source: self.capture_source(editor, trials.len())?,
             request,
-            trials,
+            plan: ComparisonPlan::Explicit(trials),
             trace_preferences: Vec::new(),
         })
     }
@@ -203,7 +225,11 @@ impl RoutingService {
             .candidates
             .iter()
             .map(|(_, entry)| entry)
-            .find(|entry| entry.acceptable && entry.regressed_nets == 0)
+            .find(|entry| {
+                entry.acceptable
+                    && entry.regressed_nets == 0
+                    && (trials.automatic.is_none() || entry.after.unrouted < trials.before.unrouted)
+            })
             .map(|entry| entry.candidate);
         Ok(RoutingComparison {
             project: info.project,
@@ -211,6 +237,7 @@ impl RoutingService {
             base_revision: info.base_revision,
             baseline_reused: info.baseline_reused,
             before: trials.before,
+            automatic: trials.automatic,
             trace_preferences: trials.trace_preferences,
             recommended,
             candidates: trials
@@ -239,24 +266,62 @@ impl RoutingComparisonJob {
 
     /// Fork the same detached source for each trial, including derived state.
     pub fn run(mut self) -> Result<RoutingTrials, RoutingError> {
+        let started = Instant::now();
         let source = &mut self.source;
         let board = resolve_board(source.sandbox.project(), self.request.board)?.id();
         let critical = self
             .request
             .critical_net_ids(source.sandbox.project(), board)?;
         let before = source.capture_before(board)?;
-        let mut candidates = Vec::with_capacity(self.trials.len());
-        for settings in self.trials {
+        let (mut requests, mut automatic, keep) = match self.plan {
+            ComparisonPlan::Explicit(trials) => {
+                let keep = trials.len();
+                let requests = trials
+                    .into_iter()
+                    .map(|settings| Autoroute {
+                        order: Some(settings.order),
+                        via_cost: settings.via_cost.or(self.request.via_cost),
+                        ..self.request.clone()
+                    })
+                    .collect();
+                (requests, None, keep)
+            }
+            ComparisonPlan::Automatic(options) => {
+                let search = Search::new(
+                    options,
+                    started,
+                    source.sandbox.project(),
+                    board,
+                    &self.request,
+                )?;
+                let order = if self.request.pad_escape {
+                    RoutingOrder::ConstrainedFirst
+                } else {
+                    RoutingOrder::ShortestFirst
+                };
+                (
+                    vec![Autoroute {
+                        order: Some(order),
+                        ..self.request
+                    }],
+                    Some(search),
+                    options.keep,
+                )
+            }
+        };
+        let mut candidates = Vec::with_capacity(keep);
+        let mut index = 0;
+        while let Some(request) = requests.get(index).cloned() {
+            let trial_start = Instant::now();
+            index += 1;
+            let order = request
+                .order
+                .expect("all comparison requests set an explicit order");
             let mut trial = source.fork()?;
             trial
                 .sandbox
                 .update_derived_data(|project| project.rebuild_planes(board, None))?
                 .map_err(Error::from_export)?;
-            let request = Autoroute {
-                order: Some(settings.order),
-                via_cost: settings.via_cost.or(self.request.via_cost),
-                ..self.request.clone()
-            };
             let via_cost_mm = request
                 .via_cost
                 .unwrap_or_else(|| foilfern_autoroute::RoutingRules::default().via_cost)
@@ -271,11 +336,23 @@ impl RoutingComparisonJob {
                 .iter()
                 .map(|preference| preference.measure(trial.sandbox.project(), board))
                 .collect::<Result<_, _>>()?;
+            let selected_unrouted = automatic
+                .as_ref()
+                .map(|search| search.selected_gaps(&after));
+            let added = automatic
+                .as_ref()
+                .map(|search| search.measure(trial.sandbox.project(), board))
+                .transpose()?;
             let candidate = trial.freeze(board, details, before.clone(), after)?;
             let info = candidate.info();
             let entry = ComparisonEntry {
                 candidate: info.candidate,
-                order: settings.order,
+                order,
+                attempt: automatic.as_ref().map(|_| index),
+                selected_unrouted,
+                new_warnings: automatic
+                    .as_ref()
+                    .map(|_| info.validation.new_warning_count),
                 via_cost_mm,
                 acceptable: info.validation.acceptable,
                 new_error_count: info.validation.new_error_count,
@@ -287,17 +364,32 @@ impl RoutingComparisonJob {
                 trace_length_mm,
                 trace_preferences,
             };
+            if let (Some(search), Some(added)) = (&mut automatic, added) {
+                search.record(
+                    &mut requests,
+                    &entry,
+                    info,
+                    added,
+                    trial_start.elapsed(),
+                    search.selected_gaps(&before),
+                );
+            }
             candidates.push((candidate, entry));
+            // Stable sort: preserve caller order when measured scores tie.
+            candidates.sort_by(|(_, a), (_, b)| {
+                a.rank().cmp(&b.rank()).then_with(|| {
+                    a.trace_length_mm
+                        .unwrap_or(f64::INFINITY)
+                        .total_cmp(&b.trace_length_mm.unwrap_or(f64::INFINITY))
+                })
+            });
+            candidates.truncate(keep);
+            if automatic.as_ref().is_some_and(Search::stopped) {
+                break;
+            }
         }
-        // Stable sort: preserve caller order when measured scores tie.
-        candidates.sort_by(|(_, a), (_, b)| {
-            a.rank().cmp(&b.rank()).then_with(|| {
-                a.trace_length_mm
-                    .unwrap_or(f64::INFINITY)
-                    .total_cmp(&b.trace_length_mm.unwrap_or(f64::INFINITY))
-            })
-        });
         Ok(RoutingTrials {
+            automatic: automatic.map(Search::report),
             before: before.checks,
             trace_preferences: self.trace_preferences,
             candidates,
