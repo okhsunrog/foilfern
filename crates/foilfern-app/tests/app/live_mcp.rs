@@ -54,9 +54,13 @@ fn save(headless: &Headless, name: &str) {
     println!("screenshot: {}", path.display());
 }
 
-/// Runs MCP tool calls in a client thread (own tokio runtime) while the UI
-/// thread processes events; returns the results.
-fn agent(headless: &Headless, url: &str, calls: Vec<(&'static str, Value)>) -> Vec<Value> {
+/// Run the MCP client while observing the expected UI change on the UI thread.
+fn agent(
+    headless: &Headless,
+    url: &str,
+    calls: Vec<(&'static str, Value)>,
+    ui_changed: impl Fn() -> bool,
+) -> Vec<Value> {
     let url = url.to_owned();
     let done = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&done);
@@ -87,9 +91,17 @@ fn agent(headless: &Headless, url: &str, calls: Vec<(&'static str, Value)>) -> V
         flag.store(true, Ordering::SeqCst);
         results
     });
+    // The activity indicator can expire while rendering the board on a
+    // slow machine. Remember the event even if the client is still closing.
+    let mut observed = false;
+    let finished = headless.run_until(TIMEOUT, || {
+        observed |= ui_changed();
+        done.load(Ordering::SeqCst) && observed
+    });
     assert!(
-        headless.run_until(TIMEOUT, || done.load(Ordering::SeqCst)),
-        "agent timed out"
+        finished,
+        "MCP timed out (client finished: {}, UI change observed: {observed})",
+        done.load(Ordering::SeqCst),
     );
     let results = thread.join().unwrap();
     // Let the posted notices and deferred updates run.
@@ -214,12 +226,12 @@ fn live_mcp_rule_checks_and_outputs() {
                     }),
                 ),
             ],
+            || data.get_mcp_agent_active() && data.get_mcp_agent_status().contains("via_add"),
         );
         assert!(results[0]["revision"].is_u64());
         // The UI followed the agent to the board and updated its scene.
         assert_eq!(current_tab_type(&app), ui::TabType::Board2d);
         assert_eq!(scene_vias(&app), vias_before + 1);
-        assert!(data.get_mcp_agent_active());
         let tab = data.get_current_tab();
         assert_eq!(tab.undo_text, "AI: via_add");
         assert!(tab.unsaved_changes);
@@ -318,6 +330,7 @@ fn live_mcp_rule_checks_and_outputs() {
             headless,
             &url,
             vec![("project_close", json!({ "discard_changes": true }))],
+            || app.state().borrow().projects().is_empty(),
         );
         assert!(app.state().borrow().projects().is_empty());
         assert_eq!(current_tab_type(&app), ui::TabType::Home);
