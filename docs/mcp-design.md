@@ -1452,6 +1452,13 @@ meet the net, layer, clearance and region constraints. A shared net name or
 plane contact does not join these search endpoints. Explicit branch repairs
 continue to require their two requested anchors.
 
+When a generated trace is displaced, the router checks whether retained
+branches still reach both requested endpoints through earlier copper.
+This includes branches ending on pads that were reachable only through
+the displaced trace. The entire affected set must respect the same rip-up
+budget and critical-net protection. A surviving endpoint cannot be used to
+claim a connection through a bridge that no longer exists.
+
 Long searches can return `disconnected_grid` before the expansion limit
 when a [bounded reverse probe](mcp-routing-reliability.md#early-detection-of-isolated-destinations)
 proves that every destination is isolated on the current grid. No option

@@ -356,6 +356,9 @@ The editor owns one `RoutingService` per open project; MCP is its transport.
   on the same trace-connected copper. Exact branch repairs retain the named
   anchors. The [compact charger replay](benchmarks/compact-charger/README.md)
   records reopened connectivity including plane-fed supplies.
+- Rip-up checks indirect dependencies when a branch starts on a terminal
+  reachable only through an earlier route. In the two empty charger cases
+  the search and saved-board counts now agree per net.
 
 - Detached preparation, exact paginated mutation preview, revision/context-bound
   apply, discard and one undo step. Storage holds at most eight candidates and

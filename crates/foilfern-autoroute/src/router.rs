@@ -1205,15 +1205,24 @@ impl<'p> Router<'p> {
                     .check_via(v, wire.net, None, &mut collect)
                     .is_ok();
             }
+            if !ok {
+                return (Err(UnroutedReason::GeometryRejected), ripped);
+            }
+            if conflicts.is_empty() {
+                return (Err(UnroutedReason::NoRipUpConflict), ripped);
+            }
+            let mut retained = self.include_dependents(&mut conflicts);
+            if !self.attached(&mut retained, &conflicts, start, wire.a)
+                || !self.attached(&mut retained, &conflicts, end, wire.b)
+            {
+                return (Err(UnroutedReason::AttachmentRemoved), ripped);
+            }
             let max = self.problem.rules.max_rip_ups;
             let locked = conflicts.iter().any(|&id| {
                 self.routes[id]
                     .as_ref()
                     .is_some_and(|r| self.rip_count[r.wire] >= max)
             });
-            if !ok {
-                return (Err(UnroutedReason::GeometryRejected), ripped);
-            }
             if !self.is_critical(wire.net)
                 && conflicts.iter().any(|&id| {
                     self.routes[id]
@@ -1225,9 +1234,6 @@ impl<'p> Router<'p> {
             }
             if locked {
                 return (Err(UnroutedReason::RipUpLimit), ripped);
-            }
-            if conflicts.is_empty() {
-                return (Err(UnroutedReason::NoRipUpConflict), ripped);
             }
             if self.problem.rules.congestion_history {
                 // Learn only after the exact check found generated copper to
@@ -1251,9 +1257,7 @@ impl<'p> Router<'p> {
                     }
                 }
             }
-            for id in conflicts {
-                self.rip_up(id, &mut ripped);
-            }
+            self.rip_up(conflicts, &mut ripped);
         }
 
         // Shortcuts along 45° lines.
@@ -1437,10 +1441,54 @@ impl<'p> Router<'p> {
         self.wire_route[w] = Some(id);
     }
 
-    /// Rips up a route and all routes attached to it; collects their wires.
-    fn rip_up(&mut self, id: RouteId, ripped: &mut Vec<usize>) {
-        let mut stack = vec![id];
-        while let Some(id) = stack.pop() {
+    /// Rebuild the connectivity proof in insertion order. Every branch
+    /// starts on an existing terminal or on an earlier route. It may attach
+    /// far from its requested endpoint, even directly to a different pad.
+    /// Drop it if removing a bridge invalidates either attachment.
+    fn include_dependents(&self, removed: &mut BTreeSet<RouteId>) -> Vec<usize> {
+        let mut components = self.fixed_components.clone();
+        for (id, route) in self.routes.iter().enumerate() {
+            let Some(r) = route else { continue };
+            if removed.contains(&id) {
+                continue;
+            }
+            let w = self.wires[r.wire];
+            if self.attached(&mut components, removed, r.start, w.a)
+                && self.attached(&mut components, removed, r.end, w.b)
+            {
+                connect(&mut components, w.a, w.b);
+            } else {
+                removed.insert(id);
+            }
+        }
+        components
+    }
+
+    fn attached(
+        &self,
+        components: &mut [usize],
+        removed: &BTreeSet<RouteId>,
+        ep: Ep,
+        terminal: usize,
+    ) -> bool {
+        let other = match ep {
+            Ep::Terminal(index, _) => index,
+            Ep::Route { route, .. } => {
+                if removed.contains(&route) {
+                    return false;
+                }
+                let Some(parent) = self.routes[route].as_ref() else {
+                    return false;
+                };
+                self.wires[parent.wire].a
+            }
+        };
+        representative(components, other) == representative(components, terminal)
+    }
+
+    /// Remove one validated set and rebuild the occupancy maps only once.
+    fn rip_up(&mut self, ids: BTreeSet<RouteId>, ripped: &mut Vec<usize>) {
+        for id in ids {
             let Some(route) = self.routes[id].take() else {
                 continue;
             };
@@ -1451,14 +1499,6 @@ impl<'p> Router<'p> {
             self.rip_count[route.wire] += 1;
             self.stats.rip_ups += 1;
             ripped.push(route.wire);
-            for (other, r) in self.routes.iter().enumerate() {
-                if let Some(r) = r {
-                    let attached = |ep: &Ep| matches!(ep, Ep::Route { route, .. } if *route == id);
-                    if attached(&r.start) || attached(&r.end) {
-                        stack.push(other);
-                    }
-                }
-            }
         }
         self.rebuild_route_maps();
     }
@@ -1516,7 +1556,9 @@ impl<'p> Router<'p> {
             match bad {
                 Some(id) => {
                     let mut ripped = Vec::new();
-                    self.rip_up(id, &mut ripped);
+                    let mut removed = BTreeSet::from([id]);
+                    self.include_dependents(&mut removed);
+                    self.rip_up(removed, &mut ripped);
                     // Rip-up removes the rejected route first, then its attachments.
                     for (i, wire) in ripped.into_iter().enumerate() {
                         failures[wire].strict = Some(if i == 0 {
@@ -1909,5 +1951,69 @@ fn split_at_junctions(routes: &mut [Route]) {
             }
         }
         route.segments = out;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Terminal;
+    use foilfern_core::types::Uuid;
+
+    #[test]
+    fn rip_up_removes_indirect_attachments_but_keeps_independent_branches() {
+        // A-B is a bridge. A later request B-C was actually drawn from
+        // A, because A was already connected to B. Its endpoint is a pad,
+        // so checking only direct references to route 0 would miss it.
+        let mm = |x: i64, y: i64| Point::from_nm(x * 1_000_000, y * 1_000_000);
+        let mut p = RoutingProblem::new(
+            vec![vec![mm(0, 0), mm(18, 0), mm(18, 18), mm(0, 18)]],
+            vec![Layer::TOP_COPPER],
+            Default::default(),
+        );
+        let net = Uuid::new_random();
+        let width = p.rules.trace_width;
+        let points = [mm(6, 6), mm(6, 2), mm(10, 6), mm(2, 6), mm(10, 10)];
+        let [a, b, c, d, e] = points.map(|position| {
+            p.add_terminal(Terminal {
+                net,
+                position,
+                shape: Shape::Circle {
+                    center: position,
+                    diameter: width,
+                },
+                layers: LayerScope::All,
+                clearance: None,
+            })
+        });
+        p.connect(a, b);
+        p.connect(b, c);
+        p.connect(a, d);
+        p.connect(b, e);
+        let mut router = Router::new(&p).unwrap();
+        let end = |t: TerminalId| Ep::Terminal(t.0, PadStub::default());
+        let path = |i: TerminalId, j: TerminalId| {
+            vec![Run {
+                width,
+                layer: 0,
+                points: vec![points[i.0].into(), points[j.0].into()],
+            }]
+        };
+        router.commit(0, path(a, b), vec![], end(a), end(b));
+        router.commit(1, path(a, c), vec![], end(a), end(c));
+        router.commit(2, path(a, d), vec![], end(a), end(d));
+        router.commit(3, path(c, e), vec![], end(c), end(e));
+        let mut removed = BTreeSet::from([0]);
+        router.include_dependents(&mut removed);
+        assert_eq!(removed, BTreeSet::from([0, 1, 3]));
+        let mut ripped = Vec::new();
+        router.rip_up(removed, &mut ripped);
+        assert_eq!(ripped, [0, 1, 3]);
+        assert!(router.is_connected(2));
+        for w in ripped {
+            assert!(!router.is_connected(w));
+        }
+        let result = router.run(&mut |_| ControlFlow::Continue(()), &|| false);
+        assert!(result.is_complete());
     }
 }

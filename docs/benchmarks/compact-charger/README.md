@@ -104,8 +104,35 @@ Both normalized results match the control and the earlier API 80 runs
 segment by segment (net, layer, width and endpoints) and via by via
 (net, location and dimensions). The remaining connections per net match.
 LibrePCB CLI 2.1.1 reports only 39 and 38 missing connections respectively.
-The search's routed counter can overstate physical progress. Count remaining
+The search's routed counter overstated physical progress on this revision.
+The following replay isolates and fixes one cause. Always count remaining
 connections from the reopened board for acceptance.
+
+## Lost attachments during rip-up
+
+The original dependency walk followed references to generated trace and
+via IDs. Suppose the router joins A to B and then fulfils B–C with an
+A–C segment. Its start is a terminal, so ripping up A–B could leave a
+claim that B–C was still connected. The router now replays endpoint
+connectivity in insertion order and checks all dependent removals against
+the rip-up budget and protected priority tier before touching copper.
+
+Replay at `8776f82` plus the dependency patch, same release binary path
+and empty-routing controls. Wall times are single samples covering
+preparation, apply and save under shared host load.
+
+| Layout | Search / reopened before | Search / reopened after | Time | Traces | Vias | Length |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 298 / 296 | 298 / 298 | 11.091 s | 1241 | 97 | 1551.90 mm |
+| B | 300 / 297 | 300 / 300 | 12.689 s | 1469 | 110 | 1679.78 mm |
+
+The per-net failure counts now equal those on the reopened boards.
+LibrePCB CLI 2.1.1 reports only 37 and 35 missing connections. Neither
+layout has a drill intersecting a pad. Both complete local-routing variants
+below still match their original saved geometry, including all vias.
+On the [independent OLED control](../esp-pd-sink/review/performance/release/BUILTIN.md)
+both the original build and the patch refuse to apply a cut ground plane
+and leave the project files unchanged.
 
 ## Native completion from 18 opens
 

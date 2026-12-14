@@ -52,6 +52,9 @@ change as each improvement.
 - [x] **Bound work at isolated terminals.** The reverse probe cuts off
   expensive searches only on proof of disconnection. The two empty-routing
   controls retain identical copper and open counts.
+- [x] **Keep connectivity accurate through rip-up.** Check indirect
+  terminal dependencies as well as direct via and trace attachments.
+  Compare the remaining requests per net with the saved copper.
 - [x] **Give the search layer and bend preferences.** Compare short paths
   and via counts against the remaining supply-layer copper on the same input.
   The compact charger replay measures both complete alternatives.

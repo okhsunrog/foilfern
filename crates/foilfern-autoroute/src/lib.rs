@@ -32,7 +32,11 @@
 //! 4. **Rip-up and reroute.** If no path exists, the search is repeated
 //!    with nodes used by other routes passable at a high penalty; the routes
 //!    in the way are ripped up (with routes attached to them) and queued
-//!    again. Each wire can be ripped up only
+//!    again. A branch may have chosen an existing pad because an earlier
+//!    route connected it to the requested terminal. Before removing a
+//!    bridge, replay those endpoint dependencies in insertion order. Apply
+//!    priority and rip-up limits to the full dependent set. Each wire can
+//!    be ripped up only
 //!    [`max_rip_ups`](RoutingRules::max_rip_ups) times, which guarantees
 //!    termination. Optional congestion history steers later soft searches
 //!    away from grid tiles contested by earlier successful rip-ups.
