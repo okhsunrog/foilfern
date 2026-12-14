@@ -348,7 +348,8 @@ The editor owns one `RoutingService` per open project; MCP is its transport.
 - Full before/after board checks, per-net connectivity regressions/improvements,
   new warnings and `connectivity_progress` separate from `acceptable`.
   An acceptable partial or unchanged candidate is not proof of target completion.
-- Plane diagnosis/stitch candidates and geometric reference-centerline coverage.
+- Plane diagnosis/stitch candidates and geometric reference coverage for
+  trace centerlines or full trace widths, including candidate previews.
   Coverage is not an impedance or signal-integrity check.
 - One reusable complete source-check baseline bound to the session, project,
   board, revision and save/path context. Derived copper is rebuilt; candidate

@@ -1808,6 +1808,19 @@ trace paths before and after the frozen patch, including length, layers,
 via anchors and layer changes. Pad identities are resolved on the source
 board. A missing trace-only path reports `not_measured`. Combine this with
 `reference` to compare ground coverage in the same preview.
+
+`reference_coverage` and `routing_preview` accept the same `reference`
+selection, for example
+`{"signal_nets":["SENSE_P","SENSE_N"],"reference_net":"GND","reference_layer":"in1_cu","full_width":true}`.
+By default the tools check each trace centerline on adjacent layers. With
+`full_width` enabled, a gap includes every interval where a disc with the
+trace width as its diameter would extend beyond the connected pour. This
+includes the sides of traces over an antipad, even if the axis is backed.
+The report echoes `full_width: true` only in this mode. Lengths and gap
+endpoints still refer to the trace axis. Calculations use the rebuilt fill
+polygons, with round inset joins approximated to 0.1 µm. They do not model
+holes missing from the fill geometry, return impedance or stackup.
+
 With `plane_probes: {plane, points}`, compare the native fill status of up to
 16 fixed board points on one plane before and after the candidate. Each point
 reports the same classification as `plane_diagnose` or null outside every

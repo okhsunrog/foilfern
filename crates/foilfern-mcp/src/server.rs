@@ -1361,7 +1361,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Measure selected signal trace centerlines over the freshly rebuilt reference pour on an adjacent copper layer. Returns gaps and lengths without editing."
+        description = "Measure selected trace centerlines or full widths over the rebuilt reference pour on an adjacent copper layer. Returns gaps and lengths without editing."
     )]
     async fn reference_coverage(
         &self,

@@ -1452,9 +1452,11 @@ fn reference_coverage_finds_a_hole_and_previews_a_reroute_with_no_air_wires() {
     .unwrap()
     .result["traces"][0]["uuid"]
         .clone();
+    // Keep the rectangular cutouts exact. The default minimum-width
+    // cleanup would round their corners before we test the trace inset.
     board_edit::plane_add(
         &mut session,
-        args(json!({"net":"B","layer":"bottom","keep_islands":true})),
+        args(json!({"net":"B","layer":"bottom","keep_islands":true,"min_width":0})),
     )
     .unwrap();
     let reference = json!({
@@ -1490,6 +1492,43 @@ fn reference_coverage_finds_a_hole_and_previews_a_reroute_with_no_air_wires() {
     )
     .unwrap();
     assert_eq!(check(&session)["nets"][0]["covered_fraction"], 1.0);
+
+    // The bottom keepout misses the axis by 50 µm but cuts under one
+    // side of the 200 µm trace. The default must keep reporting no gap.
+    let mut full = reference.clone();
+    full["full_width"] = json!(true);
+    session
+        .project_mut()
+        .unwrap()
+        .editor
+        .execute(AddZone {
+            board: None,
+            layers: [Layer::BOT_COPPER].into_iter().collect(),
+            rules: ZoneRules::NO_PLANES,
+            outline: closed_path(&[
+                Point::from_nm(7_000_000, 9_075_000),
+                Point::from_nm(8_000_000, 9_075_000),
+                Point::from_nm(8_000_000, 9_800_000),
+                Point::from_nm(7_000_000, 9_800_000),
+            ]),
+        })
+        .unwrap();
+    assert_eq!(check(&session)["nets"][0]["gaps"]["count"], 0);
+    let edge = ground_reference::run(
+        ground_reference::prepare(&session, args(json!({"reference":full}))).unwrap(),
+    )
+    .unwrap()
+    .result;
+    assert_eq!(edge["full_width"], true);
+    let edge_gaps = &edge["coverage"]["nets"][0]["gaps"];
+    assert_eq!(edge_gaps["count"], 1, "{edge:#}");
+    assert_eq!(edge_gaps["items"][0]["trace"], signal);
+    let gap_mm = edge_gaps["length_mm"].as_f64().unwrap();
+    // One mm plus the two round corners at 50 µm from the axis.
+    assert!(
+        (gap_mm - (1.0 + 2.0 * (0.1_f64.powi(2) - 0.05_f64.powi(2)).sqrt())).abs() < 0.001,
+        "{edge:#}"
+    );
 
     let outline = closed_path(&[
         Point::from_nm(9_000_000, 8_500_000),
@@ -1535,9 +1574,20 @@ fn reference_coverage_finds_a_hole_and_previews_a_reroute_with_no_air_wires() {
     .unwrap()
     .result;
     let coverage = &preview["reference_coverage"];
+    assert!(coverage.get("full_width").is_none());
     assert_eq!(coverage["before"], before);
     assert_eq!(coverage["changes"][0]["resolved_gaps"]["length_mm"], 2.0);
     assert_eq!(coverage["changes"][0]["new_gaps"]["count"], 0);
+    let wide_preview =
+        routing::routing_preview(&session, args(json!({"candidate":key, "reference":full})))
+            .unwrap()
+            .result;
+    let wide = &wide_preview["reference_coverage"];
+    assert_eq!(wide["full_width"], true);
+    assert_eq!(wide["before"]["nets"][0]["gaps"]["count"], 2);
+    assert_eq!(wide["changes"][0]["resolved_gaps"]["count"], 2);
+    assert_eq!(wide["after"]["nets"][0]["gaps"]["count"], 0);
+    assert_eq!(wide["changes"][0]["new_gaps"]["count"], 0);
     assert_eq!(session.project().unwrap().project().revision(), revision);
     routing::routing_apply(&mut session, args(json!({"candidate":key}))).unwrap();
     assert_eq!(check(&session), coverage["after"]);

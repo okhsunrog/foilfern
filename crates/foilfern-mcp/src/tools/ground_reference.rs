@@ -24,6 +24,10 @@ pub struct ReferenceArgs {
     pub reference_net: String,
     /// Copper layer of the reference pour, e.g. bottom or inner1.
     pub reference_layer: String,
+    /// Require the entire trace width over the pour. Gaps are still measured
+    /// along the trace axis. Defaults to checking only the centerline.
+    #[serde(default)]
+    pub full_width: bool,
     /// Fragment interval offset within each net's gap list.
     #[serde(default)]
     pub gap_offset: usize,
@@ -46,6 +50,7 @@ pub struct ReferenceJob {
     revision: u64,
     board: BoardId,
     selection: ReferenceSelection,
+    full_width: bool,
     offset: usize,
     limit: usize,
 }
@@ -98,24 +103,31 @@ impl ReferenceJob {
                 reference_net,
                 reference_layer,
             },
+            full_width: args.full_width,
             offset: args.gap_offset,
             limit,
         })
     }
 
     fn measure(&self) -> ToolResult<ReferenceCoverage> {
-        Ok(self
-            .snapshot
-            .project()
-            .reference_coverage(self.board, &self.selection)?)
+        let project = self.snapshot.project();
+        Ok(if self.full_width {
+            project.full_width_reference_coverage(self.board, &self.selection)?
+        } else {
+            project.reference_coverage(self.board, &self.selection)?
+        })
     }
 
     fn selection_json(&self) -> Value {
-        json!({
+        let mut selection = json!({
             "project": self.project, "base_revision": self.revision, "board": self.board,
             "reference_net": resolve::net_name(self.snapshot.project(), self.selection.reference_net),
             "reference_layer": self.selection.reference_layer.id(),
-        })
+        });
+        if self.full_width {
+            selection["full_width"] = json!(true);
+        }
+        selection
     }
 
     fn gap_list(&self, gaps: &[ReferenceGap]) -> GapList {
@@ -215,7 +227,11 @@ pub fn run(job: ReferenceJob) -> ToolResult<ToolOutput> {
     let mut result = job.selection_json();
     result["coverage"] = job.coverage_json(&job.measure()?);
     ToolOutput::new(
-        "Measured signal centerline coverage over the selected reference pour.",
+        if job.full_width {
+            "Measured full trace width coverage over the selected reference pour."
+        } else {
+            "Measured signal centerline coverage over the selected reference pour."
+        },
         result,
     )
 }

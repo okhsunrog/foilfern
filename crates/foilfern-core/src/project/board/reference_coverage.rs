@@ -1,4 +1,4 @@
-//! Geometric centerline coverage against freshly built reference pours.
+//! Geometric centerline and full trace coverage against freshly built reference pours.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,7 +8,7 @@ use super::BoardExportResult;
 use super::plane_fragments_builder::max_arc_tolerance;
 use crate::project::error::{EntityKind, Error};
 use crate::project::{BoardId, NetSignalId, Project};
-use crate::types::{Layer, Point, Uuid};
+use crate::types::{Layer, Length, Point, PositiveLength, Uuid};
 use crate::utils::clipper_helpers as ch;
 
 #[derive(Debug)]
@@ -65,10 +65,30 @@ impl ReferenceGap {
 }
 
 impl Project {
+    /// Measure the part of each adjacent trace centerline backed by the pour.
     pub fn reference_coverage(
         &self,
         board: BoardId,
         selection: &ReferenceSelection,
+    ) -> BoardExportResult<ReferenceCoverage> {
+        self.measure_reference_coverage(board, selection, false)
+    }
+
+    /// Measure the intervals where the entire width (including round caps)
+    /// projects onto connected reference pour fragments.
+    pub fn full_width_reference_coverage(
+        &self,
+        board: BoardId,
+        selection: &ReferenceSelection,
+    ) -> BoardExportResult<ReferenceCoverage> {
+        self.measure_reference_coverage(board, selection, true)
+    }
+
+    fn measure_reference_coverage(
+        &self,
+        board: BoardId,
+        selection: &ReferenceSelection,
+        full_width: bool,
     ) -> BoardExportResult<ReferenceCoverage> {
         let model = self.board(board).ok_or(Error::NotFound {
             kind: EntityKind::Board,
@@ -96,9 +116,13 @@ impl Project {
         };
         // Plane fragments are linearized by the fill engine. Preserve their
         // cut-ins for holes and use NonZero to count overlapping pours once.
-        let copper = ch::paths_to_clipper(&paths, max_arc_tolerance());
+        let mut copper = ch::paths_to_clipper(&paths, max_arc_tolerance());
+        let mut groups = BTreeMap::<Length, Vec<_>>::new();
         for segment in model.net_segments().values() {
-            let Some(net) = segment.net().and_then(|net| nets.get_mut(&net)) else {
+            let Some(id) = segment.net() else {
+                continue;
+            };
+            let Some(net) = nets.get_mut(&id) else {
                 continue;
             };
             for trace in segment.traces().values() {
@@ -126,15 +150,51 @@ impl Project {
                 } else {
                     (end, start)
                 };
+                let radius = if full_width {
+                    let width = trace.width().to_nm();
+                    Length::new(width / 2 + width % 2)
+                } else {
+                    Length::ZERO
+                };
+                groups
+                    .entry(radius)
+                    .or_default()
+                    .push((id, trace.uuid(), layer, start, end));
+            }
+        }
+        if full_width && !copper.is_empty() {
+            // Remove seams between overlapping pours and the cut-ins used
+            // to encode holes before shrinking the connected area.
+            ch::unite(&mut copper, PolyFillType::NonZero)?;
+        }
+        // A disc fits over the pour iff its center lies in the pour inset
+        // by the radius. Keep at most one inset in memory, even on boards
+        // with several neck-down widths.
+        for (radius, traces) in groups {
+            let mut inset;
+            let reference = if radius == Length::ZERO || copper.is_empty() {
+                &copper
+            } else {
+                inset = copper.clone();
+                ch::offset(
+                    &mut inset,
+                    -radius,
+                    PositiveLength::new(Length::new(100)).expect("constant is positive"),
+                    clipper::JoinType::Round,
+                )?;
+                &inset
+            };
+            for (id, trace, layer, start, end) in traces {
+                let net = nets.entry(id).or_default();
                 let line = Line::new(start, end);
                 net.checked_traces += 1;
                 net.checked_mm += line.length;
                 let mut covered = Vec::new();
-                if !copper.is_empty() {
+                if !reference.is_empty() {
                     let subject = vec![ch::point_to_clipper(start), ch::point_to_clipper(end)];
                     let clipped = ch::intersect_to_tree(
                         &[subject],
-                        &copper,
+                        reference,
                         PolyFillType::NonZero,
                         PolyFillType::NonZero,
                         false,
@@ -150,7 +210,7 @@ impl Project {
                 }
                 net.gaps
                     .extend(line.uncovered(covered).map(|(from, to)| ReferenceGap {
-                        trace: trace.uuid(),
+                        trace,
                         layer,
                         from,
                         to,
