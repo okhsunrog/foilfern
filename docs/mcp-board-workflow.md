@@ -332,6 +332,12 @@ trace length. Preview the recommended ID or choose another. Applying a
 candidate that changes the board makes the other IDs stale; discard them
 to free their slots.
 
+If routes cut across a supply layer, try a soft preference such as
+`"layer_cost_percent":{"inner2":200}` and inspect the new via count and
+plane fragments. `"bend_cost":0.15` charges a 45° grid turn like 0.15 mm
+of normal travel. Use `layers` or saved net rules for a hard limit. Avoid
+copying these example weights to every board.
+
 Use `neck_down` for short pad escapes on a wider net. For example,
 `{"nets":["V3V3"],"neck_down":{"width":0.2,"max_length":1.0}}`
 uses the net-class width for the main route and allows up to 1 mm

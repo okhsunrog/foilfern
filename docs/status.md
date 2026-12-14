@@ -334,6 +334,9 @@ The editor owns one `RoutingService` per open project; MCP is its transport.
   selected open plane nets after refill. Compare orders on the checked
   final state or set a single order. See [routing candidates](mcp-design.md#routing-candidates)
   for authorization, trial limits and retained copper.
+- **Search preferences.** `layer_cost_percent` and `bend_cost` weight
+  travel on selected layers and turns in the grid. The same preferences
+  apply across order trials and follow-up passes.
 
 - Ordinary builtin routes can continue from other pads, vias and junctions
   on the same trace-connected copper. Exact branch repairs retain the named

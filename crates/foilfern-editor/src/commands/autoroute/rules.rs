@@ -138,6 +138,10 @@ struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     new_vias_allowed: Option<bool>,
     via_cost: RuleValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bend_cost: Option<RuleValue>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    layer_cost_percent: std::collections::BTreeMap<foilfern_core::types::Layer, u16>,
     max_rip_ups: u32,
 }
 
@@ -374,6 +378,8 @@ impl<'a> Inputs<'a> {
             via_drill,
             via_diameter: self.via_diameter(via_drill).effective(),
             via_cost: self.options.via_cost.unwrap_or(default.via_cost),
+            bend_cost: self.options.bend_cost,
+            layer_cost_percent: self.options.layer_cost_percent.clone(),
             allowed_layers: self.options.layers.clone(),
             grid_pitch: self.options.grid_pitch,
             search_evidence: self.options.search_evidence,
@@ -494,6 +500,11 @@ impl<'a> Inputs<'a> {
                         field: "via_cost",
                     }),
             },
+            bend_cost: rules.bend_cost.map(|length| RuleValue {
+                length,
+                source: Source::Request { field: "bend_cost" },
+            }),
+            layer_cost_percent: rules.layer_cost_percent.clone(),
             max_rip_ups: rules.max_rip_ups,
         }
     }

@@ -1477,6 +1477,25 @@ trace and via counts and `retained`. Only retained trials contribute to
 the exact candidate patch. Use `validation.after` for the final board.
 Comparison ranks the checked final state. Preview and apply include the
 whole patch in one undo group.
+
+Two optional search preferences apply to builtin preparations, comparisons,
+nested routes and diagnostics. They preserve all hard width, clearance,
+layer, region and via restrictions.
+
+- `layer_cost_percent` maps allowed copper layers to integer percentages
+  starting at 100. An omitted layer costs 100. For instance,
+  `{"inner2":200}` charges twice the usual grid travel cost on inner layer
+  two. A short inner crossing can still be preferable to another via or
+  a long detour. The request readback uses canonical layer IDs. Duplicate
+  aliases and costs on unavailable layers are invalid.
+- `bend_cost` is the nonnegative length in millimeters charged per 45°
+  grid turn. A 90° turn costs twice as much. Omission retains the original
+  pitch-relative 45° and 90° costs. This affects the search and its
+  pruning of alternate arrival directions. It does not impose a corner
+  count on off-grid pad stubs or on the final simplified path.
+
+Use the physical trace lengths, layer use and via counts from the saved
+result for comparisons. The weighted grid cost is an internal preference.
 If rebuilt planes leave more connections open on a net, validation lists its
 ID in `unrouted_regressions` and includes names, before/after counts and
 sampled air-wire endpoints in mm in `unrouted_regression_details`. These

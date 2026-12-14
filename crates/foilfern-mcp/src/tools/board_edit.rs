@@ -1400,18 +1400,7 @@ pub(crate) fn builtin_command(
             .grid_pitch
             .map(|v| positive(v, "grid_pitch"))
             .transpose()?,
-        via_cost: None,
-        search_evidence: false,
-        detour_search: false,
-        pad_escape: false,
-        neck_down: None,
-        congestion_history: false,
-        order: None,
-        critical_nets: Vec::new(),
-        avoid_plane_nets: Vec::new(),
-        avoid_courtyards: Vec::new(),
-        avoid_surface_courtyards: Vec::new(),
-        region: None,
+        ..Default::default()
     })
 }
 

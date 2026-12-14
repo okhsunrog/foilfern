@@ -2740,6 +2740,38 @@ fn diagnostics_follow_additive_escape_to_its_failed_continuation() {
 }
 
 #[test]
+fn trace_preferences_resolve_layer_aliases_and_keep_the_original_bounds() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let before = board_value(&session);
+    for bad in [
+        json!({"layer_cost_percent":{"top":99}}),
+        json!({"layer_cost_percent":{"top":200,"front":200}}),
+        json!({"layer_cost_percent":{"silkscreen":200}}),
+        json!({"bend_cost":-0.25}),
+        json!({"layers":["top"],"layer_cost_percent":{"bottom":200}}),
+        json!({"layer_cost_percent":{"inner1":200}}),
+    ] {
+        assert!(
+            routing::routing_prepare(&mut session, args(bad.clone())).is_err(),
+            "{bad}"
+        );
+    }
+    let request = json!({
+        "nets":["A"],"layers":["top","bottom"],"layer_cost_percent":{"back":200},
+        "bend_cost":0.15,"order":"shortest_first"
+    });
+    let out = routing::routing_prepare(&mut session, args(request))
+        .unwrap()
+        .result;
+    assert_eq!(out["request"]["layer_cost_percent"], json!({"bot_cu":200}));
+    assert_eq!(out["request"]["bend_cost"], 150000);
+    assert_eq!(out["request"]["order"], "shortest_first");
+    assert_eq!(out["validation"]["acceptable"], true);
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
 fn diagnostics_report_rule_precedence_and_effective_dimensions() {
     use foilfern_core::types::{Length, UnsignedLength};
 
@@ -2845,7 +2877,7 @@ fn diagnostics_report_rule_precedence_and_effective_dimensions() {
 
     let requested = diagnose(args(json!({
         "net":"A","trace_width":0.32,"via_drill":0.2,"via_size":0.5,"grid_pitch":0.15,"layers":["top"],
-        "via_cost":4.5
+        "via_cost":4.5, "bend_cost":0.25, "layer_cost_percent":{"front":185}
     })));
     let rule = &requested["rules"];
     for (key, effective) in [
@@ -2860,6 +2892,11 @@ fn diagnostics_report_rule_precedence_and_effective_dimensions() {
     assert_eq!(rule["via_drill"]["base"]["mm"], 0.2);
     assert_eq!(rule["via_diameter"]["base"]["mm"], 0.5);
     assert_eq!(rule["trace_layers"]["effective"], json!(["top_cu"]));
+    assert_eq!(rule["layer_cost_percent"], json!({"top_cu":185}));
+    assert_eq!(
+        rule["bend_cost"],
+        json!({"mm":0.25,"source":{"kind":"request","field":"bend_cost"}})
+    );
     assert_eq!(
         rule["via_cost"],
         json!({"mm":4.5,"source":{"kind":"request","field":"via_cost"}})

@@ -1,6 +1,7 @@
 //! Builtin reviewed routing: detached preparation, paginated exact preview,
 //! single-transaction apply and explicit disposal. No upstream counterpart.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use foilfern_core::project::{BoardId, Mutation, PlaneId, Project};
@@ -65,6 +66,11 @@ pub struct RoutingPrepareArgs {
     pub via_size: Option<f64>,
     /// Cost of a layer change as equivalent trace length in mm (default 2).
     pub via_cost: Option<f64>,
+    /// Equivalent mm for a 45-degree grid bend. A 90-degree turn costs twice as much.
+    pub bend_cost: Option<f64>,
+    /// Soft cost of grid travel by allowed layer (100 = normal, 200 = double).
+    #[serde(default)]
+    pub layer_cost_percent: BTreeMap<String, u16>,
     #[serde(default)]
     /// Routing grid pitch in mm; omitted selects the builtin default.
     pub grid_pitch: Option<f64>,
@@ -353,6 +359,30 @@ fn via_cost(value: Option<f64>) -> ToolResult<Option<foilfern_core::types::Lengt
         .transpose()
 }
 
+fn route_costs(
+    request: &mut Autoroute,
+    bend_cost: Option<f64>,
+    layer_costs: BTreeMap<String, u16>,
+) -> ToolResult<()> {
+    request.bend_cost = bend_cost
+        .map(|value| board_edit::unsigned(value, "bend_cost").map(|v| v.get()))
+        .transpose()?;
+    for (name, percent) in layer_costs {
+        let layer = board_edit::copper_layer(&name)?;
+        if percent < 100 {
+            return Err(ToolError::invalid(
+                "layer_cost_percent must be at least 100.",
+            ));
+        }
+        if request.layer_cost_percent.insert(layer, percent).is_some() {
+            return Err(ToolError::invalid(format!(
+                "Duplicate layer cost for {name}."
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Autoroute> {
     write::check_revision(project, args.expected_revision)?;
     let board = board_edit::board_id(project, args.board.as_deref())?;
@@ -370,6 +400,7 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
     let mut command = board_edit::builtin_command(project, board, &options)?;
     command.order = args.order.map(Into::into);
     command.via_cost = via_cost(args.via_cost)?;
+    route_costs(&mut command, args.bend_cost, args.layer_cost_percent)?;
     command.search_evidence = args.search_evidence;
     command.detour_search = args.detour_search;
     command.neck_down = args.neck_down.map(PadNeckDownArgs::command).transpose()?;
@@ -912,6 +943,11 @@ pub struct RoutingDiagnoseArgs {
     pub via_size: Option<f64>,
     /// Cost of a layer change as equivalent trace length in mm (default 2).
     pub via_cost: Option<f64>,
+    /// Equivalent mm for a 45-degree grid bend. A 90-degree turn costs twice as much.
+    pub bend_cost: Option<f64>,
+    /// Soft cost of grid travel by allowed layer (100 = normal, 200 = double).
+    #[serde(default)]
+    pub layer_cost_percent: BTreeMap<String, u16>,
     /// Copper layers allowed for routing. Empty means all.
     #[serde(default)]
     pub layers: Vec<String>,
@@ -975,6 +1011,7 @@ pub fn routing_diagnose(session: &Session, args: RoutingDiagnoseArgs) -> ToolRes
         },
     )?;
     options.via_cost = via_cost(args.via_cost)?;
+    route_costs(&mut options, args.bend_cost, args.layer_cost_percent)?;
     options.pad_escape = args.pad_escape;
     options.avoid_plane_nets = net_refs(p, &args.avoid_plane_nets)?;
     options.avoid_courtyards = component_refs(p, &args.avoid_courtyards)?;
@@ -1186,6 +1223,11 @@ pub struct RoutingEditRouteArgs {
     pub via_size: Option<f64>,
     /// Cost of a layer change as equivalent trace length in mm (default 2).
     pub via_cost: Option<f64>,
+    /// Equivalent mm for a 45-degree grid bend. A 90-degree turn costs twice as much.
+    pub bend_cost: Option<f64>,
+    /// Soft cost of grid travel by allowed layer (100 = normal, 200 = double).
+    #[serde(default)]
+    pub layer_cost_percent: BTreeMap<String, u16>,
     /// Grid pitch override in mm.
     pub grid_pitch: Option<f64>,
     /// Include samples of rejected grid steps for failed requests.
@@ -1234,6 +1276,7 @@ impl RoutingEditRouteArgs {
             },
         )?;
         command.via_cost = via_cost(self.via_cost)?;
+        route_costs(&mut command, self.bend_cost, self.layer_cost_percent)?;
         command.search_evidence = self.search_evidence;
         command.detour_search = self.detour_search;
         command.neck_down = self.neck_down.map(PadNeckDownArgs::command).transpose()?;

@@ -993,6 +993,45 @@ fn obstacles_of_the_same_net_are_passable() {
 }
 
 #[test]
+fn layer_cost_prefers_the_cheaper_allowed_layer_without_removing_access() {
+    let mut p = RoutingProblem::new(
+        rect_outline(16., 10.),
+        two_layers(),
+        RoutingRules::default(),
+    );
+    let n = net(1);
+    let from = tht(&mut p, n, 2., 5., 1., 0.4);
+    let to = tht(&mut p, n, 14., 5., 1., 0.4);
+    p.connect(from, to);
+    let baseline = route(&p).unwrap();
+    p.rules.layer_cost_percent.insert(Layer::TOP_COPPER, 100);
+    assert_eq!(route(&p).unwrap(), baseline);
+    for (avoid, prefer) in [
+        (Layer::TOP_COPPER, Layer::BOT_COPPER),
+        (Layer::BOT_COPPER, Layer::TOP_COPPER),
+    ] {
+        p.rules.layer_cost_percent.clear();
+        p.rules.layer_cost_percent.insert(avoid, 300);
+        let r = route(&p).unwrap();
+        assert!(r.is_complete());
+        assert_clean(&p, &r);
+        assert!(r.segments().all(|s| s.layer == prefer));
+        p.rules.allowed_layers = Some(vec![avoid]);
+        let forced = route(&p).unwrap();
+        assert!(forced.is_complete());
+        assert!(forced.segments().all(|s| s.layer == avoid));
+        p.rules.allowed_layers = Some(vec![prefer]);
+        assert_eq!(route(&p), Err(Error::InvalidLayerCost));
+        p.rules.allowed_layers = None;
+    }
+    p.rules.layer_cost_percent.insert(Layer::TOP_COPPER, 99);
+    assert_eq!(route(&p), Err(Error::InvalidLayerCost));
+    p.rules.layer_cost_percent.clear();
+    p.rules.bend_cost = Some(mm(-0.1));
+    assert_eq!(route(&p), Err(Error::NegativeBendCost));
+}
+
+#[test]
 fn existing_copper_reaches_another_layer_through_a_chain_of_anchors() {
     let mut p = RoutingProblem::new(
         rect_outline(14.0, 9.0),

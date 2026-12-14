@@ -52,10 +52,15 @@ change as each improvement.
 - [x] **Bound work at isolated terminals.** The reverse probe cuts off
   expensive searches only on proof of disconnection. The two empty-routing
   controls retain identical copper and open counts.
+- [x] **Give the search layer and bend preferences.** Compare short paths
+  and via counts against the remaining supply-layer copper on the same input.
+  The compact charger replay measures both complete alternatives.
 - [ ] **Close competing signals.** Avoid repeated unsuccessful searches.
   Compare bounded alternatives for order, escape and layer use. Measure
   search work, route length, bends, vias and new plane cuts. The first target
   is all selected signals on the frozen mixed request without external search.
+  The native comparison closes the harder 18-open board with explicit
+  trial settings. The original fixed mixed request still misses a signal.
 - [x] **Keep plane connections.** Identify new splits after refill, try
   local alternatives within the authorized scope and reject regressions.
   Target zero opens on the 18-open case while preserving all existing copper.

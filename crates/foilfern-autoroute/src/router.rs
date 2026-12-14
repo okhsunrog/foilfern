@@ -124,6 +124,7 @@ pub(crate) struct Router<'p> {
     nets: Vec<NetId>,
     rules: Rules,
     via_cost: u32,
+    bend_cost: Option<u32>,
     factors: Vec<DirFactors>,
     items: Items,
     trace_maps: BTreeMap<(i64, Length), Layered>,
@@ -207,6 +208,15 @@ impl<'p> Router<'p> {
             .collect();
         if routing.is_empty() {
             return Err(Error::NoRoutingLayers);
+        }
+        if r.layer_cost_percent
+            .iter()
+            .any(|(layer, percent)| *percent < 100 || !routing.iter().any(|&i| copper[i] == *layer))
+        {
+            return Err(Error::InvalidLayerCost);
+        }
+        if r.bend_cost.is_some_and(|cost| cost < Length::ZERO) {
+            return Err(Error::NegativeBendCost);
         }
         let layer_bits: Vec<u64> = routing.iter().map(|i| 1u64 << i).collect();
         let bits_of = |scope: &LayerScope| -> u64 {
@@ -429,13 +439,22 @@ impl<'p> Router<'p> {
         }
 
         let pitch = grid.pitch as f64;
-        let via_cost = (nm(r.via_cost) / pitch * f64::from(STEP)).round() as u32;
+        let grid_cost = |l| (nm(l) / pitch * f64::from(STEP)).round() as u32;
+        let via_cost = grid_cost(r.via_cost);
+        let bend_cost = r.bend_cost.map(grid_cost);
         let factors = routing
             .iter()
-            .map(|&i| match r.preferred_directions.get(&copper[i]) {
-                None => NEUTRAL,
-                Some(PreferredDirection::Horizontal) => [100, 150, 250, 150, 100, 150, 250, 150],
-                Some(PreferredDirection::Vertical) => [250, 150, 100, 150, 250, 150, 100, 150],
+            .map(|&i| {
+                let layer = copper[i];
+                let factors = match r.preferred_directions.get(&layer) {
+                    None => NEUTRAL,
+                    Some(PreferredDirection::Horizontal) => {
+                        [100, 150, 250, 150, 100, 150, 250, 150]
+                    }
+                    Some(PreferredDirection::Vertical) => [250, 150, 100, 150, 250, 150, 100, 150],
+                };
+                let percent = u32::from(*r.layer_cost_percent.get(&layer).unwrap_or(&100));
+                factors.map(|factor| factor * percent / 100)
             })
             .collect();
 
@@ -449,6 +468,7 @@ impl<'p> Router<'p> {
             nets,
             rules,
             via_cost,
+            bend_cost,
             factors,
             items,
             trace_maps: BTreeMap::new(),
@@ -1066,6 +1086,7 @@ impl<'p> Router<'p> {
             }),
             owner: owner_of(wire.net),
             via_cost: self.via_cost,
+            bend_cost: self.bend_cost,
             factors: &self.factors,
             soft,
             congestion: self

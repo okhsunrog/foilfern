@@ -88,7 +88,7 @@ impl RoutingSource {
             return Ok(current);
         };
         let request = match details {
-            RoutingCandidateDetails::Builtin { request, .. } => request,
+            RoutingCandidateDetails::Builtin { request, .. } => request.as_ref(),
             RoutingCandidateDetails::Edit {
                 route: Some(trial), ..
             }

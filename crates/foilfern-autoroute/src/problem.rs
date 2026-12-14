@@ -191,6 +191,11 @@ pub struct RoutingRules {
     pub via_diameter: PositiveLength,
     /// Cost of a via, expressed as the trace length it is worth.
     pub via_cost: Length,
+    /// Cost of a 45° change of heading in grid search, as equivalent trace
+    /// length. A 90° turn costs twice as much. None keeps the legacy costs.
+    pub bend_cost: Option<Length>,
+    /// Per-layer trace cost relative to the default 100%. Never enables layers.
+    pub layer_cost_percent: BTreeMap<Layer, u16>,
     /// Layers routes may use; `None` allows all copper layers. Vias always go
     /// through all copper layers.
     pub allowed_layers: Option<Vec<Layer>>,
@@ -239,6 +244,8 @@ impl Default for RoutingRules {
             net_layers: BTreeMap::new(),
             no_vias: BTreeSet::new(),
             preferred_directions: BTreeMap::new(),
+            bend_cost: None,
+            layer_cost_percent: BTreeMap::new(),
             grid_pitch: None,
             max_rip_ups: 3,
             congestion_history: false,

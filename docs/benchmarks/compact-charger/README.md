@@ -146,6 +146,29 @@ copper on that layer measured about 1289 mm² versus 1472 mm². Both have a
 continuous ground reference on the other inner layer. Reducing the use of
 the supply layer without losing connectivity is a separate quality gate.
 
+## Layer and bend costs
+
+Release `target/release/foilfern-mcp`, working tree based on `c01e7ca`.
+Same 18-open project and settings as the previous section, with a fixed
+`constrained_first` order for all four runs. These are additions only,
+including the retained refill pass. Partly routed rows omit missing wires
+and cannot be ranked by length against the complete alternatives.
+
+| Bend cost | Inner layer 2 cost | Opens | New segments | New vias | Inner 2 mm | New mm |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Default | 100% | 2 | 385 | 32 | 254.8 | 619.7 |
+| Default | 200% | 1 | 313 | 33 | 81.6 | 609.6 |
+| 0.15 mm | 100% | 0 | 277 | 36 | 269.9 | 646.7 |
+| 0.15 mm | 200% | 0 | 283 | 46 | 57.9 | 670.1 |
+
+With `"bend_cost":0.15` and `"layer_cost_percent":{"inner2":200}` the
+reopened board has 796 segments, 295 vias and 99.2 mm of traces on the
+internal supply layer including existing copper. Its 3.3 V copper measures
+1448 mm² on that layer. The same independent output checks pass, with no
+additional drill-to-land, mask or paste intersections. Raising the layer
+cost preserved more supply copper at the expense of ten new vias and
+23.4 mm of extra travel relative to the same bend cost alone.
+
 ## Checks for each change
 
 1. Use the same release profile and a fresh project copy per run. Record

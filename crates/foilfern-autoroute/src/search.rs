@@ -68,9 +68,6 @@ const MAX_EXPANSIONS: usize = 3_000_000;
 const REVERSE_PROBE_AT: usize = 16_384;
 /// Weight of the heuristic in percent.
 const HEURISTIC_WEIGHT: u32 = 200;
-/// States costing more than this above the best state of their node are
-/// pruned.
-const DOMINANCE: u32 = TURN_45;
 
 /// Preferred direction cost factors (percent) per direction index.
 pub(crate) type DirFactors = [u32; 8];
@@ -95,6 +92,7 @@ pub(crate) struct Query<'a> {
     /// Map value of the net (`net + 1`).
     pub owner: u32,
     pub via_cost: u32,
+    pub bend_cost: Option<u32>,
     pub factors: &'a [DirFactors],
     pub soft: bool,
     /// Present only for a soft search after learning a conflict.
@@ -507,6 +505,8 @@ impl Search {
 
         let nx = q.grid.nx;
         let octile = octile_to_bounds(q.grid, q.targets.keys().copied());
+        let turn_45 = q.bend_cost.unwrap_or(TURN_45);
+        let turn_90 = q.bend_cost.map_or(TURN_90, |cost| cost.saturating_mul(2));
         let heuristic = |node: usize| -> u32 {
             distances.map_or_else(
                 || octile(node) * HEURISTIC_WEIGHT / 100,
@@ -544,10 +544,11 @@ impl Search {
             }
             let node = s / STATES_PER_NODE;
             let dir = s % STATES_PER_NODE;
-            // Dominance pruning: a state much worse than the best state of
-            // the same node (in another direction) is not worth expanding.
+            // Give another arrival direction room to avoid one bend. Using a
+            // fixed tolerance here would prune straight continuations even
+            // when the caller puts a high cost on turning.
             if distances.is_none() && self.node_stamp[node] == generation {
-                if g > self.node_g[node].saturating_add(DOMINANCE) {
+                if g > self.node_g[node].saturating_add(turn_45) {
                     continue;
                 }
                 self.node_g[node] = self.node_g[node].min(g);
@@ -601,7 +602,7 @@ impl Search {
                 }
                 if distances.is_none()
                     && self.node_stamp[nn] == generation
-                    && ng > self.node_g[nn].saturating_add(DOMINANCE)
+                    && ng > self.node_g[nn].saturating_add(turn_45)
                 {
                     return;
                 }
@@ -624,8 +625,8 @@ impl Search {
                 } else {
                     match (k + 8 - dir) % 8 {
                         0 => 0,
-                        1 | 7 => TURN_45,
-                        2 | 6 => TURN_90,
+                        1 | 7 => turn_45,
+                        2 | 6 => turn_90,
                         _ => continue,
                     }
                 };
@@ -650,7 +651,7 @@ impl Search {
                 if let Some(history) = q.congestion {
                     cost += history.cost(history.tile(layer, nc));
                 }
-                let ng = g.saturating_add(cost + turn);
+                let ng = g.saturating_add(cost).saturating_add(turn);
                 relax(&mut heap, idx * STATES_PER_NODE + k, ng);
             }
 
@@ -775,6 +776,7 @@ mod tests {
             region: None,
             owner: 1,
             via_cost: 0,
+            bend_cost: None,
             factors: &[NEUTRAL],
             soft: false,
             congestion: None,
@@ -797,6 +799,38 @@ mod tests {
     }
 
     #[test]
+    fn bend_cost_can_favour_a_straight_entry_over_a_cheaper_bent_entry() {
+        let grid = Grid::new(P::new(0, 0), P::new(4, 2), 1);
+        let mut query = Query {
+            via_layers: 0,
+            grid: &grid,
+            layers: 1,
+            trace_fixed: &[FREE; 15],
+            trace_routes: &[FREE; 15],
+            via_fixed: &[FREE; 15],
+            via_routes: &[FREE; 15],
+            region: None,
+            owner: 1,
+            via_cost: 0,
+            bend_cost: None,
+            factors: &[NEUTRAL],
+            soft: false,
+            congestion: None,
+            sources: &[(0, 0), (10, 240)],
+            targets: &HashMap::from([(14, 0)]),
+        };
+        let mut search = Search::default();
+        assert_eq!(search.run(&query, false, &|| false).unwrap().nodes[0], 0);
+        for cost in [1000, u32::MAX] {
+            query.bend_cost = Some(cost);
+            assert_eq!(
+                search.run(&query, false, &|| false).unwrap().nodes,
+                [10, 11, 12, 13, 14]
+            );
+        }
+    }
+
+    #[test]
     fn reverse_probe_requires_a_cut_at_every_possible_target() {
         let grid = Grid::new(P::new(0, 0), P::new(9, 0), 1);
         let mut query = Query {
@@ -810,6 +844,7 @@ mod tests {
             region: None,
             owner: 1,
             via_cost: 0,
+            bend_cost: None,
             factors: &[NEUTRAL],
             soft: false,
             congestion: None,
@@ -853,6 +888,7 @@ mod tests {
             region: None,
             owner: 1,
             via_cost: 300,
+            bend_cost: None,
             factors: &[NEUTRAL; 2],
             soft: false,
             congestion: None,
@@ -901,6 +937,7 @@ mod tests {
             region: None,
             owner: 1,
             via_cost: 0,
+            bend_cost: None,
             factors: &[NEUTRAL],
             soft: false,
             congestion: None,
@@ -935,6 +972,7 @@ mod tests {
             region: None,
             owner: 1,
             via_cost: 0,
+            bend_cost: None,
             factors: &[NEUTRAL],
             soft: false,
             congestion: None,
@@ -994,6 +1032,7 @@ mod tests {
             region: None,
             owner: 1,
             via_cost: 0,
+            bend_cost: None,
             factors: &[NEUTRAL],
             soft: false,
             congestion: None,
@@ -1059,6 +1098,7 @@ mod tests {
             region: None,
             owner: 1,
             via_cost: 0,
+            bend_cost: None,
             factors: &[NEUTRAL],
             soft: true,
             congestion: None,

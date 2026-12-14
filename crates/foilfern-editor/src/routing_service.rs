@@ -105,7 +105,7 @@ pub struct RoutingCandidateInfo {
 pub enum RoutingCandidateDetails {
     Builtin {
         backend: &'static str,
-        request: Autoroute,
+        request: Box<Autoroute>,
         routing: Box<AutorouteResult>,
     },
     Edit {
@@ -177,7 +177,7 @@ impl RoutingCandidateDetails {
         let routing = sandbox.execute(request.clone())?;
         Ok(Self::Builtin {
             backend: "builtin",
-            request,
+            request: Box::new(request),
             routing: Box::new(routing),
         })
     }

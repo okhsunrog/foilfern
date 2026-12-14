@@ -121,6 +121,12 @@ pub struct Autoroute {
     /// Cost of a via as trace length (default: 2 mm).
     #[serde(default)]
     pub via_cost: Option<Length>,
+    /// Equivalent trace length for one 45° change of heading in grid search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend_cost: Option<Length>,
+    /// Relative trace length penalty per enabled layer, in percent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layer_cost_percent: BTreeMap<Layer, u16>,
     /// Collect rejected grid steps for failed strict searches.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub search_evidence: bool,

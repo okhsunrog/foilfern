@@ -12,6 +12,11 @@ pub enum Error {
     /// No copper layer may be used for routing.
     #[error("{}", tr!("Autorouter", "No copper layer is available for routing."))]
     NoRoutingLayers,
+    /// A preference cannot override hard restrictions or discount the heuristic.
+    #[error("{}", tr!("Autorouter", "Layer costs require enabled routing layers and percentages of at least 100."))]
+    InvalidLayerCost,
+    #[error("{}", tr!("Autorouter", "The bend cost cannot be negative."))]
+    NegativeBendCost,
     /// The region and the board bounds have no common area.
     #[error("{}", tr!("Autorouter", "The routing region does not overlap the board bounds."))]
     RegionOutsideBoard,
