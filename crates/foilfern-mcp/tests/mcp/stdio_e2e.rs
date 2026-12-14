@@ -1747,10 +1747,15 @@ async fn stdio_esp32_c3_schematic_acceptance() {
     );
     assert_eq!(call_ok(&client, "schematic_list", json!({})).await, empty);
     let preview = call_ok(&client, "design_preview", document.clone()).await;
-    assert_eq!(
-        preview["erc"],
-        json!({"introduced":[],"inherited":[],"resolved":[]})
-    );
+    for kind in ["introduced", "inherited", "resolved"] {
+        assert_eq!(preview["erc"][kind], json!([]), "{kind}");
+    }
+    for phase in ["before", "after"] {
+        let coverage = &preview["erc"]["coverage"][phase];
+        assert_eq!(coverage["scope"], "native_structural_erc");
+        assert_eq!(coverage["has_metadata_gaps"], false);
+        assert_eq!(coverage["datasheet_verified"], false);
+    }
     assert_eq!(preview["diff"][0]["field"], "add_schematic");
     assert_eq!(call_ok(&client, "schematic_list", json!({})).await, empty);
     call_ok(
@@ -1868,7 +1873,7 @@ async fn stdio_esp32_c3_schematic_acceptance() {
 /// The full agent workflow over stdio with the official libraries (LibrePCB
 /// Base and Connectors, from `LIBREPCB_TEST_LIBRARIES_DIR`; skipped if not
 /// set): a 2-pin connector powering a LED with a series resistor, supply
-/// symbols, board outline, automatic placement, autorouting, GND plane,
+/// symbols, board outline, explicit placement, autorouting, GND plane,
 /// ERC/DRC, Gerber export, save, and the official `librepcb-cli` opens the
 /// result without errors.
 #[tokio::test(flavor = "multi_thread")]
