@@ -63,33 +63,72 @@ impl Region {
         Ok(result)
     }
 
-    fn covers(&self, p: &Point) -> bool {
-        let mut winding = 0_i64;
-        for ring in &self.paths {
-            for (a, b) in ring
+    /// Boundary points are covered, as in line clipping.
+    pub fn covers(&self, p: &Point) -> bool {
+        self.winding(p) != Some(0)
+    }
+
+    /// Strict membership excludes contact with an edge or hole boundary.
+    pub fn contains_strict(&self, p: &Point) -> bool {
+        self.winding(p).is_some_and(|w| w != 0)
+    }
+
+    fn winding(&self, p: &Point) -> Option<i64> {
+        let inside = |(min, max): &(Point, Point)| {
+            min.x <= p.x && p.x <= max.x && min.y <= p.y && p.y <= max.y
+        };
+        if !self.bounds.as_ref().is_some_and(inside) {
+            return Some(0);
+        }
+        winding_at(
+            self.paths
                 .iter()
-                .zip(ring.iter().cycle().skip(1))
-                .take(ring.len())
+                .zip(&self.path_bounds)
+                .filter_map(|(path, bounds)| inside(bounds).then_some(path.as_slice())),
+            p,
+        )
+    }
+}
+
+impl super::Operand {
+    /// A witness of positive area must be strictly inside the filled operand.
+    pub(crate) fn contains_strict(&self, p: &Point) -> bool {
+        winding_at(self.paths.iter().map(Vec::as_slice), p)
+            .is_some_and(|w| super::sweep::filled(w, self.fill))
+    }
+}
+
+/// Returns None on the boundary. Horizontal rays use half-open edges so
+/// a shared vertex is counted once. Oppositely wound holes cancel.
+fn winding_at<'a>(rings: impl Iterator<Item = &'a [Point]>, p: &Point) -> Option<i64> {
+    let mut winding = 0_i64;
+    for ring in rings {
+        for (a, b) in ring
+            .iter()
+            .zip(ring.iter().cycle().skip(1))
+            .take(ring.len())
+        {
+            if (a.y < p.y && b.y < p.y) || (a.y > p.y && b.y > p.y) || (a.x < p.x && b.x < p.x) {
+                continue;
+            }
+            let ab = direction(a, b);
+            let ap = direction(a, p);
+            let det = cross(&ab.0, &ab.1, &ap.0, &ap.1);
+            if det == RBig::ZERO
+                && p.x >= a.x.clone().min(b.x.clone())
+                && p.x <= a.x.clone().max(b.x.clone())
+                && p.y >= a.y.clone().min(b.y.clone())
+                && p.y <= a.y.clone().max(b.y.clone())
             {
-                let ab = direction(a, b);
-                let ap = direction(a, p);
-                let det = cross(&ab.0, &ab.1, &ap.0, &ap.1);
-                if det == RBig::ZERO
-                    && p.x >= a.x.clone().min(b.x.clone())
-                    && p.x <= a.x.clone().max(b.x.clone())
-                    && p.y >= a.y.clone().min(b.y.clone())
-                    && p.y <= a.y.clone().max(b.y.clone())
-                {
-                    return true;
-                }
-                if a.y <= p.y && b.y > p.y && det > RBig::ZERO {
-                    winding += 1;
-                }
-                if a.y > p.y && b.y <= p.y && det < RBig::ZERO {
-                    winding -= 1;
-                }
+                return None;
+            }
+            if a.y <= p.y && b.y > p.y && det > RBig::ZERO {
+                winding += 1;
+            }
+            if a.y > p.y && b.y <= p.y && det < RBig::ZERO {
+                winding -= 1;
             }
         }
-        winding != 0
     }
+    Some(winding)
 }

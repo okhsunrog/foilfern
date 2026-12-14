@@ -23,6 +23,12 @@ pub struct GeometryGenerator {
     operands: Vec<Operand>,
 }
 
+fn stroke_width(st: &DrcStrokeText, offset: Length) -> Result<PositiveLength> {
+    Ok(PositiveLength::new(
+        (st.stroke_width + (offset * 2)).max(Length::new(1)),
+    )?)
+}
+
 impl GeometryGenerator {
     /// Creates an empty generator.
     pub fn new(max_arc_tolerance: PositiveLength) -> Self {
@@ -379,13 +385,44 @@ impl GeometryGenerator {
         Ok(())
     }
 
-    /// Adds the strokes of a stroke text, expanded by `offset`.
-    pub fn add_stroke_text(&mut self, st: &DrcStrokeText, offset: Length) -> Result<()> {
-        let width = PositiveLength::new((st.stroke_width + (offset * 2)).max(Length::new(1)))?;
+    fn stroke_operand(&self, path: &Path, width: PositiveLength) -> Operand {
+        Operand::from_integer(&self.convert(&path.to_outline_strokes(width)), NonZero)
+    }
+
+    /// Prove a collision at an interior point of one stroke. This uses the
+    /// actual flattened contour and fill rule, even for tiny or bent strokes.
+    /// A miss is inconclusive. The caller must still check the full region.
+    /// The predicate must describe an open area (no boundary-only contact).
+    pub fn stroke_text_hits(
+        &self,
+        st: &DrcStrokeText,
+        offset: Length,
+        mut blocked: impl FnMut(&rational_union::Point) -> bool,
+    ) -> Result<bool> {
+        let width = stroke_width(st, offset)?;
         let transform = Transform::new(st.position, st.rotation, st.mirror);
         for path in transform.map(&st.paths) {
-            let paths = self.convert(&path.to_outline_strokes(width));
-            self.push_operand(&paths, NonZero);
+            let mut ink = None;
+            for vertex in path.vertices() {
+                let p = rational_union::Point::from_nm(vertex.pos.x.to_nm(), vertex.pos.y.to_nm());
+                if blocked(&p)
+                    && ink
+                        .get_or_insert_with(|| self.stroke_operand(&path, width))
+                        .contains_strict(&p)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Adds the strokes of a stroke text, expanded by `offset`.
+    pub fn add_stroke_text(&mut self, st: &DrcStrokeText, offset: Length) -> Result<()> {
+        let width = stroke_width(st, offset)?;
+        let transform = Transform::new(st.position, st.rotation, st.mirror);
+        for path in transform.map(&st.paths) {
+            self.operands.push(self.stroke_operand(&path, width));
         }
         Ok(())
     }

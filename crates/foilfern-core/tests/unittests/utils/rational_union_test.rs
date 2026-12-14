@@ -35,6 +35,29 @@ fn area(region: &Region) -> RBig {
 }
 
 #[test]
+fn strict_interior_excludes_holes_and_both_boundaries() {
+    let region = union(&[Operand {
+        paths: vec![rect(0, 0, 10, 10), rect(3, 3, 4, 4)],
+        fill: EvenOdd,
+    }]);
+    for (x, y) in [(0, 0), (0, 5), (10, 4), (5, 0), (3, 3), (7, 5), (4, 7)] {
+        let p = Point::from_nm(x, y);
+        assert!(region.covers(&p));
+        assert!(!region.contains_strict(&p));
+    }
+    for (x, y) in [(1, 1), (5, 2), (2, 5), (8, 7)] {
+        let p = Point::from_nm(x, y);
+        assert!(region.covers(&p));
+        assert!(region.contains_strict(&p));
+    }
+    for (x, y) in [(5, 5), (-1, 5), (5, 11)] {
+        let p = Point::from_nm(x, y);
+        assert!(!region.covers(&p));
+        assert!(!region.contains_strict(&p));
+    }
+}
+
+#[test]
 fn overlapping_and_touching_rectangles() {
     let a = operand(rect(0, 0, 10, 10));
     assert_eq!(

@@ -169,6 +169,27 @@ additional drill-to-land, mask or paste intersections. Raising the layer
 cost preserved more supply copper at the expense of ten new vias and
 23.4 mm of extra travel relative to the same bend cost alone.
 
+## Initial label search
+
+The initial placement request on the empty schematic board tried 3,799
+nearby translations for 137 names. Run the same request on copies, including
+the failing apply, and compare the entire per-name reports. The board has
+one independent placement DRC error and both versions must refuse it.
+
+Cargo `release`, `target/release/foilfern-mcp`. The control at `c9abbb3`
+took 187.1 s wall and 184.5 s user CPU. The label patch based on `31d1753`
+took 21.6 s and 20.5 s wall (21.5 s and 20.2 s user CPU) in two fresh
+processes. The intervening commits changed routing, which this placement
+request does not invoke. Host load varies, so these are replay observations.
+Both versions moved 25 labels, kept 10 and reported 102 with no fit.
+All 137 before/after positions, check results, attempt counts and statuses
+match. The compact packing control has its own search policy and matched
+its own reports, including 24 no-fit labels and 17 unverified results.
+
+Each early rejection requires a point strictly inside the actual filled
+stroke and inside a forbidden area or outside the board. A miss still runs
+the complete text geometry check. The final review remains independent.
+
 ## Checks for each change
 
 1. Use the same release profile and a fresh project copy per run. Record

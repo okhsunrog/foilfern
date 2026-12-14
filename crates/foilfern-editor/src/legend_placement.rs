@@ -228,8 +228,35 @@ impl LegendObstacles {
         device: Option<&BoardDevice>,
     ) -> Result<(LegendCheck, Region)> {
         let source = stroke(project, board, text, device)?;
-        let ink = text_region(&source, Length::ZERO)?;
-        let clearance = text_region(&source, self.clearance)?;
+        let target = (device.map(|d| d.component().0), text.uuid());
+        self.check_stroke(&source, target)
+    }
+
+    /// Cheap, one-sided rejection during translation search. A shared
+    /// interior point proves an overlap. No candidate can be accepted here.
+    fn blocked_stroke(&self, source: &DrcStrokeText, target: TextKey) -> Result<bool> {
+        let geometry = generator();
+        if geometry.stroke_text_hits(source, Length::ZERO, |p| {
+            self.courtyards.iter().any(|(_, r)| r.contains_strict(p))
+                || self
+                    .other_texts
+                    .iter()
+                    .any(|(&id, r)| id != target && r.contains_strict(p))
+        })? {
+            return Ok(true);
+        }
+        geometry.stroke_text_hits(source, self.clearance, |p| {
+            !self.board.covers(p) || self.mask.contains_strict(p)
+        })
+    }
+
+    fn check_stroke(
+        &self,
+        source: &DrcStrokeText,
+        target: TextKey,
+    ) -> Result<(LegendCheck, Region)> {
+        let ink = text_region(source, Length::ZERO)?;
+        let clearance = text_region(source, self.clearance)?;
         let mut courtyard_overlaps = Vec::new();
         for (uuid, region) in &self.courtyards {
             if !ink.intersection(region)?.is_empty() {
@@ -237,7 +264,6 @@ impl LegendObstacles {
             }
         }
         let mut text_overlap = false;
-        let target = (device.map(|d| d.component().0), text.uuid());
         for (&key, region) in &self.other_texts {
             if key != target && !ink.intersection(region)?.is_empty() {
                 text_overlap = true;
@@ -280,6 +306,77 @@ pub mod initial;
 mod tests {
     use super::*;
     use foilfern_core::types::Point;
+
+    #[test]
+    fn stroke_witness_never_replaces_the_full_check() {
+        use foilfern_core::types::{Angle, PositiveLength};
+        let origin = Point::ORIGIN;
+        let mut obstacles = LegendObstacles {
+            board: Region::default(),
+            mask: Region::default(),
+            courtyards: Vec::new(),
+            other_texts: BTreeMap::new(),
+            clearance: Length::new(100_000),
+            outline_fallbacks: Vec::new(),
+            unknown_devices: Vec::new(),
+        };
+        let region = |min, max| {
+            let mut geometry = generator();
+            add_area(&mut geometry, &Path::rect(min, max)).unwrap();
+            geometry.take_region().unwrap()
+        };
+        obstacles.board = region(
+            Point::from_nm(-5_000_000, -5_000_000),
+            Point::from_nm(5_000_000, 5_000_000),
+        );
+        let stroke = DrcStrokeText {
+            uuid: Uuid::new_random(),
+            position: origin,
+            rotation: Angle::DEG0,
+            mirror: false,
+            layer: Layer::TOP_LEGEND,
+            stroke_width: UnsignedLength::new(Length::new(200_000)).unwrap(),
+            height: PositiveLength::new(Length::new(1_000_000)).unwrap(),
+            paths: vec![Path::line(
+                origin,
+                Point::from_nm(2_000_000, 0),
+                Angle::DEG0,
+            )],
+        };
+        let key = (None, stroke.uuid);
+        let ink = text_region(&stroke, Length::ZERO).unwrap();
+        obstacles.other_texts.insert(key, ink.clone());
+        assert!(!obstacles.blocked_stroke(&stroke, key).unwrap());
+        assert!(obstacles.check_stroke(&stroke, key).unwrap().0.clear());
+        obstacles
+            .other_texts
+            .insert((None, Uuid::new_random()), ink);
+        assert!(obstacles.blocked_stroke(&stroke, key).unwrap());
+        assert!(obstacles.check_stroke(&stroke, key).unwrap().0.text_overlap);
+        obstacles.other_texts.clear();
+        // A collision between two sampled ends must still be found.
+        obstacles.mask = region(
+            Point::from_nm(900_000, -150_000),
+            Point::from_nm(1_100_000, 150_000),
+        );
+        assert!(!obstacles.blocked_stroke(&stroke, key).unwrap());
+        assert!(obstacles.check_stroke(&stroke, key).unwrap().0.mask_overlap);
+        for rotation in [Angle::DEG0, Angle::DEG90, Angle::DEG180] {
+            for mirror in [true, false] {
+                for x in -12..=12 {
+                    let t = DrcStrokeText {
+                        rotation,
+                        mirror,
+                        position: Point::from_nm(x * 500_000, 0),
+                        ..stroke.clone()
+                    };
+                    let blocked = obstacles.blocked_stroke(&t, key).unwrap();
+                    let exact = obstacles.check_stroke(&t, key).unwrap().0;
+                    assert!(!blocked || !exact.clear());
+                }
+            }
+        }
+    }
 
     #[test]
     fn initial_legend_uses_four_vertex_courtyards_but_requires_closed_board_areas() {

@@ -169,7 +169,9 @@ pub fn place<E: From<Error>>(
                     report
                         .unknown_devices
                         .clone_from(&obstacles.unknown_devices);
-                    let check = obstacles.check(project, board, &text, Some(device))?;
+                    let mut source = super::stroke(project, board, &text, Some(device))?;
+                    let target = (Some(component.0), text.uuid());
+                    let (check, _) = obstacles.check_stroke(&source, target)?;
                     let clear = check.clear() && obstacles.unknown_devices.is_empty();
                     report.before_checks = Some(check);
                     if clear {
@@ -203,11 +205,14 @@ pub fn place<E: From<Error>>(
                                 continue;
                             };
                             report.attempts += 1;
-                            let mut trial = text.clone();
-                            trial.set_position(position);
-                            let (check, ink) =
-                                obstacles.check_with_ink(project, board, &trial, Some(device))?;
+                            source.position = position;
+                            if obstacles.blocked_stroke(&source, target)? {
+                                continue;
+                            }
+                            let (check, ink) = obstacles.check_stroke(&source, target)?;
                             if check.clear() {
+                                let mut trial = text.clone();
+                                trial.set_position(position);
                                 obstacles
                                     .other_texts
                                     .insert((Some(component.0), text.uuid()), ink);

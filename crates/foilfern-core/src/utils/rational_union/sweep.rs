@@ -21,7 +21,7 @@ impl Line {
     }
 }
 
-fn filled(winding: i64, fill: PolyFillType) -> bool {
+pub(super) fn filled(winding: i64, fill: PolyFillType) -> bool {
     match fill {
         PolyFillType::EvenOdd => winding % 2 != 0,
         PolyFillType::NonZero => winding != 0,

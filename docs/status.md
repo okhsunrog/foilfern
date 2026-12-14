@@ -26,6 +26,10 @@ the next task merely because their last paragraph once said "next".
 
 ## Implemented foundation
 
+- **Initial label search (2026-12-14)** — A proven stroke collision can
+  reject a translation early. Full checks still decide acceptance. See the
+  [137-label replay](benchmarks/compact-charger/README.md#initial-label-search).
+
 - **Board placement (2026-12-14, API 80)** — Place groups with explicit
   coordinates or pad anchors in `design_preview` → `board_layout.placements`,
   then review and apply. Use `device_place` for individual devices.

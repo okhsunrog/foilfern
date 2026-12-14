@@ -66,9 +66,12 @@ change as each improvement.
   Target zero opens on the 18-open case while preserving all existing copper.
   API 81 meets this on the local copper snapshot with one checked refill
   pass. Its use of the internal supply layer still needs improvement.
-- [ ] **Make placement review fast.** Profile initial labels separately
+- [x] **Speed up initial label review.** Profile initial labels separately
   from explicit compact labels, dry-run checks and apply. Verify the same
   positions, diagnostics and no-fit cases before accepting a speedup.
+- [ ] **Resolve competing compact labels.** Search alternate reservations
+  for automatic labels, preserve fixed requests and verify the resulting
+  ink against the complete board. Track no-fit and unverified counts.
 - [ ] **Check the actual mounting geometry.** Report courtyard pairs,
   including circular solder and test pads, separately from upstream DRC.
   Check user-visible legend strokes against mask openings before export.
