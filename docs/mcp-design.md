@@ -196,13 +196,10 @@ and intentional PCB-only omissions are distinguished from missing models.
 
 ## Tool surface
 
-At the reviewed revision, `server.rs` registers 87 tools. The schemas advertised
-by `tools/list` are authoritative; the historical target of fewer than 60 tools
-is no longer an accurate inventory. New operations should reuse domain services
-and batch inputs where appropriate rather than add aliases for existing behavior.
+Use `tools/list` for the tool inventory and request schemas.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `79`, including checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `80`, including explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -618,10 +615,14 @@ geometry and font used by the PNG preview.
 
 ### Declarative board placement
 
-Initial device placement checks configured silkscreen text at its final device
-pose. `device_place` (new devices only), `device_auto_place` and new declarative
-placements share the editor's bounded search. A clear original is preserved;
-blocked text tries 32 translations without resizing, rotating or changing layers.
+API 80 removes `device_auto_place`. For a group, supply the positions and
+rotations in `design_preview` under `board_layout.placements`. A placement
+can also be relative to a device pad. Review the result and use `design_apply`
+to commit it. For one device, use `device_place`.
+
+New placements through either path share the editor's bounded search for
+silkscreen text at the final device pose. Clear text stays in place.
+For blocked text the search tries 32 translations without resizing, rotating or changing layers.
 Search steps are half the text height, clamped to 0.5–2 mm, at radii 1/2/4/8 steps
 in eight board-axis directions. At most 16 legend texts per new device are searched.
 Checks use native stroke geometry, board/cutouts, configured mask clearance,
@@ -1048,8 +1049,6 @@ Board:
 traces, vias, planes, unrouted air wires), `board_set_outline` (rectangle
 with optional corner radius, or polygon), `device_place` (designator,
 position, rotation, side, optional device/footprint choice and `include_pads`),
-`device_auto_place` (all unplaced devices inside the outline, placed by
-connectivity),
 `trace_add` (net or pads, layer, width, list of points; endpoints snap to
 pads/vias/junctions at the given coordinates), `trace_update` (batch width
 changes by trace UUIDs or net names, preserving UUIDs and connected geometry,
@@ -1315,18 +1314,6 @@ too:
   net weights 1/(n-1), supply nets less) and draws all nets again with
   `ConnectNet` (shortest nets first, direct wires up to 38.1 mm); supply
   symbols end up next to a pin of their net. Deterministic.
-- `AutoPlaceDevices` (tool `device_auto_place`): greedy placement by
-  connectivity inside the board outline: the most connected device first
-  (near the center), then the device most strongly connected to the
-  placed ones at the free position (1 mm steps) minimizing the weighted
-  Manhattan length of its air wires to placed pads plus a small pull to
-  the center; connectors (designator prefix J, X, P, CN) only at the
-  outline edge. The gap between footprints (courtyard/pads/texts) grows
-  with the free board area (up to 5 mm, at least `spacing`) so the
-  devices spread over the board and leave room for traces; if not all
-  devices fit, smaller gaps and finally row packing are tried. Board edge
-  clearance of the DRC settings; devices which do not fit are put right
-  of the board and reported (`outcome: partial`). Deterministic.
 
 ## Resources
 

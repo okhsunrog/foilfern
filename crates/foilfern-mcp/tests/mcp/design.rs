@@ -7,8 +7,8 @@
 use std::path::Path;
 
 use foilfern_mcp::tools::board_edit::{
-    self, AutorouteArgs, BoardArgs, BoardSetOutlineArgs, DesignRulesSetArgs, DeviceAutoPlaceArgs,
-    DevicePlaceArgs, PlaneAddArgs, RouterBackend, TraceRemoveArgs,
+    self, AutorouteArgs, BoardArgs, BoardSetOutlineArgs, DesignRulesSetArgs, DevicePlaceArgs,
+    PlaneAddArgs, RouterBackend, TraceRemoveArgs,
 };
 use foilfern_mcp::tools::circuit::{self, NetListArgs};
 use foilfern_mcp::tools::library;
@@ -382,26 +382,31 @@ fn design_rc_circuit_with_populated_library() {
         },
     )
     .unwrap();
-    let out = board_edit::device_auto_place(&mut session, DeviceAutoPlaceArgs::default()).unwrap();
-    assert_eq!(out.result["placed"].as_array().unwrap().len(), 3, "{out:?}");
-    assert_eq!(out.result["skipped"].as_array().unwrap().len(), 2);
-    assert!(out.result["unrouted"].as_u64().unwrap() > 0);
-    let out = board_edit::device_place(
-        &mut session,
-        DevicePlaceArgs {
-            component: "C1".into(),
-            board: None,
-            position: Some(PointMm { x: 26.0, y: 4.0 }),
-            rotation: Some(90.0),
-            side: None,
-            device: None,
-            footprint: None,
-            include_pads: None,
-            expected_revision: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(out.result["rotation"], 90.0);
+    for (component, x, y, rotation) in [
+        ("R1", 15.0, 13.0, 0.0),
+        ("C2", 7.0, 9.0, 90.0),
+        ("C1", 23.0, 9.0, 90.0),
+    ] {
+        let placed = board_edit::device_place(
+            &mut session,
+            DevicePlaceArgs {
+                component: component.into(),
+                board: None,
+                position: Some(PointMm { x, y }),
+                rotation: Some(rotation),
+                side: None,
+                device: None,
+                footprint: None,
+                include_pads: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(placed.result["position"], serde_json::json!({"x":x, "y":y}));
+        assert_eq!(placed.result["rotation"], rotation);
+    }
+    let unrouted = board_edit::unrouted(&session, BoardArgs::default()).unwrap();
+    assert_eq!(unrouted.result["count"], 3);
     let routed = board_edit::autoroute(
         &mut session,
         AutorouteArgs {

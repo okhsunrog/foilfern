@@ -25,7 +25,7 @@
 //! - [`board`]: traces, vias, planes, outlines, other board items, board
 //!   settings, removal of board items.
 //! - [`wiring`]: net-level connecting and disconnecting of pins (agents).
-//! - [`placement`]: automatic placement of symbols and devices (agents).
+//! - [`placement`]: automatic placement of schematic symbols.
 //! - [`schematic_tidy`]: re-layout of a schematic page by connectivity
 //!   (agents).
 //! - [`specctra`]: Specctra DSN export and session import (external

@@ -29,8 +29,8 @@ use crate::outcome::{ToolOutput, error_result};
 use crate::session::{Session, absolute_path};
 use crate::tools::board_edit::{
     AutorouteArgs, AutoroutePlan, BoardAddArgs, BoardArgs, BoardSetOutlineArgs, DesignRulesSetArgs,
-    DeviceAutoPlaceArgs, DevicePlaceArgs, PlaneAddArgs, SpecctraExportArgs, SpecctraImportArgs,
-    TraceAddArgs, TraceRemoveArgs, TraceUpdateArgs, ViaAddArgs,
+    DevicePlaceArgs, PlaneAddArgs, SpecctraExportArgs, SpecctraImportArgs, TraceAddArgs,
+    TraceRemoveArgs, TraceUpdateArgs, ViaAddArgs,
 };
 use crate::tools::circuit::{ComponentGetArgs, ComponentListArgs, NetListArgs};
 use crate::tools::import::LibraryImportArgs;
@@ -69,7 +69,8 @@ Workflow: workspace_open/workspace_create -> library_install (e.g. [\"LibrePCB B
 library_rescan -> library_search (find parts; multi-word queries like \"resistor 0805\" work) -> \
 project_create -> design_preview (one functional group with add_components, block and wire_groups) -> \
 design_apply -> design_review (one sheet with PNG, or schematics list with shared project ERC) -> \
-board_set_outline (width/height mm) -> device_auto_place (or device_place) -> \
+board_set_outline (width/height mm) -> design_preview (board_layout.placements with explicit positions or pad anchors) -> \
+design_apply -> board_get and render -> \
 routing_prepare, routing_compare or routing_staged_prepare -> routing_preview -> routing_apply \
 (reviewed builtin; autoroute is direct) -> \
 plane_add (net \"GND\", bottom) -> drc_run -> export_fabrication / jobs_run -> project_save.\n\
@@ -78,8 +79,9 @@ If no device exists, use part_create_preview and part_create_apply for ball grid
 Extract the selected variant and pin map from the original. Use part_validate to compare and replay that evidence after edits. \
 Use docs_sync with extract_missing or parts_acquire with docs=extract for local text layers and page images. parts_acquire with docs=ensure can download PDFs and run host-enabled paid OCR. Use cache=offline for local reuse only.\n\
 With existing pours, use routing_staged_prepare with explicit ordinary nets to check each batch before keeping it.\n\
+Use device_place for a single device. Choose and check the placement of each functional group before routing.\n\
 For local device moves, use routing_placement_start for an allowed region, poll routing_placement_status, then review the checked patch.\n\
-Use block.members for bounded row/column placement of new or bound components; omit initial positions for new members. \
+On schematics, use block.members for bounded row/column placement of new or bound components; omit initial positions for new members. \
 Set rotation and fields at creation. Keep surrounding parts fixed. \
 For IC support parts first try auto_layout:true with connections alone. For manual topology use anchors. Omit position and rotation on anchored parts. \
 Each anchor identifies a component, its pin and a target such as u1.VDD. \
@@ -1066,21 +1068,6 @@ impl FoilfernMcp {
         Parameters(args): Parameters<DevicePlaceArgs>,
     ) -> Result<CallToolResult, McpError> {
         self.run(move |s| board_edit::device_place(s, args)).await
-    }
-
-    #[tool(
-        description = "Place all unplaced devices (or the given ones) inside the board \
-                       outline by connectivity (connected devices close together, short air \
-                       wires, connectors at the board edge, spread over the board), without \
-                       overlapping footprints, keeping spacing (mm) and the board edge \
-                       clearance. Deterministic."
-    )]
-    async fn device_auto_place(
-        &self,
-        Parameters(args): Parameters<DeviceAutoPlaceArgs>,
-    ) -> Result<CallToolResult, McpError> {
-        self.run(move |s| board_edit::device_auto_place(s, args))
-            .await
     }
 
     #[tool(

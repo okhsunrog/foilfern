@@ -109,7 +109,7 @@
 //! `component_update`, `symbol_move`, `connect`, `disconnect`,
 //! `net_rename`, `net_class_set`, `net_list`, `netlist`, `schematic_list`,
 //! `schematic_get`, `schematic_add`, `schematic_tidy`. Board: `board_get`, `board_add`,
-//! `board_set_outline`, `device_place`, `device_auto_place`, `trace_add`,
+//! `board_set_outline`, `device_place`, `trace_add`,
 //! `via_add`, `trace_remove`, `plane_add`, `design_rules_set`,
 //! `planes_rebuild`, `unrouted`, `autoroute` (Freerouting if installed,
 //! else the built-in router), `specctra_export`, `specctra_import`. Checks

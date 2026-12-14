@@ -159,16 +159,16 @@ and IDs of non-edge polygons under `polygons` and board edges under
 `outlines`. To connect a copper polygon to a net, use `plane_add` with a
 custom `outline`, then rebuild planes.
 
-Use [`design_preview` with `board_layout`](mcp-design.md#declarative-board-placement)
-to place a group at explicit coordinates or relative to device pads.
-Lock mechanically constrained parts and review DRC and any copper changes
-before applying. On a routed board, add `board_layout.repair` to see
-eligible local branches and explicitly authorize the UUIDs for replacement
-within the same placement preview. Use `device_place` for individual placements or
-`device_auto_place` to seed positions for the remaining components. Inspect
-`board_get` and `render` before routing. Automatic placement is a starting
-point. Decoupling, return paths, thermal layout and sensitive signals need
-circuit-specific placement decisions.
+Plan one functional group at a time. Start with the mechanical constraints,
+then place the power paths, decoupling and sensitive signals. In
+[`design_preview`](mcp-design.md#declarative-board-placement), give each
+member of `board_layout.placements` a position or a `relative_to` pad anchor.
+Select the intended footprint and rotation. Lock mechanically fixed parts.
+Review DRC and changes to existing copper before `design_apply`. Use
+`device_place` for a single device. Check `board_get` and `render` before routing.
+
+On a routed board, add `board_layout.repair` to see eligible local branches
+and explicitly authorize the UUIDs for replacement within the same preview.
 
 `autoroute` supports `backend: "auto"`, `"builtin"` or `"freerouting"`.
 Auto uses an installed Freerouting executable when supported and otherwise

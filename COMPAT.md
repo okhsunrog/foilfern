@@ -530,7 +530,7 @@ differ between platforms/implementations:
   annotations never alter library data. MCP board `side:both` explicitly names
   its single configured-layer overlay and viewing orientation.
 
-- Initial device placement through MCP/declarative/automatic tools and the final
+- Initial device placement through `device_place`, `board_layout` and the final
   interactive editor drop can translate blocked library legend text to a nearby
   checked position. Upstream keeps the library positions. Existing/manual text,
   explicit legend targets, style and device/copper geometry remain unchanged.

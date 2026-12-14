@@ -214,7 +214,7 @@ acceptance.
 7. **F7 — Legend clearance at initial device placement** (P1/P4/P5; A6/A7).
    **Delivered, API 59.** C-0805's library name at (-1.5875, 0.3175) mm
    intersects mask at all four orthogonal rotations on both board sides; native
-   placement transforms are correct. Initial MCP/declarative/automatic placement
+   placement transforms are correct. Initial `device_place` and `board_layout` placements
    and the final interactive drop now try at most 32 nearby translations for
    each of at most 16 configured legend texts per new device. Exact native-font
    geometry checks board/cutouts, mask clearance, other text and known courtyards.

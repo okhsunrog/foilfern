@@ -1,5 +1,5 @@
 //! Board tools: `board_add`, `board_set_outline`, `board_polygon_add`, `device_place`,
-//! `device_auto_place`, `trace_add`, `trace_update`, `via_add`, `trace_remove`,
+//! `trace_add`, `trace_update`, `via_add`, `trace_remove`,
 //! `plane_add`, `design_rules_set`, `autoroute` (write tools, one undo
 //! group each, see [`write`]), `specctra_import`, `planes_rebuild`
 //! (derived data only), `unrouted` and `specctra_export` (read).
@@ -12,18 +12,16 @@ use foilfern_core::project::board::{
     Board, BoardDevice, BoardItem, BoardStrokeTextData, PlaneConnectStyle, PlaneFragmentDiagnostic,
     PlaneFragmentStatus, PlaneJob,
 };
-use foilfern_core::project::{
-    BoardId, BoardMutation, ComponentInstanceId, Mutation, NetSignalId, PlaneId, Project,
-};
+use foilfern_core::project::{BoardId, BoardMutation, Mutation, NetSignalId, PlaneId, Project};
 use foilfern_core::types::{
     Angle, ElementName, Layer, Length, Point, PositiveLength, UnsignedLength,
 };
 use foilfern_editor::board_requirements::RoutingGuard;
 use foilfern_editor::commands::{
-    AddBoard, AddBoardPolygon, AddDevice, AddPlane, AddTrace, AddVia, AutoPlaceDevices, Autoroute,
-    BoardSelection, EditPlane, EditTraceWidths, ImportSpecctraSession, MessageLevel, MoveDevice,
-    NetRef, PadRef, PlaneSettings, RemoveBoardItems, ReplaceDevice, SetBoardOutline,
-    SpecctraExportManifest, TraceEndpoint, closed_path, export_specctra_dsn,
+    AddBoard, AddBoardPolygon, AddDevice, AddPlane, AddTrace, AddVia, Autoroute, BoardSelection,
+    EditPlane, EditTraceWidths, ImportSpecctraSession, MessageLevel, MoveDevice, NetRef, PadRef,
+    PlaneSettings, RemoveBoardItems, ReplaceDevice, SetBoardOutline, SpecctraExportManifest,
+    TraceEndpoint, closed_path, export_specctra_dsn,
 };
 use foilfern_editor::routing_validation::{
     RoutingSnapshot, RoutingValidation, capture_routing_state,
@@ -653,87 +651,6 @@ pub fn device_place(session: &mut Session, args: DevicePlaceArgs) -> ToolResult<
         result,
     )?;
     Ok(initial_legend_outcome(output))
-}
-
-/// Arguments of `device_auto_place`.
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DeviceAutoPlaceArgs {
-    /// Board name, index or UUID (default: first board).
-    #[serde(default)]
-    pub board: Option<String>,
-    /// Components to place (default: all without device on the board).
-    #[serde(default)]
-    pub components: Vec<String>,
-    /// Space between footprints in mm (default 1).
-    #[serde(default)]
-    pub spacing: Option<f64>,
-    /// Fail with `stale_revision` if the project revision differs.
-    #[serde(default)]
-    pub expected_revision: Option<u64>,
-}
-
-/// `device_auto_place`.
-pub fn device_auto_place(
-    session: &mut Session,
-    args: DeviceAutoPlaceArgs,
-) -> ToolResult<ToolOutput> {
-    let p = session.project()?.project();
-    let board = board_id(p, args.board.as_deref())?;
-    let components: Vec<ComponentInstanceId> = args
-        .components
-        .iter()
-        .map(|c| resolve::component(p, c).map(|(id, _)| id))
-        .collect::<ToolResult<_>>()?;
-    let spacing = args.spacing.map(|s| unsigned(s, "spacing")).transpose()?;
-    let done = write(session, "device_auto_place", args.expected_revision, |tx| {
-        let guard = RoutingGuard::capture(tx.project(), board)?;
-        let result = tx.run(AutoPlaceDevices {
-            board: Some(board),
-            components: components.into_iter().map(Into::into).collect(),
-            spacing,
-        })?;
-        let legend = tx.run(
-            foilfern_editor::legend_placement::initial::PlaceInitialDeviceLegend {
-                board,
-                components: result.placed.iter().map(|(id, _)| *id).collect(),
-            },
-        )?;
-        guard.enforce(tx.project())?;
-        Ok((result, legend))
-    })?;
-    let open = session.project()?;
-    let p = open.project();
-    let (r, legend) = &done.value;
-    let names = |ids: &[ComponentInstanceId]| -> Vec<String> {
-        ids.iter().map(|id| resolve::designator(p, *id)).collect()
-    };
-    let placed: Vec<String> = r
-        .placed
-        .iter()
-        .map(|(id, _)| resolve::designator(p, *id))
-        .collect();
-    let mut result = board_overview(p, board)?;
-    result["initial_legend"] = initial_legend_json(p, legend)?;
-    result["placed"] = json!(placed);
-    result["outside"] = json!(names(&r.outside));
-    result["skipped"] = json!(names(&r.skipped));
-    let mut out = done.output(
-        open,
-        format!("Placed {} device(s): {}.", placed.len(), placed.join(", ")),
-        result,
-    )?;
-    if !r.outside.is_empty() {
-        out = out
-            .warn(format!(
-                "Not enough space inside the board outline for {}; placed right of the \
-                 board. Enlarge the outline (board_set_outline) and place them with \
-                 device_place.",
-                names(&r.outside).join(", ")
-            ))
-            .partial();
-    }
-    Ok(initial_legend_outcome(out))
 }
 
 /// A trace end: a pad "R1.1" (pad or signal name), a via or junction

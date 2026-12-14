@@ -25,6 +25,12 @@ the next task merely because their last paragraph once said "next".
 
 ## Implemented foundation
 
+- **Board placement (2026-12-14, API 80)** — Place groups with explicit
+  coordinates or pad anchors in `design_preview` → `board_layout.placements`,
+  then review and apply. Use `device_place` for individual devices.
+  The whole-board placement heuristic has been removed. Schematic layout,
+  legend adjustment and routing searches for local device moves remain available.
+
 - **Bounded group creation (2026-11-17, API 63):** `design_preview.block`
   accepts new component keys together with initial rotations and fields.
   Automatic wire groups are drawn after placement and can replace fully
@@ -282,8 +288,8 @@ The [paired release replay](benchmarks/board-preview-step/REPORT.md) records
 images, response costs and unchanged STEP geometry/native project data.
 
 Initial legend placement (F7, API 59) removes the inherited C-0805 mask collision
-at initial placement through a bounded editor service shared by MCP primitives,
-declarative/automatic placement and the final interactive drop. Native text styles,
+at initial placement through a bounded editor service shared by `device_place`,
+`board_layout` and the final interactive drop. Native text styles,
 manual edits and copper remain intact. Reports distinguish unresolved findings
 from missing courtyard coverage; unchanged/native-clear text is not repositioned.
 Mirrored/rotated placement, explicit targets, final locks, no-fit fallback, undo,

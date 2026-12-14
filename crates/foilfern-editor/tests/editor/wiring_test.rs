@@ -1,6 +1,4 @@
-//! Tests of the agent oriented commands: net-level wiring
-//! (`ConnectNet`, `DisconnectSignals`) and automatic placement
-//! (`AutoPlaceSymbols`, `AutoPlaceDevices`).
+//! Tests of net-level wiring and automatic placement of schematic symbols.
 
 use foilfern_core::project::erc::run_erc;
 use foilfern_core::project::{ComponentSignalRef, Project};
@@ -134,52 +132,6 @@ fn test_connect_net_disconnect_and_auto_place() {
     assert_eq!(net_of(p, c1_1).as_deref(), Some("OUT"));
     editor.undo().unwrap();
     assert_eq!(net_of(editor.project(), r1_2).as_deref(), Some("OUT"));
-
-    // Devices: packed inside the outline without overlap, supply symbols
-    // (schematic-only) skipped.
-    let board = editor
-        .execute(AddBoard::new(ElementName::new("default").unwrap()))
-        .unwrap()
-        .board;
-    editor
-        .execute(SetBoardOutline::rect(
-            Some(board),
-            mm(0.0, 0.0),
-            mm(20.0, 15.0),
-        ))
-        .unwrap();
-    let placed = editor.execute(AutoPlaceDevices::default()).unwrap();
-    assert_eq!(placed.placed.len(), 3, "{placed:?}");
-    assert!(placed.outside.is_empty());
-    assert_eq!(placed.skipped.len(), 2);
-    let p = editor.project();
-    let b = p.board(board).unwrap();
-    let rects: Vec<Rect> = b
-        .devices()
-        .values()
-        .map(|d| device_rect(p, d).unwrap())
-        .collect();
-    let outline = Rect {
-        min: mm(0.0, 0.0),
-        max: mm(20.0, 15.0),
-    };
-    for (i, r) in rects.iter().enumerate() {
-        assert!(outline.contains(r), "{r:?}");
-        for other in &rects[i + 1..] {
-            assert!(!r.intersects(other), "{r:?} {other:?}");
-        }
-    }
-    // Too small: devices which do not fit are reported.
-    editor.undo().unwrap();
-    editor
-        .execute(SetBoardOutline::rect(
-            Some(board),
-            mm(0.0, 0.0),
-            mm(4.0, 4.0),
-        ))
-        .unwrap();
-    let placed = editor.execute(AutoPlaceDevices::default()).unwrap();
-    assert!(!placed.outside.is_empty());
 }
 
 /// The bounding rectangles of the pins of all symbols of the first page.
@@ -406,62 +358,6 @@ fn test_labels_do_not_overlap_and_tidy() {
     );
     editor.execute(TidySchematic::default()).unwrap();
     assert_eq!(first, positions(editor.project()));
-}
-
-#[test]
-fn test_auto_place_devices_by_connectivity() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mut editor = create_editor(tmp.path());
-    build_rc(&mut editor);
-    let board = editor
-        .execute(AddBoard::new(ElementName::new("default").unwrap()))
-        .unwrap()
-        .board;
-    editor
-        .execute(SetBoardOutline::rect(
-            Some(board),
-            mm(0.0, 0.0),
-            mm(60.0, 40.0),
-        ))
-        .unwrap();
-    let placed = editor.execute(AutoPlaceDevices::default()).unwrap();
-    assert_eq!(placed.placed.len(), 4, "{placed:?}");
-    let p = editor.project();
-    let b = p.board(board).unwrap();
-    let rects: Vec<(String, Rect)> = b
-        .devices()
-        .values()
-        .map(|d| {
-            let name = p
-                .circuit()
-                .component_instance(d.component())
-                .unwrap()
-                .name()
-                .to_string();
-            (name, device_rect(p, d).unwrap())
-        })
-        .collect();
-    let outline = Rect {
-        min: mm(0.0, 0.0),
-        max: mm(60.0, 40.0),
-    };
-    for (i, (_, r)) in rects.iter().enumerate() {
-        assert!(outline.contains(r), "{r:?}");
-        for (_, other) in &rects[i + 1..] {
-            assert!(!r.intersects(other), "{r:?} {other:?}");
-        }
-    }
-    // Connected devices (all share MID) are close together: the group is
-    // much smaller than the board.
-    let group = Rect::bounding(rects.iter().flat_map(|(_, r)| [r.min, r.max])).unwrap();
-    assert!(group.width().to_mm() < 45.0, "{group:?}");
-    assert!(group.height().to_mm() < 30.0, "{group:?}");
-    // Deterministic.
-    let first: Vec<Point> = placed.placed.iter().map(|(_, p)| *p).collect();
-    editor.undo().unwrap();
-    let again = editor.execute(AutoPlaceDevices::default()).unwrap();
-    let second: Vec<Point> = again.placed.iter().map(|(_, p)| *p).collect();
-    assert_eq!(first, second);
 }
 
 #[test]

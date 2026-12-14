@@ -957,7 +957,7 @@ async fn stdio_server_info_reports_embedded_build_identity() {
     cmd.current_dir(tmp.path()).env_remove("PATH");
     let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
     let info = call_ok(&client, "server_info", json!({})).await;
-    assert_eq!(info["api_capability_version"], 79);
+    assert_eq!(info["api_capability_version"], 80);
     let build = &info["build"];
     let commit = env!("FOILFERN_SOURCE_COMMIT");
     assert_eq!(
@@ -1305,7 +1305,14 @@ async fn stdio_symbol_variants_and_multisheet_four_layer_board() {
     .await;
     let rules = call_ok(&client, "design_rules_set", json!({ "inner_layers": 2 })).await;
     assert_eq!(rules["copper_layers"], 4);
-    call_ok(&client, "device_auto_place", json!({})).await;
+    for (component, y) in [("R1", 6), ("R2", 14)] {
+        call_ok(
+            &client,
+            "device_place",
+            json!({"component":component, "position":{"x":15,"y":y}}),
+        )
+        .await;
+    }
     let routed = call_ok(&client, "autoroute", json!({ "backend": "builtin" })).await;
     assert_eq!(routed["unrouted"], 0, "{routed:#}");
     let edited = call_ok(
@@ -1449,8 +1456,16 @@ async fn stdio_end_to_end() {
     };
     assert_eq!(error.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
 
+    let peer = client.peer_info().unwrap();
+    let instructions = peer.instructions.as_deref().unwrap();
+    assert!(instructions.contains("board_layout.placements"));
+    assert!(text.contains("board_layout.placements"));
+    assert!(!instructions.contains("device_auto_place"));
+    assert!(!text.contains("device_auto_place"));
+
     // Tools.
     let tools = client.list_all_tools().await.unwrap();
+    assert!(!tools.iter().any(|tool| tool.name == "device_auto_place"));
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     for expected in [
         "server_info",
@@ -1498,7 +1513,6 @@ async fn stdio_end_to_end() {
         "board_add",
         "board_set_outline",
         "device_place",
-        "device_auto_place",
         "trace_add",
         "trace_update",
         "via_add",
@@ -1990,8 +2004,24 @@ async fn stdio_design_led_board_with_official_libraries() {
         json!({ "width": 30.0, "height": 20.0, "corner_radius": 1.0 }),
     )
     .await;
-    let placed = call_ok(&client, "device_auto_place", json!({})).await;
-    assert_eq!(placed["placed"].as_array().unwrap().len(), 3, "{placed:#}");
+    let placement = call_ok(
+        &client,
+        "design_preview",
+        json!({"version":1,"board_layout":{"placements":{
+            "J1":{"position":{"x":4,"y":10}},
+            "R1":{"position":{"x":13,"y":12}},
+            "LED1":{"position":{"x":23,"y":10}}
+        }}}),
+    )
+    .await;
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":placement["preview"]}),
+    )
+    .await;
+    let placed = call_ok(&client, "board_get", json!({})).await;
+    assert_eq!(placed["devices"].as_array().unwrap().len(), 3, "{placed:#}");
     let routed = call(&client, "autoroute", json!({})).await;
     let envelope = routed.structured_content.clone().unwrap();
     assert_ne!(routed.is_error, Some(true), "{envelope:#}");
@@ -5244,7 +5274,7 @@ async fn stdio_initial_legend_clears_new_capacitors_and_preserves_manual_work() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stdio_initial_legend_is_shared_by_declarative_and_automatic_placement() {
+async fn stdio_initial_legend_is_shared_by_declarative_and_single_device_placement() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
     cmd.arg("--workspace").arg(tmp.path().join("ws"));
@@ -5309,16 +5339,18 @@ async fn stdio_initial_legend_is_shared_by_declarative_and_automatic_placement()
         json!({"part":"C-0805","designator":"C2"}),
     )
     .await;
-    let automatic = call_ok(&client, "device_auto_place", json!({"components":["C2"]})).await;
+    let placed = call_ok(
+        &client,
+        "device_place",
+        json!({"component":"C2","position":{"x":10,"y":20}}),
+    )
+    .await;
     assert_eq!(
-        automatic["initial_legend"]["has_unresolved"], false,
-        "{automatic:#}"
+        placed["initial_legend"]["has_unresolved"], false,
+        "{placed:#}"
     );
     assert_eq!(
-        automatic["initial_legend"]["texts"]
-            .as_array()
-            .unwrap()
-            .len(),
+        placed["initial_legend"]["texts"].as_array().unwrap().len(),
         1
     );
     let now = call_ok(&client, "board_legend_list", json!({})).await;
