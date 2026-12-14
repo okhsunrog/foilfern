@@ -13,7 +13,7 @@
 //!
 //! - outline: all polygons on board edge layers (board and footprints);
 //! - terminals: all footprint pads with a net, all vias with a net and the
-//!   junctions air wires end at;
+//!   junctions on the copper of requested, unfinished nets;
 //! - obstacles: pads without net (and the pad shapes on further layers),
 //!   traces, vias without net, copper polygons, circles and stroke texts,
 //!   and "no copper" keepout zones; holes and via/pad drills as holes;
@@ -1287,7 +1287,6 @@ fn extract_with_branches(
             }
         }
     }
-    let trace_width = routing_rules.trace_width;
     let region = options.region.map(RoutingBounds::region).transpose()?;
 
     // Vias: keep both dimensions automatic only when they reproduce the
@@ -1438,7 +1437,6 @@ fn extract_with_branches(
     }
 
     // Net segments.
-    let mut junction_terminals: BTreeSet<Uuid> = BTreeSet::new();
     let air_wire_builder = BoardAirWiresBuilder::new(b, p.library(), p.circuit());
     let routed_nets: BTreeSet<NetSignalId> = p
         .circuit()
@@ -1450,27 +1448,43 @@ fn extract_with_branches(
     let mut air_wires = Vec::new();
     let mut outside_region_wires = Vec::new();
     let branch_nets = branches.iter().map(AirWire::net).collect::<BTreeSet<_>>();
-    junction_terminals.extend(
-        branches
-            .iter()
-            .flat_map(|wire| [wire.p1(), wire.p2()])
-            .filter_map(|anchor| match anchor {
-                TraceAnchor::Junction(id) => Some(id),
-                _ => None,
-            }),
-    );
     for net in routed_nets.difference(&branch_nets) {
         for wire in air_wire_builder.build_air_wires(*net) {
             if outside_region(region, &wire) {
                 outside_region_wires.push(wire);
                 continue;
             }
-            for anchor in [wire.p1(), wire.p2()] {
-                if let TraceAnchor::Junction(j) = anchor {
-                    junction_terminals.insert(j);
+            air_wires.push(wire);
+        }
+    }
+    // The nearest air-wire endpoint can be trapped under a package even
+    // though its fanout already reaches a free layer. Follow actual trace
+    // endpoints, including chains of junctions. Plane contacts may disappear
+    // on refill and do not establish a permanent connection here.
+    let active: BTreeSet<_> = air_wires.iter().map(AirWire::net).collect();
+    let branch_anchors: BTreeSet<_> = branches.iter().flat_map(|w| [w.p1(), w.p2()]).collect();
+    let mut junctions = BTreeMap::<Uuid, (Layer, PositiveLength)>::new();
+    let mut fixed_edges = Vec::new();
+    for segment in b.net_segments().values() {
+        let Some(net) = segment.net() else { continue };
+        let ordinary = active.contains(&net);
+        if !ordinary && !branch_nets.contains(&net) {
+            continue;
+        }
+        for trace in segment.traces().values() {
+            if ordinary {
+                fixed_edges.push((trace.p1(), trace.p2()));
+            }
+            for anchor in [trace.p1(), trace.p2()] {
+                if let TraceAnchor::Junction(id) = anchor
+                    && (ordinary || branch_anchors.contains(&anchor))
+                {
+                    junctions
+                        .entry(id)
+                        .and_modify(|(_, width)| *width = (*width).max(trace.width()))
+                        .or_insert((trace.layer(), trace.width()));
                 }
             }
-            air_wires.push(wire);
         }
     }
     for seg in data.segments.values() {
@@ -1530,23 +1544,9 @@ fn extract_with_branches(
         }
         if let Some(net) = net {
             for junction in seg.junctions.values() {
-                if !junction_terminals.contains(&junction.uuid) {
-                    continue;
-                }
-                let widths_layers: Vec<(PositiveLength, Layer)> = seg
-                    .traces
-                    .iter()
-                    .filter(|t| t.p1 == junction.position || t.p2 == junction.position)
-                    .map(|t| (t.width, t.layer))
-                    .collect();
-                let Some(&(_, layer)) = widths_layers.first() else {
+                let Some(&(layer, diameter)) = junctions.get(&junction.uuid) else {
                     continue;
                 };
-                let diameter = widths_layers
-                    .iter()
-                    .map(|(w, _)| *w)
-                    .max()
-                    .unwrap_or(trace_width);
                 let anchor = TraceAnchor::Junction(junction.uuid);
                 let id = builder.problem.add_terminal(Terminal {
                     net,
@@ -1564,6 +1564,15 @@ fn extract_with_branches(
         }
     }
 
+    // An explicit repair must still reach the exact requested anchors.
+    for (a, b) in fixed_edges {
+        if let (Some(&a), Some(&b)) = (
+            builder.terminals_by_anchor.get(&a),
+            builder.terminals_by_anchor.get(&b),
+        ) {
+            builder.problem.existing_connections.push((a, b));
+        }
+    }
     // Connections.
     let mut request_wires = Vec::new();
     let mut unsupported = Vec::new();

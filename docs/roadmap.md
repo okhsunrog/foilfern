@@ -45,7 +45,7 @@ change as each improvement.
 - [x] **Freeze the fault.** Retain the 18-open board, mixed request, empty
   routing controls and placement requests. Distinguish searches that fail
   alone from competition for space and plane refill regressions.
-- [ ] **Reach existing copper.** Let ordinary air wires reach alternative
+- [x] **Reach existing copper.** Let ordinary air wires reach alternative
   anchors on their own connected copper. Preserve explicit repair endpoints,
   net identity, layer limits and regional bounds. Reopen the result and count
   actual remaining connections.

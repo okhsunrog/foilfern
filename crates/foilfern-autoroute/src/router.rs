@@ -132,6 +132,8 @@ pub(crate) struct Router<'p> {
     search: Search,
     congestion: Option<Congestion>,
     wires: Vec<Wire>,
+    /// Connectivity at the start of the search, before any removable route.
+    fixed_components: Vec<usize>,
     routes: Vec<Option<RouteState>>,
     wire_route: Vec<Option<RouteId>>,
     rip_count: Vec<u32>,
@@ -140,6 +142,21 @@ pub(crate) struct Router<'p> {
 
 fn nm(l: Length) -> f64 {
     l.to_nm() as f64
+}
+
+/// Keep the smallest terminal index as a stable representative.
+fn connect(parent: &mut [usize], a: usize, b: usize) {
+    let a = representative(parent, a);
+    let b = representative(parent, b);
+    parent[a.max(b)] = a.min(b);
+}
+
+fn representative(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
 }
 
 /// Core and radius of a shape.
@@ -355,6 +372,16 @@ impl<'p> Router<'p> {
         // Air wires.
         let mut wires = Vec::new();
         let terminal = |i: usize| problem.terminals.get(i).ok_or(Error::UnknownTerminal(i));
+        let mut fixed_components: Vec<_> = (0..problem.terminals.len()).collect();
+        for &(TerminalId(a), TerminalId(b)) in &problem.existing_connections {
+            if terminal(a)?.net != terminal(b)?.net {
+                return Err(Error::NetMismatch(a, b));
+            }
+            connect(&mut fixed_components, a, b);
+        }
+        for i in 0..fixed_components.len() {
+            fixed_components[i] = representative(&mut fixed_components, i);
+        }
         for (request, c) in problem.connections.iter().enumerate() {
             match c {
                 Connection::Terminals(TerminalId(a), TerminalId(b)) => {
@@ -362,7 +389,7 @@ impl<'p> Router<'p> {
                     if ta.net != tb.net {
                         return Err(Error::NetMismatch(*a, *b));
                     }
-                    if a != b {
+                    if fixed_components[*a] != fixed_components[*b] {
                         wires.push(Wire {
                             request,
                             net: net_index(&ta.net),
@@ -376,8 +403,14 @@ impl<'p> Router<'p> {
                         .filter(|&i| problem.terminals[i].net == *net)
                         .collect();
                     let mut builder = AirWiresBuilder::new();
-                    for &i in &ids {
+                    let mut first = BTreeMap::new();
+                    for (local, &i) in ids.iter().enumerate() {
                         builder.add_point(problem.terminals[i].position);
+                        if let Some(&other) = first.get(&fixed_components[i]) {
+                            builder.add_edge(other, local);
+                        } else {
+                            first.insert(fixed_components[i], local);
+                        }
                     }
                     let mut pairs: Vec<(usize, usize)> = builder
                         .build_air_wires()
@@ -424,6 +457,7 @@ impl<'p> Router<'p> {
             search: Search::default(),
             congestion: None,
             wires,
+            fixed_components,
             routes: Vec::new(),
             wire_route: vec![None; n_wires],
             rip_count: vec![0; n_wires],
@@ -524,20 +558,15 @@ impl<'p> Router<'p> {
 
     /// Union-find representatives of the terminals, joined by the routes.
     fn components(&self) -> Vec<usize> {
-        let mut parent: Vec<usize> = (0..self.problem.terminals.len()).collect();
-        fn find(parent: &mut [usize], mut i: usize) -> usize {
-            while parent[i] != i {
-                parent[i] = parent[parent[i]];
-                i = parent[i];
-            }
-            i
-        }
+        let mut parent = self.fixed_components.clone();
         for route in self.routes.iter().flatten() {
             let w = self.wires[route.wire];
-            let (ra, rb) = (find(&mut parent, w.a), find(&mut parent, w.b));
-            parent[ra.max(rb)] = ra.min(rb);
+            connect(&mut parent, w.a, w.b);
         }
-        (0..parent.len()).map(|i| find(&mut parent, i)).collect()
+        for i in 0..parent.len() {
+            parent[i] = representative(&mut parent, i);
+        }
+        parent
     }
 
     fn is_connected(&self, w: usize) -> bool {

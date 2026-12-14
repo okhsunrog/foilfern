@@ -150,6 +150,13 @@ and preserve unrelated topology, copper and locks.
 
 ## Design areas and implementation evidence
 
+The builtin extractor records existing copper as both keep-clear geometry
+and fixed links between terminal IDs. For ordinary air wires the router
+seeds its connected components from native trace anchors before adding
+the current generated routes. Rip-up always keeps the fixed links. Planes
+remain subject to refill, and explicit branch requests still have exact
+endpoints. See the [partial-routing replay](benchmarks/compact-charger/README.md).
+
 The original R labels are retained for links and implementation history. Use
 roadmap P0–P6 for new delivery decisions. Do not start a new engine integration
 simply because it has an attractive feature list.

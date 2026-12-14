@@ -1425,6 +1425,14 @@ The builtin grid search starts each ordinary air wire at the smaller terminal
 position in X, then Y order. Recreating the same vias and junctions with
 fresh UUIDs can reverse the native air wire. This ordering keeps the search
 direction stable without changing native air wires or explicit repair branches.
+An ordinary air wire identifies two disconnected parts of a net. The search
+can start or end at another pad, junction or via joined to either end by
+existing traces. This includes doglegs to a via outside a package even if
+the nearest pad is on an allowed layer. All candidate attachment sites must
+meet the net, layer, clearance and region constraints. A shared net name or
+plane contact does not join these search endpoints. Explicit branch repairs
+continue to require their two requested anchors.
+
 The builtin router connects coincident same-net round-rect SMT pads of a
 single footprint before grid routing. It uses the pad's copper layer and a
 native trace between the two pad UUIDs when the trace width fits within both

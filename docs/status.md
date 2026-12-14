@@ -330,6 +330,11 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 The editor owns one `RoutingService` per open project; MCP is its transport.
 
+- Ordinary builtin routes can continue from other pads, vias and junctions
+  on the same trace-connected copper. Exact branch repairs retain the named
+  anchors. The [compact charger replay](benchmarks/compact-charger/README.md)
+  records reopened connectivity including plane-fed supplies.
+
 - Detached preparation, exact paginated mutation preview, revision/context-bound
   apply, discard and one undo step. Storage holds at most eight candidates and
   refuses capacity overflow; concurrent workers are not bounded by this cap.

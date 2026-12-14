@@ -298,7 +298,7 @@ fn drc(p: &RoutingProblem, r: &RoutingResult) -> Vec<String> {
 type Node = (Option<Layer>, Point);
 
 /// Checks that every air wire not reported as unrouted is electrically
-/// connected by the new segments and vias (nodes identified by coordinates).
+/// connected by fixed links and new copper (nodes identified by coordinates).
 fn assert_connected(p: &RoutingProblem, r: &RoutingResult) {
     let mut parent: HashMap<Node, Node> = HashMap::new();
     fn find(parent: &mut HashMap<Node, Node>, k: Node) -> Node {
@@ -331,6 +331,12 @@ fn assert_connected(p: &RoutingProblem, r: &RoutingResult) {
                 union((None, t.position), (Some(l), t.position));
             }
         }
+    }
+    for (a, b) in &p.existing_connections {
+        union(
+            (None, p.terminals[a.0].position),
+            (None, p.terminals[b.0].position),
+        );
     }
     let unrouted: Vec<(TerminalId, TerminalId)> = r.unrouted.iter().map(|u| u.terminals).collect();
     for c in &p.connections {
@@ -984,6 +990,75 @@ fn obstacles_of_the_same_net_are_passable() {
     assert_clean(&p, &r);
     // A straight line.
     assert_eq!(r.routes[0].segments.len(), 1);
+}
+
+#[test]
+fn existing_copper_reaches_another_layer_through_a_chain_of_anchors() {
+    let mut p = RoutingProblem::new(
+        rect_outline(14.0, 9.0),
+        two_layers(),
+        RoutingRules::default(),
+    );
+    let n = net(1);
+    let pad = smd(&mut p, n, 2.0, 4.0, 0.6, 0.6);
+    let bend = smd(&mut p, n, 2.0, 6.0, 0.2, 0.2);
+    let via = tht(&mut p, n, 4.0, 6.0, 0.8, 0.3);
+    let goal = tht(&mut p, n, 12.0, 6.0, 0.8, 0.3);
+    p.rules.allowed_layers = Some(vec![Layer::BOT_COPPER]);
+    p.rules.no_vias.insert(n);
+    p.connect(pad, goal);
+    // Sharing a net alone does not permit attachment.
+    assert!(!route(&p).unwrap().is_complete());
+    p.existing_connections = vec![(via, bend), (bend, pad)];
+    for (a, b) in p.existing_connections.clone() {
+        p.add_obstacle(Obstacle::copper(
+            Shape::Segment {
+                start: p.terminals[a.0].position,
+                end: p.terminals[b.0].position,
+                width: pos(0.2),
+            },
+            LayerScope::single(Layer::TOP_COPPER),
+            Some(n),
+        ));
+    }
+    let r = route(&p).unwrap();
+    assert!(r.is_complete());
+    assert_clean(&p, &r);
+    assert_eq!(r.routes[0].terminals, (pad, goal));
+    assert_eq!(
+        r.routes[0].start,
+        foilfern_autoroute::Endpoint::Terminal(via)
+    );
+    assert!(r.segments().all(|s| s.layer == Layer::BOT_COPPER));
+    assert_eq!(r.vias().count(), 0);
+
+    p.connections.clear();
+    p.connect_net(n);
+    let whole = route(&p).unwrap();
+    assert!(whole.is_complete());
+    assert_eq!(whole.stats.air_wires, 1);
+    assert_eq!(whole.routes.len(), 1);
+
+    p.existing_connections.push((goal, pad));
+    p.connect(goal, bend);
+    let complete = route(&p).unwrap();
+    assert!(complete.is_complete());
+    assert!(complete.routes.is_empty());
+}
+
+#[test]
+fn existing_links_require_known_terminals_on_the_same_net() {
+    let mut p = RoutingProblem::new(
+        rect_outline(10.0, 8.0),
+        two_layers(),
+        RoutingRules::default(),
+    );
+    let a = smd(&mut p, net(1), 2.0, 2.0, 0.6, 0.6);
+    let b = smd(&mut p, net(2), 3.0, 3.0, 0.6, 0.6);
+    p.existing_connections = vec![(a, b)];
+    assert_eq!(route(&p), Err(Error::NetMismatch(a.0, b.0)));
+    p.existing_connections = vec![(TerminalId(17), a)];
+    assert_eq!(route(&p), Err(Error::UnknownTerminal(17)));
 }
 
 #[test]

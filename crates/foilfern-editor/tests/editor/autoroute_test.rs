@@ -427,6 +427,74 @@ fn later_route_via_preserves_a_nearby_bend_of_the_same_net() {
 }
 
 #[test]
+fn bottom_only_router_can_continue_existing_doglegs_without_moving_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut editor = create_editor(&tmp.path().join("project"));
+    let board = build_unrouted(&mut editor);
+    // Both nearest anchors are on top. Their plated exits are farther apart
+    // and neither pad directly touches its via.
+    for (part, pad, bend, site) in [
+        ("R1", "2", mm(11.0, 3.0), mm(8.0, 3.0)),
+        ("R2", "1", mm(31.0, 17.0), mm(34.0, 17.0)),
+    ] {
+        let via = editor
+            .execute(AddVia {
+                board: Some(board),
+                position: site,
+                net: Some("MID".into()),
+                start_layer: None,
+                end_layer: None,
+                drill_diameter: Some(positive(0.3)),
+                size: Some(positive(0.6)),
+                exposure: None,
+            })
+            .unwrap();
+        editor
+            .execute(AddTrace {
+                board: Some(board),
+                start: TraceEndpoint::Pad(PadRef::new(part, pad)),
+                end: TraceEndpoint::Via(via.via),
+                points: vec![bend],
+                layer: Some(Layer::TOP_COPPER),
+                width: Some(positive(0.2)),
+                net: None,
+            })
+            .unwrap();
+    }
+    let before = editor
+        .project()
+        .board(board)
+        .unwrap()
+        .net_segments()
+        .clone();
+    let missing = air_wire_count(editor.project(), board);
+    let result = editor
+        .execute(Autoroute {
+            nets: Some(vec!["MID".into()]),
+            layers: Some(vec![Layer::BOT_COPPER]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(result.routed, 1, "{result:?}");
+    assert_eq!(result.vias, 0);
+    assert_eq!(air_wire_count(editor.project(), board), missing - 1);
+    let after = editor.project().board(board).unwrap();
+    for trace in before.values().flat_map(|s| s.traces().values()) {
+        assert!(
+            after
+                .net_segments()
+                .values()
+                .any(|s| s.traces().get(&trace.uuid()) == Some(trace))
+        );
+    }
+    assert!(editor.undo().unwrap());
+    assert_eq!(
+        editor.project().board(board).unwrap().net_segments(),
+        &before
+    );
+}
+
+#[test]
 fn generated_air_wires_search_in_the_same_direction_after_replaying_copper() {
     let tmp = tempfile::tempdir().unwrap();
     let mut editor = create_editor(&tmp.path().join("project"));

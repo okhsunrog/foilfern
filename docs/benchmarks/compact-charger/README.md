@@ -49,6 +49,38 @@ pad copper on each. A separate fast routing engine connects 322 and
 connectivity side by side. Keep the two earlier placement snapshots
 separate from these controls.
 
+## Existing copper as an attachment option
+
+The original extractor knew about direct pad-to-via connections when the
+pad layer was excluded. The search otherwise seeded components only from
+routes it had generated in this call. On the local copper case, a selected
+pad and an internal bend could not reach the grid, even though their
+connected copper already had usable exits. Native trace links now join
+those terminals before search, without equating disconnected pads of the
+same net. A dogleg regression exercises bottom-only routing, preservation
+of the old traces and undo.
+
+Release replay of the working tree based on `9b4de6c`, same binary path,
+profile and mixed input as above. These counts include the explicit plan.
+
+| Result after reopening | Before | With fixed connectivity |
+| --- | ---: | ---: |
+| Signal connections completed by search | 11/14 | 13/14 |
+| Opens including plane-fed nets | 5 | 2 |
+| Unchanged original traces and vias | 762/762 | 762/762 |
+| Added traces / vias | 282 / 29 | 348 / 29 |
+| Non-connectivity errors / warnings | 0 / 1 | 0 / 1 |
+
+The netlist and all 56 placement checks match. LibrePCB CLI 2.1.1 also
+reports two opens and one unused via. One remaining signal depends on order.
+The other open is a supply split after refill. This is a partial result.
+
+An exploratory control added the failed signal to the critical tier, used
+0.05 mm pitch and explicitly requested the remaining supply after refill.
+That two-step result reopens with clean ERC/DRC in both tools. It needs 523
+new segments and 28 vias including the plan, and changes the request. The
+unchanged mixed case above remains the regression target.
+
 ## Checks for each change
 
 1. Use the same release profile and a fresh project copy per run. Record

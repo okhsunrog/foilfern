@@ -333,6 +333,10 @@ pub struct RoutingProblem {
     pub terminals: Vec<Terminal>,
     /// Terminals representing pads, eligible for extra local escapes.
     pub pad_terminals: BTreeSet<TerminalId>,
+    /// Pairs joined by fixed, already routed copper. Either end can be used
+    /// when attaching to that connected component. Callers must also supply
+    /// the copper geometry as obstacles. These links survive every rip-up.
+    pub existing_connections: Vec<(TerminalId, TerminalId)>,
     /// The connections to route.
     pub connections: Vec<Connection>,
     /// Design rules and settings.
