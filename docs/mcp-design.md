@@ -199,7 +199,7 @@ and intentional PCB-only omissions are distinguished from missing models.
 Use `tools/list` for the tool inventory and request schemas.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `80`, including explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `81`, including checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1450,6 +1450,33 @@ The optional nonnegative `via_cost` expresses the cost of a layer change
 in equivalent millimeters of trace, with a default of 2 mm. The same
 preference is available in comparisons, regional routing and post-edit
 continuation, and is shown in the rule provenance from `routing_diagnose`.
+
+API 81 adds `order` to `routing_prepare`. Select `longest_first`,
+`shortest_first` or `constrained_first` within each priority tier. Omit
+it for the existing automatic selection. For `routing_compare`, use the
+top-level `orders` or `trials` instead of `options.order`.
+
+Optional `refill_passes` (0–3, default 0) allows further checked routing
+of open plane nets after the first fill. It is a top-level parameter of
+`routing_prepare`, `routing_copper_prepare` and `routing_edit_prepare`
+(the latter two need a `route`). In `routing_compare` put it in `options`.
+Each trial has its own budget. Staged batches and nested placement searches
+do not accept extra passes.
+
+An explicit net list authorizes additions to those nets only. With no
+list, a follow-up can touch only nets already open in the original snapshot.
+To allow restoring a previously connected plane, explicitly include its
+net. Additional runs keep the layer, priority, width, via, clearance and
+avoidance settings. Each pass treats earlier copper as fixed, refills,
+checks the whole board and stops on no progress or rejection. An unresolved
+regression still prevents apply.
+
+`routing` describes the first search. With a nonzero budget, inspect
+`refill.trials[]` for the targeted net IDs, before/after checks, attempted
+trace and via counts and `retained`. Only retained trials contribute to
+the exact candidate patch. Use `validation.after` for the final board.
+Comparison ranks the checked final state. Preview and apply include the
+whole patch in one undo group.
 If rebuilt planes leave more connections open on a net, validation lists its
 ID in `unrouted_regressions` and includes names, before/after counts and
 sampled air-wire endpoints in mm in `unrouted_regression_details`. These

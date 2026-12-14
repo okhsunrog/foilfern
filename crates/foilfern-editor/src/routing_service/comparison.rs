@@ -11,7 +11,7 @@ use super::{
     RoutingCandidate, RoutingCandidateDetails, RoutingError, RoutingService, RoutingSource,
 };
 use crate::commands::{Autoroute, RoutingOrder, resolve_board};
-use crate::routing_validation::{RoutingCheckSummary, capture_routing_state};
+use crate::routing_validation::RoutingCheckSummary;
 use crate::{Error, ProjectEditor};
 
 #[derive(Debug)]
@@ -226,6 +226,12 @@ impl RoutingService {
 }
 
 impl RoutingComparisonJob {
+    /// Set the same bounded plane-net recovery budget for every order.
+    pub fn with_refill_passes(mut self, passes: usize) -> Result<Self, RoutingError> {
+        self.source.set_refill_passes(passes)?;
+        Ok(self)
+    }
+
     pub fn with_trace_preferences(mut self, preferences: Vec<TracePreference>) -> Self {
         self.trace_preferences = preferences;
         self
@@ -256,7 +262,7 @@ impl RoutingComparisonJob {
                 .unwrap_or_else(|| foilfern_autoroute::RoutingRules::default().via_cost)
                 .to_mm();
             let details = RoutingCandidateDetails::run_builtin(&mut trial.sandbox, board, request)?;
-            let after = capture_routing_state(&mut trial.sandbox, board)?;
+            let after = trial.check_after(board, &before, &details)?;
             let non_connectivity_errors = after.non_connectivity_errors();
             let critical_unrouted = after.unrouted_on(&critical);
             let (vias, trace_length_mm) = copper_cost(trial.sandbox.project(), board)?;

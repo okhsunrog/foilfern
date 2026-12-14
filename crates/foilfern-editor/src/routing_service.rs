@@ -28,6 +28,7 @@ mod comparison;
 mod copper;
 mod placement;
 mod placement_repair;
+mod refill;
 pub(crate) mod region;
 mod repair_search;
 mod staged;
@@ -43,6 +44,7 @@ pub use placement::{
     PlacementSites, PlacementTarget, PlacementTrace, PlacementVia,
 };
 pub use placement_repair::{PlacementRepair, PlacementRepairTrial};
+pub use refill::{RefillReport, RefillTrial};
 pub use region::{RegionalRepairProposal, RegionalRoutingRequest};
 pub use repair_search::{
     RepairLaunch, RepairLaunchFailure, RepairLaunchSearch, RepairScreeningFailure,
@@ -87,6 +89,9 @@ pub struct RoutingCandidateInfo {
     /// A complete check of this unchanged source was retained by this session.
     /// Candidate and applied-model checks always run afresh.
     pub baseline_reused: bool,
+    /// Optional follow-up passes on selected plane nets after checked refills.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refill: Option<RefillReport>,
     #[serde(flatten)]
     pub details: RoutingCandidateDetails,
     pub mutation_count: usize,
@@ -274,6 +279,7 @@ struct RoutingSource {
     sandbox: ProjectEditor,
     baseline: Option<RoutingBaseline>,
     baseline_reused: bool,
+    refill: Option<RefillReport>,
 }
 
 /// One bounded, session-owned baseline, published only after freshness checks.
@@ -390,8 +396,8 @@ impl RoutingJob {
             started.elapsed().as_micros()
         );
         let started = Instant::now();
-        let after = capture_routing_state(sandbox, board)?;
-        details.measure_planes(sandbox.project(), board)?;
+        let after = self.source.check_after(board, &before, &details)?;
+        details.measure_planes(self.source.sandbox.project(), board)?;
         log::debug!(
             "routing_stage candidate_checks {} us",
             started.elapsed().as_micros()
@@ -446,6 +452,7 @@ impl RoutingSource {
             source_context: self.source_context.clone(),
             baseline: None,
             baseline_reused: self.baseline_reused,
+            refill: self.refill.clone(),
             sandbox: ProjectEditor::with_source(
                 self.sandbox
                     .project()
@@ -498,6 +505,7 @@ impl RoutingSource {
             source_context,
             sandbox,
             baseline_reused,
+            refill,
             ..
         } = self;
         let validation = details.validate(&before, &after);
@@ -513,6 +521,7 @@ impl RoutingSource {
                 base_revision,
                 board,
                 baseline_reused,
+                refill,
                 details,
                 mutation_count: mutations.len(),
                 validation,
@@ -719,6 +728,7 @@ impl RoutingService {
             sandbox,
             baseline: self.baseline.clone(),
             baseline_reused: false,
+            refill: None,
         })
     }
 

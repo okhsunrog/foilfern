@@ -330,6 +330,11 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 The editor owns one `RoutingService` per open project; MCP is its transport.
 
+- **Plane-net recovery (API 81).** A reviewed builtin candidate can retry
+  selected open plane nets after refill. Compare orders on the checked
+  final state or set a single order. See [routing candidates](mcp-design.md#routing-candidates)
+  for authorization, trial limits and retained copper.
+
 - Ordinary builtin routes can continue from other pads, vias and junctions
   on the same trace-connected copper. Exact branch repairs retain the named
   anchors. The [compact charger replay](benchmarks/compact-charger/README.md)

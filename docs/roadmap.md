@@ -56,9 +56,11 @@ change as each improvement.
   Compare bounded alternatives for order, escape and layer use. Measure
   search work, route length, bends, vias and new plane cuts. The first target
   is all selected signals on the frozen mixed request without external search.
-- [ ] **Keep plane connections.** Identify new splits after refill, try
+- [x] **Keep plane connections.** Identify new splits after refill, try
   local alternatives within the authorized scope and reject regressions.
   Target zero opens on the 18-open case while preserving all existing copper.
+  API 81 meets this on the local copper snapshot with one checked refill
+  pass. Its use of the internal supply layer still needs improvement.
 - [ ] **Make placement review fast.** Profile initial labels separately
   from explicit compact labels, dry-run checks and apply. Verify the same
   positions, diagnostics and no-fit cases before accepting a speedup.

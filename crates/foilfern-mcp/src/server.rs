@@ -1255,7 +1255,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Prepare a checked builtin routing candidate without changing the live board. Search and full DRC run on an isolated snapshot; use routing_preview then routing_apply."
+        description = "Prepare a checked builtin route on a snapshot. Optionally select an order and set refill_passes to retry open plane nets. Inspect validation.after and routing_preview before routing_apply."
     )]
     async fn routing_prepare(
         &self,

@@ -1170,12 +1170,8 @@ fn explicit_copper_resolves_via_labels_and_applies_as_one_step() {
     assert_eq!(board_value(&session), before);
 }
 
-#[test]
-fn builtin_candidate_cannot_break_another_nets_plane_connection() {
-    use foilfern_mcp::tools::layout::board_get;
-
-    let temp = tempfile::tempdir().unwrap();
-    let mut session = board_session(temp.path());
+fn plane_crossing_session(dir: &Path) -> (Session, Vec<Value>) {
+    let mut session = board_session(dir);
     board_edit::design_rules_set(&mut session, args(json!({"inner_layers":1}))).unwrap();
     let mut plane_contacts = Vec::new();
     for (net, pad, x, y) in [
@@ -1213,6 +1209,144 @@ fn builtin_candidate_cannot_break_another_nets_plane_connection() {
         })),
     )
     .unwrap();
+    (session, plane_contacts)
+}
+
+#[test]
+fn refill_repairs_only_selected_plane_nets_in_the_same_undo_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut session, _) = plane_crossing_session(temp.path());
+    let before = board_value(&session);
+    let options = json!({
+        "nets":["B"], "layers":["bottom"], "grid_pitch":0.2, "trace_width":0.2,
+        "order":"longest_first", "refill_passes":2
+    });
+    for nets in [json!(["B"]), json!([])] {
+        let mut restricted = options.clone();
+        restricted["nets"] = nets;
+        let blocked = routing::routing_prepare(&mut session, args(restricted))
+            .unwrap()
+            .result;
+        assert_eq!(blocked["refill"]["trials"], json!([]));
+        assert_eq!(blocked["validation"]["acceptable"], false);
+        assert_eq!(
+            blocked["validation"]["unrouted_regression_details"][0]["name"],
+            "A"
+        );
+    }
+    let mut selected = options;
+    selected["nets"] = json!(["A", "B"]);
+    let prepared = routing::routing_prepare(&mut session, args(selected))
+        .unwrap()
+        .result;
+    assert_eq!(prepared["request"]["order"], "longest_first");
+    let trials = prepared["refill"]["trials"].as_array().unwrap();
+    assert_eq!(trials.len(), 1, "{prepared}");
+    assert_eq!(trials[0]["before"]["unrouted"], 1);
+    assert_eq!(trials[0]["after"]["unrouted"], 0);
+    assert_eq!(trials[0]["retained"], true);
+    assert_eq!(prepared["validation"]["acceptable"], true);
+    assert_eq!(prepared["validation"]["after"]["unrouted"], 0);
+    assert_eq!(board_value(&session), before);
+    let id = json!({"candidate":prepared["candidate"]});
+    let preview = routing::routing_preview(&session, args(id.clone()))
+        .unwrap()
+        .result;
+    assert_eq!(preview["refill"], prepared["refill"]);
+    routing::routing_apply(&mut session, args(id)).unwrap();
+    let after = board_value(&session);
+    assert_ne!(after, before);
+    assert_eq!(
+        board_edit::unrouted(&session, Default::default())
+            .unwrap()
+            .result["air_wires"],
+        json!([])
+    );
+    write::undo_redo(&mut session, Default::default(), false).unwrap();
+    assert_eq!(board_value(&session), before);
+    write::undo_redo(&mut session, Default::default(), true).unwrap();
+    assert_eq!(board_value(&session), after);
+}
+
+#[test]
+fn refill_stops_on_no_progress_and_keeps_unreachable_pads_unconnected() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    board_edit::plane_add(
+        &mut session,
+        args(json!({
+            "net":"A","layer":"bottom","connect_style":"solid","outline":[
+                {"x":6.0,"y":8.5},{"x":15.0,"y":8.5},{"x":15.0,"y":9.5},{"x":6.0,"y":9.5}
+            ]
+        })),
+    )
+    .unwrap();
+    let before = board_value(&session);
+    // Both SMT pads are on top. A pour on the other side cannot give them
+    // an exit and the retry must respect the original layer restriction.
+    let candidate = routing::routing_prepare(
+        &mut session,
+        args(json!({"nets":["A"],"layers":["bottom"],"refill_passes":3})),
+    )
+    .unwrap()
+    .result;
+    let trials = candidate["refill"]["trials"].as_array().unwrap();
+    assert_eq!(trials.len(), 1);
+    assert_eq!(trials[0]["retained"], false);
+    assert_eq!(trials[0]["before"], trials[0]["after"]);
+    assert_eq!(candidate["mutation_count"], 0);
+    assert_eq!(candidate["validation"]["after"]["unrouted"], 2);
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
+fn comparison_checks_refills_independently_and_rejects_invalid_budgets() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut session, _) = plane_crossing_session(temp.path());
+    let before = board_value(&session);
+    let options = json!({
+        "nets":["A","B"], "layers":["bottom"], "grid_pitch":0.2, "trace_width":0.2,
+        "refill_passes":1
+    });
+    let job = routing::prepare_comparison_job(
+        &session,
+        args(json!({
+            "options":options,"orders":["shortest_first","constrained_first"]
+        })),
+    )
+    .unwrap();
+    let compared =
+        routing::finish_comparison(&mut session, routing::run_comparison_job(job).unwrap())
+            .unwrap()
+            .result;
+    let entries = compared["candidates"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert_eq!(entry["after"]["unrouted"], 0);
+        let preview =
+            routing::routing_preview(&session, args(json!({"candidate":entry["candidate"]})))
+                .unwrap()
+                .result;
+        assert_eq!(preview["refill"]["trials"][0]["retained"], true);
+    }
+    assert!(routing::prepare_job(&session, args(json!({"refill_passes":4}))).is_err());
+    assert!(
+        routing::prepare_comparison_job(
+            &session,
+            args(json!({"options":{"order":"longest_first"}}))
+        )
+        .is_err()
+    );
+    assert!(routing::prepare_staged_job(&session, args(json!({"options":options}))).is_err());
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
+fn builtin_candidate_cannot_break_another_nets_plane_connection() {
+    use foilfern_mcp::tools::layout::board_get;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (mut session, plane_contacts) = plane_crossing_session(temp.path());
     let revision = session.project().unwrap().project().revision();
     let gaps = board_edit::unrouted(&session, Default::default())
         .unwrap()
@@ -1235,6 +1369,7 @@ fn builtin_candidate_cannot_break_another_nets_plane_connection() {
     .unwrap()
     .result;
     let validation = &candidate["validation"];
+    assert!(candidate.get("refill").is_none());
     assert_eq!(validation["new_copper_error_count"], 0, "{candidate:#}");
     assert_eq!(validation["connectivity_progress"], "regressed");
     assert_eq!(validation["unrouted_improvements"][0]["name"], "B");

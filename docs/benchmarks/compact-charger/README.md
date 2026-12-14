@@ -107,6 +107,45 @@ LibrePCB CLI 2.1.1 reports only 39 and 38 missing connections respectively.
 The search's routed counter can overstate physical progress. Count remaining
 connections from the reopened board for acceptance.
 
+## Native completion from 18 opens
+
+API 81 working tree based on `a46795a`, Cargo `release`,
+`target/release/foilfern-mcp`. Start at the frozen local copper case, omit
+the entire external interconnect plan, and retain the original critical
+signals and plane exclusions. Use `routing_compare` with `options` set to
+the following, plus those two original lists.
+
+```json
+{
+  "layers": ["top", "bottom", "inner2"],
+  "trace_width": 0.2, "via_size": 0.4, "via_drill": 0.2,
+  "grid_pitch": 0.075, "via_cost": 4,
+  "pad_escape": true, "congestion_history": true,
+  "detour_search": true, "refill_passes": 1
+}
+```
+
+The three default orders produced 1, 0 and 2 final opens for shortest,
+longest and constrained first. The recommendation was longest first.
+Prepare, apply, board readback, DRC and save took 22.1 s in one comparison
+sample and 14.6 s in a separate `routing_prepare` sample with
+`order: "longest_first"`. Both use a fresh process. Times vary with load.
+
+The first search routed 18 requests, then refill revealed one open on the
+ground net. An additional nine segments and two vias restored it. All 762
+original copper objects kept their geometry. The reopened result has 891
+segments, 278 vias, 20 planes, all 56 placement checks passing and no ERC
+or DRC findings in either Foilfern or LibrePCB CLI 2.1.1. An independent
+Gerber and drill connectivity check found all 78 nets complete, with 15
+unconnected pins still isolated. The original intersections of 26 drills
+with paste openings remain. These checks do not qualify the board for use.
+
+The manually finished reference used 69.3 mm of traces on the internal
+supply layer. This first complete native trial used 341.1 mm. Its 3.3 V
+copper on that layer measured about 1289 mm² versus 1472 mm². Both have a
+continuous ground reference on the other inner layer. Reducing the use of
+the supply layer without losing connectivity is a separate quality gate.
+
 ## Checks for each change
 
 1. Use the same release profile and a fresh project copy per run. Record

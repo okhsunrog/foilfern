@@ -36,6 +36,12 @@ pub use placement::{RoutingPlacementArgs, finish_placement, prepare_placement, r
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoutingPrepareArgs {
+    /// Optional order within the priority tiers. For routing_compare use orders or trials instead.
+    pub order: Option<RoutingOrderArg>,
+    /// Extra checked searches on selected plane nets after refill (0–3, default 0).
+    /// Supported by routing_prepare and routing_compare, not staged batches.
+    #[serde(default)]
+    pub refill_passes: usize,
     #[serde(default)]
     /// Board name, index or UUID; defaults to the primary board.
     pub board: Option<String>,
@@ -362,6 +368,7 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
         ..Default::default()
     };
     let mut command = board_edit::builtin_command(project, board, &options)?;
+    command.order = args.order.map(Into::into);
     command.via_cost = via_cost(args.via_cost)?;
     command.search_evidence = args.search_evidence;
     command.detour_search = args.detour_search;
@@ -378,9 +385,11 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
 /// Snapshot under the session lock; the returned job needs no live handles.
 pub fn prepare_job(session: &Session, args: RoutingPrepareArgs) -> ToolResult<RoutingJob> {
     let open = session.project()?;
+    let passes = args.refill_passes;
     let command = builtin_request(open.project(), args)?;
     open.routing
         .prepare(&open.editor, command)
+        .and_then(|job| job.with_refill_passes(passes))
         .map_err(routing_error)
 }
 
@@ -389,6 +398,11 @@ pub fn prepare_staged_job(
     args: RoutingStagedPrepareArgs,
 ) -> ToolResult<RoutingJob> {
     let open = session.project()?;
+    if args.options.refill_passes != 0 {
+        return Err(ToolError::invalid(
+            "Use routing_prepare or routing_compare for extra refill passes.",
+        ));
+    }
     let options = builtin_request(open.project(), args.options)?;
     let request = StagedRoutingRequest {
         options,
@@ -544,6 +558,12 @@ pub fn prepare_comparison_job(
     args: RoutingCompareArgs,
 ) -> ToolResult<RoutingComparisonJob> {
     let open = session.project()?;
+    if args.options.order.is_some() {
+        return Err(ToolError::invalid(
+            "Choose orders or trials instead of options.order.",
+        ));
+    }
+    let passes = args.options.refill_passes;
     let command = builtin_request(open.project(), args.options)?;
     if args.trace_preferences.len() > 16 {
         return Err(ToolError::invalid("Select at most 16 trace preferences."));
@@ -574,6 +594,7 @@ pub fn prepare_comparison_job(
         return open
             .routing
             .prepare_comparison_trials(&open.editor, command, trials)
+            .and_then(|job| job.with_refill_passes(passes))
             .map(|job| job.with_trace_preferences(trace_preferences))
             .map_err(routing_error);
     }
@@ -589,6 +610,7 @@ pub fn prepare_comparison_job(
     );
     open.routing
         .prepare_comparison(&open.editor, command, orders)
+        .and_then(|job| job.with_refill_passes(passes))
         .map(|job| job.with_trace_preferences(trace_preferences))
         .map_err(routing_error)
 }
@@ -1304,6 +1326,9 @@ pub fn prepare_regional_job(
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoutingEditArgs {
+    /// Extra checked passes on selected plane nets. Requires route (0–3, default 0).
+    #[serde(default)]
+    pub refill_passes: usize,
     pub board: Option<String>,
     #[serde(default)]
     pub vias: Vec<RoutingViaSizeArgs>,
@@ -1382,5 +1407,6 @@ pub fn prepare_edit_job(session: &Session, args: RoutingEditArgs) -> ToolResult<
     } else {
         open.routing.prepare_edit(&open.editor, edit)
     };
-    job.map_err(routing_error)
+    job.and_then(|job| job.with_refill_passes(args.refill_passes))
+        .map_err(routing_error)
 }

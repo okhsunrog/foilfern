@@ -1,0 +1,179 @@
+//! Bounded, additive repair of plane-fed nets on the detached routing board.
+//! The grid sees the pre-route pours. Only a fresh fill can reveal contacts
+//! lost to new traces and vias. No upstream counterpart.
+
+use std::collections::BTreeSet;
+
+use foilfern_core::project::{BoardId, NetSignalId};
+use foilfern_i18n::tr;
+use serde::Serialize;
+
+use super::{
+    RoutingCandidateDetails, RoutingError, RoutingJob, RoutingSource, RoutingWork,
+    rebuild_connectivity, region,
+};
+use crate::Error;
+use crate::commands::{Autoroute, NetRef, resolve_board, resolve_net};
+use crate::routing_validation::{
+    RoutingCheckSummary, RoutingSnapshot, RoutingValidation, capture_routing_state,
+};
+
+const MAX_PASSES: usize = 3;
+
+/// Rejected trials are visible for review but leave no mutations in the patch.
+#[derive(Debug, Clone, Serialize)]
+pub struct RefillReport {
+    pub max_passes: usize,
+    pub trials: Vec<RefillTrial>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RefillTrial {
+    pub nets: BTreeSet<NetSignalId>,
+    pub before: RoutingCheckSummary,
+    pub after: RoutingCheckSummary,
+    pub traces: usize,
+    pub vias: usize,
+    pub retained: bool,
+}
+
+impl RoutingJob {
+    /// Permit additional searches only within the original request's scope.
+    pub fn with_refill_passes(mut self, passes: usize) -> Result<Self, RoutingError> {
+        if passes != 0
+            && !matches!(
+                &self.work,
+                RoutingWork::Builtin(_)
+                    | RoutingWork::Edit { route: Some(_), .. }
+                    | RoutingWork::Copper { route: Some(_), .. }
+            )
+        {
+            return Err(Error::InvalidArgument(tr!(
+                "Autorouter",
+                "Refill passes require a builtin route."
+            ))
+            .into());
+        }
+        self.source.set_refill_passes(passes)?;
+        Ok(self)
+    }
+}
+
+impl RoutingSource {
+    pub(super) fn set_refill_passes(&mut self, passes: usize) -> Result<(), RoutingError> {
+        if passes > MAX_PASSES {
+            return Err(Error::InvalidArgument(tr!(
+                "Autorouter",
+                "Choose at most {0} refill passes.",
+                MAX_PASSES
+            ))
+            .into());
+        }
+        self.refill = (passes > 0).then(|| RefillReport {
+            max_passes: passes,
+            trials: Vec::new(),
+        });
+        Ok(())
+    }
+
+    pub(super) fn check_after(
+        &mut self,
+        board: BoardId,
+        before: &RoutingSnapshot,
+        details: &RoutingCandidateDetails,
+    ) -> Result<RoutingSnapshot, RoutingError> {
+        let editor = &mut self.sandbox;
+        let mut current = capture_routing_state(editor, board)?;
+        let Some(report) = &mut self.refill else {
+            return Ok(current);
+        };
+        let request = match details {
+            RoutingCandidateDetails::Builtin { request, .. } => request,
+            RoutingCandidateDetails::Edit {
+                route: Some(trial), ..
+            }
+            | RoutingCandidateDetails::Copper {
+                route: Some(trial), ..
+            } => &trial.request,
+            _ => return Ok(current),
+        };
+        let project = editor.project();
+        let selected = request
+            .nets
+            .as_ref()
+            .map(|nets| {
+                nets.iter()
+                    .map(|n| resolve_net(project, n))
+                    .collect::<Result<BTreeSet<_>, _>>()
+            })
+            .transpose()?;
+        // An unrestricted request starts with the open nets on the board.
+        // A previously complete rail needs explicit authorization to add
+        // copper to it. Otherwise its regression must block application.
+        let allowed: BTreeSet<_> = resolve_board(project, Some(board))?
+            .planes()
+            .values()
+            .filter_map(|plane| plane.net())
+            .filter(|net| {
+                selected
+                    .as_ref()
+                    .map_or_else(|| before.unrouted_for(*net) > 0, |nets| nets.contains(net))
+            })
+            .collect();
+        for _ in 0..report.max_passes {
+            if !current.checks.complete || current.checks.unrouted == 0 {
+                break;
+            }
+            let nets: BTreeSet<_> = allowed
+                .iter()
+                .copied()
+                .filter(|net| current.unrouted_for(*net) != 0)
+                .collect();
+            if nets.is_empty() {
+                break;
+            }
+            let protected = region::copper(
+                editor.project(),
+                resolve_board(editor.project(), Some(board))?,
+            )?;
+            let prior_index = editor.undo_stack().index();
+            let result = editor.execute(Autoroute {
+                nets: Some(nets.iter().copied().map(NetRef::Id).collect()),
+                ..request.clone()
+            })?;
+            let changed = editor.undo_stack().index() != prior_index;
+            let after = if changed {
+                let p = editor.project();
+                region::ensure_preserved_copper(
+                    &protected,
+                    &region::copper(p, resolve_board(p, Some(board))?)?,
+                    &BTreeSet::new(),
+                )?;
+                capture_routing_state(editor, board)?
+            } else {
+                current.clone()
+            };
+            let validation = RoutingValidation::compare_candidate(&current, &after);
+            let retained = validation.acceptable
+                && validation.new_warning_count == 0
+                && after.unrouted_on(&nets) < current.unrouted_on(&nets);
+            report.trials.push(RefillTrial {
+                before: current.checks.clone(),
+                after: after.checks.clone(),
+                nets,
+                traces: result.traces,
+                vias: result.vias,
+                retained,
+            });
+            if !retained {
+                if changed {
+                    editor.undo()?;
+                    rebuild_connectivity(editor, board)?;
+                }
+                break;
+            }
+            current = after;
+        }
+        Ok(current)
+    }
+}

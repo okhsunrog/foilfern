@@ -22,6 +22,9 @@ use crate::units::{PointMm, angle, length};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoutingCopperArgs {
+    /// Extra checked passes on selected plane nets. Requires route (0–3, default 0).
+    #[serde(default)]
+    pub refill_passes: usize,
     /// Board name, index or UUID; defaults to the primary board.
     pub board: Option<String>,
     /// Refine an existing candidate on the same unchanged board, even if it
@@ -193,6 +196,7 @@ pub fn prepare_copper_job(session: &Session, args: RoutingCopperArgs) -> ToolRes
         .as_deref()
         .map(candidate_id)
         .transpose()?;
+    let passes = args.refill_passes;
     let (plan, route) = args.into_plan(project, board)?;
     if plan.vias.is_empty()
         && plan.planes.is_empty()
@@ -210,6 +214,7 @@ pub fn prepare_copper_job(session: &Session, args: RoutingCopperArgs) -> ToolRes
     }
     open.routing
         .prepare_copper_and_route(&open.editor, plan, base_candidate, route)
+        .and_then(|job| job.with_refill_passes(passes))
         .map_err(routing_error)
 }
 

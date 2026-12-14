@@ -209,6 +209,11 @@ fn placement_request(
             })
         })
         .collect::<ToolResult<_>>()?;
+    if args.copper.refill_passes != 0 {
+        return Err(ToolError::invalid(
+            "Use routing_copper_prepare for extra refill passes after placement.",
+        ));
+    }
     let (copper, route) = args.copper.into_plan(project, board_id)?;
     Ok(PlacementRequest {
         targets,

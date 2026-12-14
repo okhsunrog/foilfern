@@ -310,17 +310,23 @@ changing its revision. Apply preserves the reviewed geometry and is one undo.
 Candidates are session-local and disappear on closing the project. This first
 stage supports builtin only and returns data previews, without a GUI overlay.
 
-Use `routing_compare` to try several initial orders with the same settings:
+For the last signals on a partially routed board, try `routing_compare`
+before generating paths externally. Layer limits apply across all passes.
+Use `refill_passes` to retry open plane-fed nets after the initial search
+and recheck. Include any previously complete plane nets you want the tool
+to repair in the explicit net list. Without a list, repairs stay on nets
+that were open before search. Check `validation.after` for the final result.
 
 ```json
 {
-  "options": {"pad_escape": true, "grid_pitch": 0.1},
+  "options": {"pad_escape": true, "grid_pitch": 0.1, "refill_passes": 1},
   "orders": ["shortest_first", "longest_first", "constrained_first"]
 }
 ```
 
-`options` accepts the same fields as `routing_prepare`, including
-`critical_nets` and `expected_revision`. Omit `orders` to try all three.
+Use `routing_prepare.order` for a single known order. Comparison uses
+`orders` or `trials` instead. Omit both to try all three. Other options,
+including `critical_nets` and `expected_revision`, are shared.
 Compare the ranked candidates' DRC, open connections, via count and total
 trace length. Preview the recommended ID or choose another. Applying a
 candidate that changes the board makes the other IDs stale; discard them
