@@ -1493,6 +1493,7 @@ pub(crate) fn builtin_command(
         critical_nets: Vec::new(),
         avoid_plane_nets: Vec::new(),
         avoid_courtyards: Vec::new(),
+        avoid_surface_courtyards: Vec::new(),
         region: None,
     })
 }

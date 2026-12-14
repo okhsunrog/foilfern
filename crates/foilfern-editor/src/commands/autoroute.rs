@@ -147,6 +147,10 @@ pub struct Autoroute {
     /// for new grid routes, including through vias.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid_courtyards: Vec<ComponentRef>,
+    /// Keep new routes off each selected part's mounting face and keep
+    /// through vias out of its courtyard. Inner layers remain available.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avoid_surface_courtyards: Vec<ComponentRef>,
     /// Limits new copper to a rectangular region.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<RoutingBounds>,
@@ -1100,11 +1104,11 @@ impl Builder<'_> {
 
     /// Use the actual footprint after placement edits. In particular, two
     /// separated power pads do not describe the body of an inductor.
-    fn avoid_courtyard(&mut self, device: &DrcDevice) -> Result<()> {
+    fn avoid_courtyard(&mut self, device: &DrcDevice, layers: LayerScope) -> Result<()> {
         let transform = device.transform();
         let mut found = false;
         let mut block = |shape, uuid, half_stroke| {
-            let mut obstacle = Obstacle::keepout(shape, LayerScope::All);
+            let mut obstacle = Obstacle::keepout(shape, layers.clone());
             obstacle.clearance = Some(self.problem.rules.clearance + half_stroke);
             self.add_obstacle(
                 obstacle,
@@ -1328,12 +1332,14 @@ fn extract_with_branches(
     if !options.avoid_plane_nets.is_empty() {
         builder.avoid_planes(p, b, &options.avoid_plane_nets)?;
     }
-    let protected = options
-        .avoid_courtyards
-        .iter()
-        .map(|component| resolve::component(p, component))
-        .collect::<Result<BTreeSet<_>>>()?;
-    for component in protected {
+    let components = |refs: &[ComponentRef]| {
+        refs.iter()
+            .map(|component| resolve::component(p, component))
+            .collect::<Result<BTreeSet<_>>>()
+    };
+    let protected = components(&options.avoid_courtyards)?;
+    let surface = components(&options.avoid_surface_courtyards)?;
+    for &component in protected.union(&surface) {
         let device = data.devices.get(&component.0).ok_or_else(|| {
             Error::InvalidArgument(tr!(
                 "Autorouter",
@@ -1341,7 +1347,14 @@ fn extract_with_branches(
                 resolve::component_name(p, component)
             ))
         })?;
-        builder.avoid_courtyard(device)?;
+        let scope = if protected.contains(&component) {
+            LayerScope::All
+        } else {
+            // Through vias check every obstacle, including a face outside
+            // the list of layers selected for trace routing.
+            LayerScope::single(device.transform().map(&Layer::TOP_COPPER))
+        };
+        builder.avoid_courtyard(device, scope)?;
     }
 
     // Board items.

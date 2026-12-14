@@ -464,6 +464,43 @@ fn new_via_centers_leave_existing_same_net_traces_intact() {
 }
 
 #[test]
+fn a_keepout_on_an_unused_face_still_blocks_a_through_via() {
+    use foilfern_autoroute::{LocalViaSite, find_local_via};
+
+    let top = Layer::TOP_COPPER;
+    let inner = Layer::inner_copper(1).unwrap();
+    let bottom = Layer::BOT_COPPER;
+    let mut problem = RoutingProblem::new(
+        rect_outline(12.0, 12.0),
+        vec![top, inner, bottom],
+        RoutingRules {
+            allowed_layers: Some(vec![top, inner]),
+            ..Default::default()
+        },
+    );
+    let signal = net(1);
+    smd(&mut problem, signal, 3.0, 6.0, 0.6, 0.6);
+    let site = pt(6.0, 6.0);
+    let bridge = |p: &RoutingProblem, x| {
+        find_local_via(
+            p,
+            signal,
+            [(pt(3.0, 6.0), top), (pt(8.0, 6.0), inner)],
+            LocalViaSite::Exact(pt(x, 6.0)),
+        )
+        .unwrap()
+    };
+    assert!(bridge(&problem, 6.0).is_some());
+    problem.add_obstacle(Obstacle::keepout(
+        Shape::rect(site, mm(1.0), mm(1.0)),
+        LayerScope::single(bottom),
+    ));
+    assert!(bridge(&problem, 6.0).is_none());
+    // The lead can cross the same rectangle on the inner layer.
+    assert!(bridge(&problem, 4.5).is_some());
+}
+
+#[test]
 fn local_via_respects_clearance_to_foreign_copper_on_either_net() {
     use foilfern_autoroute::{LocalViaSite, find_local_via};
 

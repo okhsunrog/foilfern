@@ -302,6 +302,14 @@ fn courtyard_avoidance_follows_a_bottom_device_and_reports_the_blocker() {
             .unwrap()
             .result;
     let options = json!({"nets":["A"],"layers":["top"],"avoid_courtyards":[id]});
+    // R3 is mounted on the opposite face. Restricting its own surface
+    // leaves A's direct top route available.
+    let surface = json!({"nets":["A"],"layers":["top"],"avoid_surface_courtyards":["R3",id]});
+    let across = routing::routing_prepare(&mut session, args(surface.clone()))
+        .unwrap()
+        .result;
+    assert_eq!(across["routing"]["traces"], direct["routing"]["traces"]);
+    assert_eq!(across["routing"]["routed"], 1);
     let protected = routing::routing_prepare(&mut session, args(options.clone()))
         .unwrap()
         .result;
@@ -311,6 +319,29 @@ fn courtyard_avoidance_follows_a_bottom_device_and_reports_the_blocker() {
         protected["routing"]["traces"].as_u64().unwrap()
             > direct["routing"]["traces"].as_u64().unwrap()
     );
+    let mut both = surface.clone();
+    both["avoid_courtyards"] = json!(["R3"]);
+    let blocked = routing::routing_prepare(&mut session, args(both))
+        .unwrap()
+        .result;
+    assert_eq!(blocked["routing"]["traces"], protected["routing"]["traces"]);
+    let access = routing::routing_diagnose(
+        &session,
+        args(json!({"net":"A","probe_length":4.8,"avoid_surface_courtyards":["R3"]})),
+    )
+    .unwrap()
+    .result;
+    for endpoint in access["endpoints"].as_array().unwrap() {
+        assert!(
+            endpoint["straight_probes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|probe| {
+                    probe["layer"] != "top_cu" || probe["blocker"]["object"]["kind"] != "courtyard"
+                })
+        );
+    }
     // Resolve the courtyard after the candidate's placement change.
     let job = routing::prepare_copper_job(
         &session,

@@ -523,6 +523,7 @@ pub(super) fn suggest(
                 "pad_escape":options.pad_escape,
                 "avoid_plane_nets":options.avoid_plane_nets,
                 "avoid_courtyards":options.avoid_courtyards,
+                "avoid_surface_courtyards":options.avoid_surface_courtyards,
                 "search_evidence":true,
                 "detour_search": options.detour_search,
             },

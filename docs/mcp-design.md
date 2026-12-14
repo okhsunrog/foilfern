@@ -1520,6 +1520,14 @@ new routes cannot reach pads inside those areas. The tool rejects missing
 or unplaced parts and footprints with no courtyard. An existing copper
 plane and a component can be protected independently.
 
+Use `avoid_surface_courtyards` for parts that need the mounting face
+and through vias kept clear but allow traces on other layers. For example,
+`{"avoid_courtyards":["L1"],"avoid_surface_courtyards":["R1","R2"]}`
+reserves all layers under the inductor and leaves the inner layers available
+under the resistors. This uses the device side after placement changes.
+The all-layer option takes precedence if a component is listed in both.
+Check the return path separately for traces on the allowed layers.
+
 Both options apply to `routing_prepare`, comparisons, staged routing and the
 `route` continuation of copper or placement edits. In `routing_diagnose`,
 a straight probe blocked by an avoided plane reports its UUID with

@@ -83,6 +83,9 @@ pub struct RoutingPrepareArgs {
     /// Placed component designators/UUIDs whose courtyards new routes and vias must avoid on all layers.
     #[serde(default)]
     pub avoid_courtyards: Vec<String>,
+    /// Avoid the mounting face and through vias at these components, allowing buried traces.
+    #[serde(default)]
+    pub avoid_surface_courtyards: Vec<String>,
     #[serde(default)]
     /// Reject if the current live revision differs.
     pub expected_revision: Option<u64>,
@@ -368,6 +371,7 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
     command.critical_nets = net_refs(project, &args.critical_nets)?;
     command.avoid_plane_nets = net_refs(project, &args.avoid_plane_nets)?;
     command.avoid_courtyards = component_refs(project, &args.avoid_courtyards)?;
+    command.avoid_surface_courtyards = component_refs(project, &args.avoid_surface_courtyards)?;
     Ok(command)
 }
 
@@ -900,6 +904,9 @@ pub struct RoutingDiagnoseArgs {
     /// Project these components' courtyards onto all layers when probing access.
     #[serde(default)]
     pub avoid_courtyards: Vec<String>,
+    /// Probe with these components' mounting faces and via areas protected.
+    #[serde(default)]
+    pub avoid_surface_courtyards: Vec<String>,
     /// Carry obstacle-aware retry into suggested regional routing requests.
     #[serde(default)]
     pub detour_search: bool,
@@ -949,6 +956,7 @@ pub fn routing_diagnose(session: &Session, args: RoutingDiagnoseArgs) -> ToolRes
     options.pad_escape = args.pad_escape;
     options.avoid_plane_nets = net_refs(p, &args.avoid_plane_nets)?;
     options.avoid_courtyards = component_refs(p, &args.avoid_courtyards)?;
+    options.avoid_surface_courtyards = component_refs(p, &args.avoid_surface_courtyards)?;
     options.detour_search = args.detour_search;
     let extracted = extract_problem(p, board, &options, Some(&[net].into_iter().collect()))?;
     let problem = &extracted.problem;
@@ -1179,6 +1187,9 @@ pub struct RoutingEditRouteArgs {
     /// Placed component designators/UUIDs whose courtyards grid routes and vias must avoid on all layers.
     #[serde(default)]
     pub avoid_courtyards: Vec<String>,
+    /// Avoid the mounting face and through vias at these components, allowing buried traces.
+    #[serde(default)]
+    pub avoid_surface_courtyards: Vec<String>,
 }
 
 impl RoutingEditRouteArgs {
@@ -1209,6 +1220,7 @@ impl RoutingEditRouteArgs {
         command.critical_nets = net_refs(project, &self.critical_nets)?;
         command.avoid_plane_nets = net_refs(project, &self.avoid_plane_nets)?;
         command.avoid_courtyards = component_refs(project, &self.avoid_courtyards)?;
+        command.avoid_surface_courtyards = component_refs(project, &self.avoid_surface_courtyards)?;
         Ok(command)
     }
 }
