@@ -680,6 +680,17 @@ SHA-256 `47876d3e09a84f58d39eea5ff67aa29693467a00c52034a7e5d93e16dcc9619d`.
 It retains the benchmark placement. The separate finished project also
 shifts C10 and its local ground via for assembly clearance.
 
+### Early detection of isolated destinations
+
+After 16,384 expansions without a goal, the builtin search tries a bounded
+reverse flood from all target entries. It ignores turn restrictions and
+costs, but respects fixed copper, layer access, via sites and regional bounds.
+In a soft search, removable copper stays traversable. If the entire target
+component fits within 4,096 nodes and contains no source, the search reports
+`disconnected_grid`. If it meets a source or exceeds that bound, forward A*
+continues. This probe cannot establish off-grid impossibility. It is
+independent of the optional distance-field retry below.
+
 ### Obstacle-aware retry after the search budget
 
 Set `detour_search: true` in a reviewed builtin preparation or a nested

@@ -49,6 +49,9 @@ change as each improvement.
   anchors on their own connected copper. Preserve explicit repair endpoints,
   net identity, layer limits and regional bounds. Reopen the result and count
   actual remaining connections.
+- [x] **Bound work at isolated terminals.** The reverse probe cuts off
+  expensive searches only on proof of disconnection. The two empty-routing
+  controls retain identical copper and open counts.
 - [ ] **Close competing signals.** Avoid repeated unsuccessful searches.
   Compare bounded alternatives for order, escape and layer use. Measure
   search work, route length, bends, vias and new plane cuts. The first target

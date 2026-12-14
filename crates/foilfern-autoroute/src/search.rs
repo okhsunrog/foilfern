@@ -13,6 +13,8 @@
 //! the configured via cost. The heuristic is the octile distance to the
 //! bounding box of the targets. It is weighted to reduce expansions.
 //! States sufficiently above the best cost at the same node are pruned.
+//! For a long search, a small reverse flood can prove the target unreachable
+//! on this grid without expanding every direction in the source component.
 //!
 //! The search is multi-source and multi-target: sources and targets carry an
 //! initial/final cost (the stub from a terminal anchor to the grid node) and
@@ -62,6 +64,8 @@ const TURN_90: u32 = 90;
 const CONFLICT: u32 = 3000;
 /// Upper bound of states expanded by one search.
 const MAX_EXPANSIONS: usize = 3_000_000;
+/// Check the destination only on searches large enough to amortize a probe.
+const REVERSE_PROBE_AT: usize = 16_384;
 /// Weight of the heuristic in percent.
 const HEURISTIC_WEIGHT: u32 = 200;
 /// States costing more than this above the best state of their node are
@@ -111,6 +115,69 @@ impl Query<'_> {
                 )
             })
     }
+    fn trace_free(&self, node: usize) -> bool {
+        usable(self.trace_fixed[node], self.owner)
+            && (self.soft || usable(self.trace_routes[node], self.owner))
+            && self.within_region(node % self.grid.cells(), false)
+    }
+
+    /// Reverse edges of the forward search, with heading constraints relaxed.
+    /// Both the bounded component check and the detour heuristic need the
+    /// same via, region and occupancy semantics.
+    fn predecessors(
+        &self,
+        node: usize,
+        mut visit: impl FnMut(usize, u32),
+        mut blocked: impl FnMut(BlockedStep),
+    ) {
+        let grid = self.grid;
+        let cells = grid.cells();
+        let (layer, cell) = (node / cells, node % cells);
+        let (x, y) = ((cell % grid.nx) as i64, (cell / grid.nx) as i64);
+        let mut step = |to: usize, movement: u32, via| {
+            if self.trace_free(to) {
+                visit(to, movement);
+            } else {
+                blocked(BlockedStep {
+                    from: node,
+                    to,
+                    via,
+                    generated: usable(self.trace_fixed[to], self.owner)
+                        && self.within_region(to % cells, false),
+                });
+            }
+        };
+        for (dir, (dx, dy)) in DIRS.iter().copied().enumerate() {
+            let (x, y) = (x + dx, y + dy);
+            if x >= 0 && y >= 0 && x < grid.nx as i64 && y < grid.ny as i64 {
+                let base = if dir % 2 == 0 { STEP } else { DIAG };
+                step(
+                    layer * cells + y as usize * grid.nx + x as usize,
+                    base * self.factors[layer][(dir + 4) % DIRS.len()] / 100,
+                    false,
+                );
+            }
+        }
+        if self.via_layers & (1 << layer) == 0 {
+            return;
+        }
+        let fixed_clear =
+            usable(self.via_fixed[cell], self.owner) && self.within_region(cell, true);
+        if fixed_clear && (self.soft || usable(self.via_routes[cell], self.owner)) {
+            for other in 0..self.layers {
+                if other != layer && self.via_layers & (1 << other) != 0 {
+                    step(other * cells + cell, self.via_cost, true);
+                }
+            }
+        } else {
+            blocked(BlockedStep {
+                from: node,
+                to: node,
+                via: true,
+                generated: fixed_clear,
+            });
+        }
+    }
 }
 
 /// Grid-coordinate distance to a terminal set's bounding box.
@@ -132,6 +199,55 @@ fn octile_to_bounds(grid: &Grid, nodes: impl Iterator<Item = u32>) -> impl Fn(us
     }
 }
 
+/// A target inside a small isolated pocket can cost millions of forward A*
+/// expansions. Flood backwards without turn restrictions once a search has
+/// already done substantial work. Only a *fully drained* component proves
+/// disconnection. Reaching the limit leaves the forward search untouched.
+fn isolated_targets(
+    q: &Query<'_>,
+    collect: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Frontier>, SearchFailure> {
+    const LIMIT: usize = 4096;
+    if q.targets.len() > LIMIT {
+        return Ok(None);
+    }
+    let mut queue: Vec<_> = q.targets.keys().map(|&node| node as usize).collect();
+    // Stable ordering also makes the diagnostic samples deterministic.
+    queue.sort_unstable();
+    let mut seen = vec![false; q.grid.cells() * q.layers];
+    for &node in &queue {
+        seen[node] = true;
+    }
+    let toward_sources = octile_to_bounds(q.grid, q.sources.iter().map(|&(n, _)| n));
+    let mut frontier = Frontier::default();
+    let mut head = 0;
+    while head < queue.len() {
+        if head % 1024 == 0 && cancelled() {
+            return Err(SearchFailure::Cancelled);
+        }
+        q.predecessors(
+            queue[head],
+            |to, _| {
+                if !seen[to] {
+                    seen[to] = true;
+                    queue.push(to);
+                }
+            },
+            |block| {
+                if collect {
+                    frontier.record_spread(q.grid, toward_sources(block.to), block);
+                }
+            },
+        );
+        if queue.len() > LIMIT {
+            return Ok(None);
+        }
+        head += 1;
+    }
+    Ok((!q.sources.iter().any(|&(node, _)| seen[node as usize])).then_some(frontier))
+}
+
 /// Lower bound over the same occupancy, without heading constraints. Walking
 /// the grid backwards from the target estimates the cost of going around
 /// fixed walls rather than drawing the search repeatedly towards them.
@@ -146,20 +262,14 @@ fn detour_distances(
     let cells = q.grid.cells();
     let mut distance = vec![u32::MAX; q.layers * cells];
     let mut queue = BinaryHeap::new();
-    let clear = |node| {
-        usable(q.trace_fixed[node], q.owner)
-            && usable(q.trace_routes[node], q.owner)
-            && q.within_region(node % cells, false)
-    };
     for (&node, &cost) in q.targets {
-        if clear(node as usize) {
+        if q.trace_free(node as usize) {
             distance[node as usize] = cost;
             queue.push(Reverse((cost, node as usize)));
         }
     }
     let toward_sources = octile_to_bounds(q.grid, q.sources.iter().map(|&(node, _)| node));
     let mut visited = 0;
-    let nx = q.grid.nx;
     while let Some(Reverse((cost, node))) = queue.pop() {
         if cost != distance[node] {
             continue;
@@ -168,65 +278,21 @@ fn detour_distances(
         if visited % 1024 == 0 && cancelled() {
             return Err(SearchFailure::Cancelled);
         }
-        let (layer, cell) = (node / cells, node % cells);
-        let (x, y) = ((cell % nx) as i64, (cell / nx) as i64);
-        let mut relax = |target, movement: u32, via: bool| {
-            let generated = usable(q.trace_fixed[target], q.owner);
-            if !clear(target) {
-                if let Some(frontier) = evidence.as_deref_mut() {
-                    frontier.record_spread(
-                        q.grid,
-                        toward_sources(target),
-                        BlockedStep {
-                            from: node,
-                            to: target,
-                            via,
-                            generated: generated && q.within_region(target % cells, false),
-                        },
-                    );
+        q.predecessors(
+            node,
+            |target, movement| {
+                let next = cost.saturating_add(movement);
+                if next < distance[target] {
+                    distance[target] = next;
+                    queue.push(Reverse((next, target)));
                 }
-                return;
-            }
-            let next = cost.saturating_add(movement);
-            if next < distance[target] {
-                distance[target] = next;
-                queue.push(Reverse((next, target)));
-            }
-        };
-        for (direction, (dx, dy)) in DIRS.iter().copied().enumerate() {
-            let (x, y) = (x + dx, y + dy);
-            if x >= 0 && y >= 0 && x < nx as i64 && y < q.grid.ny as i64 {
-                let predecessor = (direction + 4) % DIRS.len();
-                let base = if direction % 2 == 0 { STEP } else { DIAG };
-                relax(
-                    layer * cells + y as usize * nx + x as usize,
-                    base * q.factors[layer][predecessor] / 100,
-                    false,
-                );
-            }
-        }
-        let static_via_free = usable(q.via_fixed[cell], q.owner) && q.within_region(cell, true);
-        let route_via_free = usable(q.via_routes[cell], q.owner);
-        if q.via_layers != 0 && static_via_free && route_via_free {
-            for predecessor in (0..q.layers).filter(|&predecessor| {
-                predecessor != layer && q.via_layers & (1 << predecessor) != 0
-            }) {
-                relax(predecessor * cells + cell, q.via_cost, true);
-            }
-        } else if q.via_layers != 0
-            && let Some(frontier) = evidence.as_deref_mut()
-        {
-            frontier.record_spread(
-                q.grid,
-                toward_sources(node),
-                BlockedStep {
-                    from: node,
-                    to: node,
-                    via: true,
-                    generated: static_via_free,
-                },
-            );
-        }
+            },
+            |block| {
+                if let Some(frontier) = evidence.as_deref_mut() {
+                    frontier.record_spread(q.grid, toward_sources(block.to), block);
+                }
+            },
+        );
     }
     Ok(distance)
 }
@@ -496,6 +562,14 @@ impl Search {
             if expansions > limit {
                 break;
             }
+            if expansions == REVERSE_PROBE_AT
+                && best.is_none()
+                && distances.is_none()
+                && let Some(boundary) = isolated_targets(q, collect_evidence, cancelled)?
+            {
+                self.frontier = boundary;
+                return Err(SearchFailure::DisconnectedGrid);
+            }
             if let Some(&extra) = q.targets.get(&(node as u32)) {
                 let total = g.saturating_add(extra);
                 if best.is_none_or(|(cost, _)| total < cost) {
@@ -677,6 +751,174 @@ mod tests {
         let samples: Vec<_> = search.frontier().collect();
         assert_eq!(samples.len(), FRONTIER_SAMPLES_PER_KIND + 1);
         assert!(samples.contains(&far));
+    }
+
+    #[test]
+    fn long_search_reports_the_boundary_of_a_trapped_target() {
+        let grid = Grid::new(P::new(0, 0), P::new(159, 159), 1);
+        let cells = grid.cells();
+        let free = vec![FREE; cells];
+        let mut fixed = free.clone();
+        let goal = cells - 1;
+        // A diagonal step would get around two orthogonal neighbours.
+        for i in [goal - 1, goal - grid.nx, goal - grid.nx - 1] {
+            fixed[i] = BLOCKED;
+        }
+        let mut query = Query {
+            via_layers: 0,
+            grid: &grid,
+            layers: 1,
+            trace_fixed: &fixed,
+            trace_routes: &free,
+            via_fixed: &free,
+            via_routes: &free,
+            region: None,
+            owner: 1,
+            via_cost: 0,
+            factors: &[NEUTRAL],
+            soft: false,
+            congestion: None,
+            sources: &[(0, 0)],
+            targets: &HashMap::from([(goal as u32, 0)]),
+        };
+        let mut search = Search::default();
+        assert_eq!(
+            search.run(&query, true, &|| false).unwrap_err(),
+            SearchFailure::DisconnectedGrid
+        );
+        assert!(
+            search
+                .frontier()
+                .any(|b| b.from == goal && b.to == goal - 1)
+        );
+        // No proof may survive a change of occupancy.
+        query.trace_fixed = &free;
+        assert!(search.run(&query, true, &|| false).is_ok());
+    }
+
+    #[test]
+    fn reverse_probe_requires_a_cut_at_every_possible_target() {
+        let grid = Grid::new(P::new(0, 0), P::new(9, 0), 1);
+        let mut query = Query {
+            via_layers: 0,
+            grid: &grid,
+            layers: 1,
+            trace_fixed: &[FREE; 10],
+            trace_routes: &[FREE, FREE, FREE, FREE, 2, FREE, FREE, FREE, FREE, FREE],
+            via_fixed: &[FREE; 10],
+            via_routes: &[FREE; 10],
+            region: None,
+            owner: 1,
+            via_cost: 0,
+            factors: &[NEUTRAL],
+            soft: false,
+            congestion: None,
+            sources: &[(0, 0)],
+            targets: &HashMap::from([(9, 0)]),
+        };
+        let boundary = isolated_targets(&query, true, &|| false).unwrap().unwrap();
+        assert!(boundary.samples[1].iter().any(|(_, step)| step.to == 4));
+        // A soft search may still displace the blocking route.
+        query.soft = true;
+        assert!(isolated_targets(&query, true, &|| false).unwrap().is_none());
+        query.soft = false;
+        let both_sides = HashMap::from([(9, 0), (3, 5)]);
+        let far_side = query.targets;
+        query.targets = &both_sides;
+        assert!(
+            isolated_targets(&query, false, &|| false)
+                .unwrap()
+                .is_none()
+        );
+        query.sources = &[(0, 0), (6, 0)];
+        query.targets = far_side;
+        assert!(
+            isolated_targets(&query, false, &|| false)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn reverse_probe_obeys_via_occupancy_and_layer_permissions() {
+        let grid = Grid::new(P::new(0, 0), P::new(2, 0), 1);
+        let mut query = Query {
+            via_layers: 3,
+            grid: &grid,
+            layers: 2,
+            trace_fixed: &[FREE; 6],
+            trace_routes: &[FREE; 6],
+            via_fixed: &[BLOCKED, FREE, BLOCKED],
+            via_routes: &[FREE, 2, FREE],
+            region: None,
+            owner: 1,
+            via_cost: 300,
+            factors: &[NEUTRAL; 2],
+            soft: false,
+            congestion: None,
+            sources: &[(0, 0)],
+            targets: &HashMap::from([(5, 0)]),
+        };
+        assert!(
+            isolated_targets(&query, false, &|| false)
+                .unwrap()
+                .is_some()
+        );
+        query.soft = true;
+        assert!(
+            isolated_targets(&query, false, &|| false)
+                .unwrap()
+                .is_none()
+        );
+        query.via_layers = 0;
+        assert!(
+            isolated_targets(&query, false, &|| false)
+                .unwrap()
+                .is_some()
+        );
+        query.via_layers = 3;
+        query.via_fixed = &[BLOCKED; 3];
+        assert!(
+            isolated_targets(&query, false, &|| false)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn bounded_probe_never_mistakes_its_limit_for_disconnection() {
+        let grid = Grid::new(P::new(0, 0), P::new(4999, 0), 1);
+        let mut fixed = vec![FREE; 5000];
+        fixed[1] = BLOCKED;
+        let mut query = Query {
+            via_layers: 0,
+            grid: &grid,
+            layers: 1,
+            trace_fixed: &fixed,
+            trace_routes: &[FREE; 5000],
+            via_fixed: &[FREE; 5000],
+            via_routes: &[FREE; 5000],
+            region: None,
+            owner: 1,
+            via_cost: 0,
+            factors: &[NEUTRAL],
+            soft: false,
+            congestion: None,
+            sources: &[(0, 0)],
+            targets: &HashMap::from([(4999, 0)]),
+        };
+        assert!(
+            isolated_targets(&query, false, &|| false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            isolated_targets(&query, false, &|| true),
+            Err(SearchFailure::Cancelled)
+        ));
+        query.trace_fixed = &[FREE; 5000];
+        let path = Search::default().run(&query, false, &|| false).unwrap();
+        assert_eq!(path.nodes.len(), 5000);
     }
 
     #[test]

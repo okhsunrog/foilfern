@@ -1433,6 +1433,11 @@ meet the net, layer, clearance and region constraints. A shared net name or
 plane contact does not join these search endpoints. Explicit branch repairs
 continue to require their two requested anchors.
 
+Long searches can return `disconnected_grid` before the expansion limit
+when a [bounded reverse probe](mcp-routing-reliability.md#early-detection-of-isolated-destinations)
+proves that every destination is isolated on the current grid. No option
+is needed. The optional `detour_search` distance-field retry is separate.
+
 The builtin router connects coincident same-net round-rect SMT pads of a
 single footprint before grid routing. It uses the pad's copper layer and a
 native trace between the two pad UUIDs when the trace width fits within both

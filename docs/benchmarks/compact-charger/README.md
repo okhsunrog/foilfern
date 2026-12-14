@@ -81,6 +81,32 @@ That two-step result reopens with clean ERC/DRC in both tools. It needs 523
 new segments and 28 vias including the plan, and changes the request. The
 unchanged mixed case above remains the regression target.
 
+## Reverse reachability, 2026-12-14
+
+The original search reached the three-million expansion limit on a single
+blocked signal three times. Its first strict search expanded states at
+roughly 78,000 distinct layer/grid positions. A reverse flood now checks
+small destination components before spending that budget.
+
+Both binaries are Cargo `release` builds of `target/release/foilfern-mcp`.
+The control is clean `c9abbb3`. The trial is the working tree at the same
+revision with the reverse-probe patch. Fresh copies, cold MCP processes,
+one sequential sample per cell in A-before, A-after, B-after, B-before order.
+The host was shared. Time covers prepare, guarded apply and save. Independent
+readback and upstream checks are outside the timed interval.
+
+| Empty routing | Before | With probe | Connected after reopen | Traces | Vias |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Layout A | 52.672 s | 8.681 s | 296/335 | 1283 | 107 |
+| Layout B | 58.396 s | 10.936 s | 297/335 | 1481 | 107 |
+
+Both normalized results match the control and the earlier API 80 runs
+segment by segment (net, layer, width and endpoints) and via by via
+(net, location and dimensions). The remaining connections per net match.
+LibrePCB CLI 2.1.1 reports only 39 and 38 missing connections respectively.
+The search's routed counter can overstate physical progress. Count remaining
+connections from the reopened board for acceptance.
+
 ## Checks for each change
 
 1. Use the same release profile and a fresh project copy per run. Record
