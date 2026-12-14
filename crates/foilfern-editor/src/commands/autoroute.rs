@@ -1685,6 +1685,28 @@ pub fn apply_result(
 ) -> Result<(usize, usize)> {
     let mut traces = 0;
     let mut vias = 0;
+    // Install all vias before drawing any branch. Interactive via placement
+    // snaps junctions within half a trace width, which would move a nearby
+    // bend of a previously validated route on the same net. The router has
+    // already split the new segments at every exact via and junction.
+    for route in &result.routes {
+        let net = NetSignalId(route.net);
+        let (drill, size) = extracted.via_sizes.get(&net).copied().unwrap_or_default();
+        for via in &route.vias {
+            let via = Via::new(
+                Uuid::new_random(),
+                Layer::TOP_COPPER,
+                Layer::BOT_COPPER,
+                via.position,
+                drill,
+                size,
+                MaskConfig::Off,
+            )
+            .map_err(|e| Error::InvalidArgument(e.to_string()))?;
+            add_via_connected(tx, board, via, Some(net))?;
+            vias += 1;
+        }
+    }
     for route in &result.routes {
         let net = NetSignalId(route.net);
         let branch_ends = (route.request >= extracted.first_branch)
@@ -1712,21 +1734,6 @@ pub fn apply_result(
                 Ok([first, last])
             })
             .transpose()?;
-        let (drill, size) = extracted.via_sizes.get(&net).copied().unwrap_or_default();
-        for via in &route.vias {
-            let via = Via::new(
-                Uuid::new_random(),
-                Layer::TOP_COPPER,
-                Layer::BOT_COPPER,
-                via.position,
-                drill,
-                size,
-                MaskConfig::Off,
-            )
-            .map_err(|e| Error::InvalidArgument(e.to_string()))?;
-            add_via_connected(tx, board, via, Some(net))?;
-            vias += 1;
-        }
         for segment in &route.segments {
             if segment.start == segment.end {
                 continue;

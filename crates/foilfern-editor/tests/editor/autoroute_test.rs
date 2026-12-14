@@ -328,6 +328,105 @@ fn build_unrouted(editor: &mut ProjectEditor) -> BoardId {
 }
 
 #[test]
+fn later_route_via_preserves_a_nearby_bend_of_the_same_net() {
+    use foilfern_autoroute::{Endpoint, Route, RoutingResult, Segment, Via};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut editor = create_editor(&tmp.path().join("project"));
+    let board = build_unrouted(&mut editor);
+    let extracted =
+        autoroute::extract_problem(editor.project(), board, &Autoroute::default(), None).unwrap();
+    let autoroute::RoutingConnection::Terminals(a, b) = extracted.problem.connections[0] else {
+        panic!("Expected an explicit pair of terminals")
+    };
+    let layer = Layer::TOP_COPPER;
+    let segment = |start, end| Segment {
+        layer,
+        start,
+        end,
+        width: positive(0.2),
+    };
+    // Two branches of the same net. The via is one grid step (75 µm)
+    // from the bend, within the hit radius of an interactive via drop.
+    let bend = mm(23.325, 8.525);
+    let position = mm(23.250, 8.525);
+    let trunk = Route {
+        request: 0,
+        net: extracted.problem.terminals[a.0].net,
+        terminals: (a, b),
+        start: Endpoint::Terminal(a),
+        end: Endpoint::Terminal(b),
+        segments: vec![
+            segment(mm(23.325, 3.95), bend),
+            segment(bend, mm(23.85, 9.05)),
+        ],
+        vias: vec![],
+    };
+    let branch = Route {
+        request: 1,
+        start: Endpoint::Via(position),
+        end: Endpoint::Junction {
+            layer,
+            position: bend,
+        },
+        segments: vec![segment(position, bend)],
+        vias: vec![Via {
+            position,
+            drill: extracted.problem.rules.via_drill,
+            diameter: extracted.problem.rules.via_diameter,
+        }],
+        ..trunk.clone()
+    };
+    let mut result = RoutingResult {
+        routes: vec![trunk, branch],
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let counts = editor
+            .execute_atomic("Route branches", |tx| {
+                autoroute::apply_result(tx, board, &extracted, &result)
+            })
+            .unwrap();
+        assert_eq!(counts, (3, 1));
+        let p = editor.project();
+        let layout = p.board(board).unwrap();
+        let mut actual = Vec::new();
+        for seg in layout.net_segments().values() {
+            for trace in seg.traces().values() {
+                let mut ends = [trace.p1(), trace.p2()].map(|anchor| {
+                    layout
+                        .anchor_position(seg, anchor, p.library(), p.circuit())
+                        .unwrap()
+                });
+                ends.sort();
+                actual.push(ends);
+            }
+        }
+        let mut expected = result
+            .segments()
+            .map(|s| {
+                let mut ends = [s.start, s.end];
+                ends.sort();
+                ends
+            })
+            .collect::<Vec<_>>();
+        expected.sort();
+        actual.sort();
+        assert_eq!(actual, expected);
+        assert!(editor.undo().unwrap());
+        assert!(
+            editor
+                .project()
+                .board(board)
+                .unwrap()
+                .net_segments()
+                .is_empty()
+        );
+        result.routes.reverse();
+    }
+}
+
+#[test]
 fn generated_air_wires_search_in_the_same_direction_after_replaying_copper() {
     let tmp = tempfile::tempdir().unwrap();
     let mut editor = create_editor(&tmp.path().join("project"));
