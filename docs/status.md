@@ -26,6 +26,10 @@ the next task merely because their last paragraph once said "next".
 
 ## Implemented foundation
 
+- **Footprint clearance review (2026-12-14)** — `board_get`, `device_place`
+  and `design_preview.board_layout` report same-side courtyard intersections,
+  including round solder and probe pads. See [placement review](mcp-design.md#declarative-board-placement).
+
 - **Initial label search (2026-12-14)** — A proven stroke collision can
   reject a translation early. Full checks still decide acceptance. See the
   [137-label replay](benchmarks/compact-charger/README.md#initial-label-search).

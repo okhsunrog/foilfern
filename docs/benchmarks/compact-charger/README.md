@@ -190,6 +190,18 @@ Each early rejection requires a point strictly inside the actual filled
 stroke and inside a forbidden area or outside the board. A miss still runs
 the complete text geometry check. The final review remains independent.
 
+## Courtyard controls
+
+Release `target/release/foilfern-mcp`, working tree based on `c832259`.
+The 65 × 58 mm early placement has seven known pairs. Four are between
+the module and round test pads, two involve lead solder pads, and one
+is a resistor beside a test pad. The new `courtyard_review` returns the
+same seven pairs as the independent geometry check, including the pair
+of circular pads. The revised 65.5 × 58 mm placement and both final
+placement controls report zero. All devices have usable courtyard artwork.
+The native body-against-courtyard check reports no conflicts in these
+fixtures. Keep that separate from this additional placement advice.
+
 ## Checks for each change
 
 1. Use the same release profile and a fresh project copy per run. Record

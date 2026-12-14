@@ -812,6 +812,9 @@ impl AppliedLayout {
         preview.review_board(self.board, source, proposed, blockers.clone())?;
         let mut evidence = json!({
             "board":self.board, "applicable":!blocked,"blockers":blockers,
+            "courtyard_review":crate::tools::layout::courtyard_review(
+                proposed,board(proposed,self.board)?,Some((before,board(before,self.board)?))
+            ),
             "legend_placements":self.legend,
             "regions":self.regions,"new_devices":self.new_devices,"changed_traces":traces,
             "unrouted_after":opened,"validation":validation,

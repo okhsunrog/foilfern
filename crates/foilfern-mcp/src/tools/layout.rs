@@ -785,6 +785,94 @@ pub(crate) fn air_wires_json_with_fill(
     air_wires
 }
 
+/// A supplemental review, kept separate from upstream rule approvals.
+/// An overlap of two courtyards alone need not imply a body collision.
+pub(crate) fn courtyard_review(
+    project: &Project,
+    board: &Board,
+    before: Option<(&Project, &Board)>,
+) -> Value {
+    use foilfern_editor::courtyard::CourtyardReview;
+    let review = match CourtyardReview::inspect(project, board) {
+        Ok(v) => v,
+        Err(e) => return json!({"complete":false,"error":e.to_string()}),
+    };
+    let previous = if !review.overlaps.is_empty() {
+        before.map(|(p, b)| CourtyardReview::inspect(p, b))
+    } else {
+        None
+    };
+    let mut new_pairs = 0;
+    let pairs: Vec<_> = review
+        .overlaps
+        .iter()
+        .map(|(key, extent)| {
+            let introduced = previous.as_ref().and_then(|v| {
+                let earlier = v.as_ref().ok()?;
+                if earlier.overlaps.contains_key(key) {
+                    Some(false)
+                } else if earlier.truncated {
+                    None
+                } else {
+                    Some(true)
+                }
+            });
+            if introduced == Some(true) {
+                new_pairs += 1;
+            }
+            json!({
+                "layer":key.layer.id(),
+                "devices":key.devices,
+                "designators":key.devices.map(|id|resolve::designator(project,id)),
+                "bounds_mm":extent.map(views::point),
+                "introduced":introduced,
+            })
+        })
+        .collect();
+    let mut result = json!({
+        "complete":!review.truncated && review.missing.is_empty(),
+        "truncated":review.truncated,
+        "pairs":pairs,
+        "missing_count":review.missing.len(),
+        "missing":review.missing.iter().take(24).map(|id|resolve::designator(project,*id)).collect::<Vec<_>>(),
+    });
+    if before.is_some() {
+        result["introduced_count"] = json!(new_pairs);
+        if let Some(old) = previous {
+            match old {
+                Ok(r) if r.truncated => result["introduced_count"] = Value::Null,
+                Err(e) => {
+                    result["introduced_count"] = Value::Null;
+                    result["baseline_error"] = json!(e.to_string());
+                }
+                _ => {}
+            }
+        }
+        if review.truncated {
+            result["introduced_count"] = Value::Null;
+        }
+    }
+    result
+}
+
+pub(crate) fn with_courtyard_warnings(mut output: ToolOutput) -> ToolOutput {
+    let check = if output.result.get("board_layout").is_some() {
+        &output.result["board_layout"]["courtyard_review"]
+    } else {
+        &output.result["courtyard_review"]
+    };
+    if check.get("error").is_some() {
+        output =
+            output.warn("Could not check the footprint courtyards. See courtyard_review.error.");
+    } else if check["pairs"]
+        .as_array()
+        .is_some_and(|pairs| !pairs.is_empty())
+    {
+        output=output.warn("Overlapping footprint courtyards. Inspect courtyard_review.pairs for devices, side and bounds. Separate from native DRC.");
+    }
+    output
+}
+
 /// `board_get`.
 pub fn board_get(session: &Session, args: BoardGetArgs) -> ToolResult<ToolOutput> {
     let p = session.project()?.project();
@@ -899,6 +987,7 @@ pub fn board_get(session: &Session, args: BoardGetArgs) -> ToolResult<ToolOutput
             "other_polygons": polygons.len(),
             "polygons": polygons,
             "devices": devices,
+            "courtyard_review":courtyard_review(p,b,None),
             "traces": traces,
             "vias": vias,
             "planes": planes,
@@ -908,6 +997,7 @@ pub fn board_get(session: &Session, args: BoardGetArgs) -> ToolResult<ToolOutput
             "stroke_texts": b.stroke_texts().len(),
         }),
     )
+    .map(with_courtyard_warnings)
 }
 
 #[cfg(test)]

@@ -66,6 +66,66 @@ fn board_value(session: &Session) -> Value {
 }
 
 #[test]
+fn courtyard_review_distinguishes_clearance_from_body_and_copper_conflicts() {
+    use foilfern_mcp::tools::{design, layout};
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let read = |s: &Session| {
+        layout::board_get(s, Default::default()).unwrap().result["courtyard_review"].clone()
+    };
+    assert_eq!(read(&session)["pairs"], json!([]));
+    // At 90 degrees the 0805 courtyards are 1.75 mm wide, the bodies
+    // 1.25 mm. A 1.7 mm pitch gives a 0.05 mm overlap of courtyards only.
+    let preview = |s: &mut Session, x: f64, previous: f64| {
+        design::preview(s,args(json!({
+        "version":1,"include_images":false,"board_layout":{"placements":{
+            "R2":{"position":{"x":x,"y":10.0},"expected":{"position":{"x":previous,"y":10.0}}}
+        }}
+    }))).unwrap().result["board_layout"].clone()
+    };
+    let edge = preview(&mut session, 6.75, 15.0);
+    assert_eq!(edge["courtyard_review"]["pairs"], json!([]));
+    let planned = preview(&mut session, 6.7, 15.0);
+    assert_eq!(planned["applicable"], true, "{planned}");
+    let report = &planned["courtyard_review"];
+    assert_eq!(report["introduced_count"], 1, "{report}");
+    assert_eq!(report["pairs"][0]["layer"], "top_courtyard");
+    assert_eq!(report["pairs"][0]["introduced"], true);
+    assert_eq!(read(&session)["pairs"], json!([]));
+    let move_to = |s: &mut Session, side: &str| {
+        board_edit::device_place(
+            s,
+            args(json!({
+                "component":"R2","position":{"x":6.7,"y":10.0},"side":side
+            })),
+        )
+        .unwrap()
+        .result
+    };
+    let moved = move_to(&mut session, "top");
+    let live = read(&session);
+    assert_eq!(moved["courtyard_review"], live);
+    let mut refs = live["pairs"][0]["designators"].as_array().unwrap().clone();
+    refs.sort_by_key(Value::to_string);
+    assert_eq!(refs, [json!("R1"), json!("R2")]);
+    assert_eq!(
+        live["pairs"][0]["bounds_mm"],
+        json!([
+            {"x":5.825,"y":8.4},{"x":5.875,"y":11.6}
+        ])
+    );
+    let inherited = preview(&mut session, 6.65, 6.7);
+    assert_eq!(inherited["courtyard_review"]["introduced_count"], 0);
+    assert_eq!(
+        inherited["courtyard_review"]["pairs"][0]["introduced"],
+        false
+    );
+    move_to(&mut session, "bottom");
+    assert_eq!(read(&session)["pairs"], json!([]));
+}
+
+#[test]
 fn segment_widths_follow_path_order_through_apply_reopen_and_undo() {
     use foilfern_mcp::tools::layout::board_get;
     let temp = tempfile::tempdir().unwrap();

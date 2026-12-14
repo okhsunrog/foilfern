@@ -620,6 +620,21 @@ rotations in `design_preview` under `board_layout.placements`. A placement
 can also be relative to a device pad. Review the result and use `design_apply`
 to commit it. For one device, use `device_place`.
 
+Inspect `courtyard_review` in `board_get` and `device_place`, or under
+`board_layout` in a design preview. The review tests the positive-area
+intersection of actual courtyard polygons and circles on the same board
+side. It uses the board geometry arc tolerance. Touching edges are allowed.
+Each pair includes component IDs, designators, the physical courtyard
+layer and the overlap bounds in mm. Previews distinguish new pairs from
+inherited ones with `introduced` and `introduced_count`. A null value means
+the comparison is unavailable. A missing courtyard is reported separately
+from an overlap. No body rectangle is substituted.
+
+The report caps pairs at 128 and samples up to 24 missing courtyards.
+Check `complete`, `missing_count`, `truncated` and any `error` before using
+an empty list. A courtyard-to-courtyard overlap is advisory. Native DRC
+and apply checks still enforce the body-to-courtyard rules separately.
+
 New placements through either path share the editor's bounded search for
 silkscreen text at the final device pose. Clear text stays in place.
 For blocked text the search tries 32 translations without resizing, rotating or changing layers.

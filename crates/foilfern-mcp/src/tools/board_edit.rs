@@ -635,6 +635,7 @@ pub fn device_place(session: &mut Session, args: DevicePlaceArgs) -> ToolResult<
         .device(component)
         .ok_or_else(|| ToolError::internal("the device is missing after placing it"))?;
     let mut result = device_json(p, b, device, args.include_pads.unwrap_or(true))?;
+    result["courtyard_review"] = super::layout::courtyard_review(p, b, None);
     if existing.is_none() {
         result["initial_legend"] = initial_legend_json(p, &done.value)?;
     }
@@ -2122,6 +2123,7 @@ pub(crate) fn initial_legend_json(
 }
 
 pub(crate) fn initial_legend_outcome(output: ToolOutput) -> ToolOutput {
+    let output = super::layout::with_courtyard_warnings(output);
     if output.result["initial_legend"]["has_unresolved"] == true
         || output.result["board_layout"]["initial_legend"]["has_unresolved"] == true
     {

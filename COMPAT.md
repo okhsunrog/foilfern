@@ -750,6 +750,11 @@ Rendering only; no file is affected.
 
 ## project/board/drc
 
+- **Placement review** additionally reports footprints whose courtyard
+  areas overlap on the same side, including circular courtyards. Upstream
+  DRC checks package outlines against other courtyards. The additional
+  review lives outside the native DRC messages, approval IDs and files.
+
 - **Exact DRC copper geometry:** DRC uses one rational boolean implementation
   (`dashu-ratio`) for copper/stopmask aggregation and the checks consuming those
   regions: copper clearances, hole clearances, annular coverage and cutout

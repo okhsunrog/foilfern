@@ -41,6 +41,7 @@
 
 pub mod board_requirements;
 pub mod commands;
+pub mod courtyard;
 pub mod design_preview;
 mod editor;
 mod error;
