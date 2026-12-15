@@ -121,7 +121,7 @@ pub fn error_result(error: &ToolError, revision: Option<u64>) -> CallToolResult 
     result.structured_content = Some(json!({
         "outcome": Outcome::Failed,
         "revision": revision,
-        "error": { "kind": error.kind, "message": error.message },
+        "error": error,
     }));
     result
 }

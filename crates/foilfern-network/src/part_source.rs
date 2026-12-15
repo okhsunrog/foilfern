@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::NetworkAccessManager;
 
+mod gate;
 mod model;
 mod mpn;
 pub use model::StepAsset;
@@ -43,6 +44,19 @@ pub enum Error {
     /// A snapshot was requested offline but is absent.
     #[error("No cached source for {0}; offline acquisition cannot fetch it.")]
     Offline(String),
+    /// A throttling response with a bounded inline retry exhausted or deferred.
+    #[error(
+        "Supplier returned HTTP {status}. Retry missing items after {retry_after_seconds} seconds. Cached items remain available."
+    )]
+    RateLimited {
+        status: u16,
+        retry_after_seconds: u64,
+    },
+    /// The server refused this request without a Retry-After hint.
+    #[error(
+        "Supplier denied access (HTTP 403). Uncached requests to this service are paused locally for {retry_after_seconds} seconds. Check access before retrying."
+    )]
+    Denied { retry_after_seconds: u64 },
     /// HTTP, TLS or timeout failure.
     #[error(transparent)]
     Http(#[from] reqwest::Error),
@@ -110,6 +124,9 @@ pub struct EasyEdaProvider {
     base: reqwest::Url,
     model_base: reqwest::Url,
     search_base: reqwest::Url,
+    source_gate: gate::Gate,
+    model_gate: gate::Gate,
+    search_gate: gate::Gate,
 }
 
 impl EasyEdaProvider {
@@ -127,6 +144,9 @@ impl EasyEdaProvider {
         Ok(Self {
             manager,
             base,
+            source_gate: gate::Gate::default(),
+            model_gate: gate::Gate::default(),
+            search_gate: gate::Gate::default(),
             model_base: reqwest::Url::parse("https://modules.easyeda.com/")
                 .map_err(|e| Error::Invalid(e.to_string()))?,
             search_base: reqwest::Url::parse("https://jlcsearch.tscircuit.com/")
@@ -168,14 +188,16 @@ impl EasyEdaProvider {
             }
         }
         let url = self.url(&lcsc)?;
-        let bytes = fetch(
-            &self.manager,
-            url.clone(),
-            self.base.as_str(),
-            MAX_SOURCE_BYTES,
-            cancel.clone(),
-        )
-        .await?;
+        let bytes = self
+            .source_gate
+            .fetch(
+                &self.manager,
+                url.clone(),
+                self.base.as_str(),
+                MAX_SOURCE_BYTES,
+                cancel.clone(),
+            )
+            .await?;
         let hash = hex::encode(Sha256::digest(&bytes));
         let changed_from = cached
             .as_ref()
@@ -331,35 +353,43 @@ pub(crate) async fn fetch(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let request = manager
+    tokio::select! {
+        _=cancel.cancelled()=> Err(Error::Cancelled),
+        result=async{read_body(request(manager,url,referer).send().await?,limit).await}=>result,
+    }
+}
+
+fn request(
+    manager: &NetworkAccessManager,
+    url: reqwest::Url,
+    referer: &str,
+) -> reqwest::RequestBuilder {
+    manager
         .client()
         .get(url)
         .header("Referer", referer)
-        .timeout(Duration::from_secs(30));
-    let fetch = async {
-        let response = request.send().await?.error_for_status()?;
-        if response.content_length().is_some_and(|n| n > limit as u64) {
+        .timeout(Duration::from_secs(30))
+}
+
+async fn read_body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, Error> {
+    let response = response.error_for_status()?;
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(Error::Invalid(format!(
+            "Asset exceeds its {limit}-byte limit."
+        )));
+    }
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if chunk.len() > limit.saturating_sub(bytes.len()) {
             return Err(Error::Invalid(format!(
                 "Asset exceeds its {limit}-byte limit."
             )));
         }
-        let mut stream = response.bytes_stream();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            if chunk.len() > limit.saturating_sub(bytes.len()) {
-                return Err(Error::Invalid(format!(
-                    "Asset exceeds its {limit}-byte limit."
-                )));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
-    };
-    tokio::select! {
-        _ = cancel.cancelled() => Err(Error::Cancelled),
-        result = fetch => result,
+        bytes.extend_from_slice(&chunk);
     }
+    Ok(bytes)
 }
 
 pub(crate) async fn publish(

@@ -375,3 +375,152 @@ async fn unresolved_mpn_exposes_bounded_hints_without_selecting_or_caching_them(
         Err(Error::Offline(_))
     ));
 }
+
+#[tokio::test]
+async fn supplier_throttling_blocks_queued_requests_without_blocking_cache() {
+    let server = MockServer::start().await;
+    let cache = tempfile::tempdir().unwrap();
+    let provider = EasyEdaProvider::with_base(super::nam(), &server.uri()).unwrap();
+    mount(&server, response("TEST", "C8734")).await;
+    provider
+        .acquire(
+            "C8734",
+            cache.path(),
+            CachePolicy::PreferCache,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    server.reset().await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "120"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let other = provider.clone();
+    let (a, b) = tokio::join!(
+        provider.acquire(
+            "C8735",
+            cache.path(),
+            CachePolicy::PreferCache,
+            Default::default()
+        ),
+        other.acquire(
+            "C8736",
+            cache.path(),
+            CachePolicy::PreferCache,
+            Default::default()
+        )
+    );
+    for err in [a.unwrap_err(), b.unwrap_err()] {
+        assert!(matches!(
+            err,
+            Error::RateLimited {
+                status: 429,
+                retry_after_seconds: 1..=120
+            }
+        ));
+    }
+    assert!(
+        other
+            .acquire(
+                "C8734",
+                cache.path(),
+                CachePolicy::PreferCache,
+                Default::default()
+            )
+            .await
+            .unwrap()
+            .from_cache
+    );
+    assert!(matches!(
+        other
+            .acquire(
+                "C8736",
+                cache.path(),
+                CachePolicy::Offline,
+                Default::default()
+            )
+            .await,
+        Err(Error::Offline(_))
+    ));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn rate_limit_retries_once_but_plain_forbidden_is_not_replayed() {
+    let server = MockServer::start().await;
+    let cache = tempfile::tempdir().unwrap();
+    let provider = EasyEdaProvider::with_base(super::nam(), &server.uri()).unwrap();
+    Mock::given(path("/api/products/C8734/components"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    mount(&server, response("RETRY", "C8734")).await;
+    let acquired = provider
+        .acquire(
+            "C8734",
+            cache.path(),
+            CachePolicy::PreferCache,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acquired.mpn, "RETRY");
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    server.reset().await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(2)
+        .mount(&server)
+        .await;
+    assert!(
+        matches!(provider.acquire("C8735",cache.path(),CachePolicy::Refresh,Default::default()).await,
+        Err(Error::Http(e)) if e.status()==Some(reqwest::StatusCode::FORBIDDEN))
+    );
+    for id in ["C8736", "C8737"] {
+        assert!(matches!(
+            provider
+                .acquire(id, cache.path(), CachePolicy::Refresh, Default::default())
+                .await,
+            Err(Error::Denied { .. })
+        ));
+    }
+}
+
+#[tokio::test]
+async fn cancelled_wait_preserves_the_provider_pause() {
+    let server = MockServer::start().await;
+    let cache = tempfile::tempdir().unwrap();
+    let provider = EasyEdaProvider::with_base(super::nam(), &server.uri()).unwrap();
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(403).insert_header("Retry-After", "2"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cancel = CancellationToken::new();
+    let delayed = provider.acquire("C8734", cache.path(), CachePolicy::Refresh, cancel.clone());
+    let interruption = async {
+        while server.received_requests().await.unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        cancel.cancel();
+    };
+    let (res, ()) = tokio::join!(delayed, interruption);
+    assert!(matches!(res, Err(Error::Cancelled)));
+    let second = provider
+        .acquire(
+            "C8735",
+            cache.path(),
+            CachePolicy::Refresh,
+            Default::default(),
+        )
+        .await;
+    assert!(matches!(
+        second,
+        Err(Error::RateLimited { status: 403, .. })
+    ));
+}

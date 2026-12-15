@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    CachePolicy, EasyEdaProvider, Error, PartSource, canonical_lcsc, fetch, publish, read_current,
+    CachePolicy, EasyEdaProvider, Error, PartSource, canonical_lcsc, publish, read_current,
 };
 
 const MAX_SEARCH_BYTES: usize = 4 * 1024 * 1024;
@@ -188,14 +188,16 @@ impl EasyEdaProvider {
                 if matches!(policy, CachePolicy::Offline) {
                     return Err(Error::Offline(mpn.into()));
                 }
-                let bytes = fetch(
-                    &self.manager,
-                    url.clone(),
-                    self.search_base.as_str(),
-                    MAX_SEARCH_BYTES,
-                    cancel.clone(),
-                )
-                .await?;
+                let bytes = self
+                    .search_gate
+                    .fetch(
+                        &self.manager,
+                        url.clone(),
+                        self.search_base.as_str(),
+                        MAX_SEARCH_BYTES,
+                        cancel.clone(),
+                    )
+                    .await?;
                 (hex::encode(Sha256::digest(&bytes)), bytes, false)
             };
         let value = serde_json::from_slice(&bytes)?;

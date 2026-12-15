@@ -96,6 +96,7 @@ pub(crate) struct Batch {
     sources: Vec<Source>,
     pending: Vec<Source>,
     supplier: ImportTarget,
+    provider: ToolResult<foilfern_network::part_source::EasyEdaProvider>,
     kicad: official::OfficialTarget,
     results: BTreeMap<Source, ToolResult<Value>>,
 }
@@ -154,6 +155,7 @@ impl Batch {
             sources,
             pending,
             supplier: super::target(session)?,
+            provider: super::provider(),
             kicad: official::target(session)?,
             results: BTreeMap::new(),
         })
@@ -167,10 +169,11 @@ impl Batch {
         let mut jobs = JoinSet::new();
         for (index, source) in self.pending.drain(..self.pending.len().min(4)).enumerate() {
             let target = self.supplier.clone();
+            let provider = self.provider.clone();
             let kicad = self.kicad.clone();
             let cache = self.args.cache;
             jobs.spawn(async move {
-                let item = prepare(&source, target, kicad, cache).await;
+                let item = prepare(&source, target, kicad, cache, provider).await;
                 (index, source, item)
             });
         }
@@ -260,7 +263,7 @@ impl Batch {
             {
                 Ok(value) => value.clone(),
                 Err(error) => {
-                    json!({"outcome":"failed","error":{"kind":error.kind.as_str(),"message":error.message}})
+                    json!({"outcome":"failed","error":error})
                 }
             };
             if self.docs.is_some() {
@@ -358,6 +361,7 @@ async fn prepare(
     target: ImportTarget,
     kicad: official::OfficialTarget,
     cache: PartCache,
+    provider: ToolResult<foilfern_network::part_source::EasyEdaProvider>,
 ) -> ToolResult<Prepared> {
     match source {
         Source::Native(name) => Ok(Prepared::Native(name.clone())),
@@ -399,7 +403,7 @@ async fn prepare(
                 expected_source_sha256: None,
                 expected_model_sha256: None,
             };
-            let provider = super::provider()?;
+            let provider = provider?;
             let acquired = if let Source::Mpn(mpn) = source {
                 use foilfern_network::part_source::MpnLookup;
                 let path = target.cache.as_path();
@@ -416,7 +420,7 @@ async fn prepare(
                         let err = super::source_error(error);
                         return Ok(Prepared::Unresolved(json!({
                             "source":"easyeda","mpn":mpn,"outcome":"failed",
-                            "error":{"kind":err.kind.as_str(),"message":err.message},
+                            "error":err,
                             "candidates":candidates,"more_candidates":more
                         })));
                     }

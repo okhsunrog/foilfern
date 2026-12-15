@@ -121,16 +121,40 @@ pub fn provider() -> ToolResult<EasyEdaProvider> {
 
 fn source_error(error: foilfern_network::part_source::Error) -> ToolError {
     use foilfern_network::part_source::Error;
+    let mut retry_after_seconds = None;
     let kind = match &error {
+        Error::RateLimited {
+            retry_after_seconds: seconds,
+            ..
+        } => {
+            retry_after_seconds = Some(*seconds);
+            ErrorKind::RateLimited
+        }
+        Error::Denied {
+            retry_after_seconds: seconds,
+        } => {
+            retry_after_seconds = Some(*seconds);
+            ErrorKind::Network
+        }
         Error::Invalid(_) | Error::Json(_) => ErrorKind::InvalidArgument,
         Error::Offline(_) | Error::NoMatch(_) => ErrorKind::NotFound,
         Error::Ambiguous { .. } => ErrorKind::Conflict,
         Error::Cancelled => ErrorKind::Cancelled,
         Error::Io(_) | Error::File(_) => ErrorKind::Io,
         Error::Worker(_) => ErrorKind::Internal,
+        Error::Http(e) if e.status().is_some_and(|s| s.as_u16() == 403) => {
+            return ToolError::new(
+                ErrorKind::Network,
+                format!(
+                    "The supplier denied access (HTTP 403) without a retry hint. Check access before retrying. {error}"
+                ),
+            );
+        }
         Error::Http(_) => ErrorKind::Network,
     };
-    ToolError::new(kind, error.to_string())
+    let mut out = ToolError::new(kind, error.to_string());
+    out.retry_after_seconds = retry_after_seconds;
+    out
 }
 
 /// Downloads outside the session lock. The provider parameter permits local

@@ -70,7 +70,21 @@ pub fn provider() -> ToolResult<OfficialKiCad> {
 }
 
 fn source_error(error: SourceError) -> ToolError {
+    let mut retry_after_seconds = None;
     let kind = match &error {
+        SourceError::RateLimited {
+            retry_after_seconds: seconds,
+            ..
+        } => {
+            retry_after_seconds = Some(*seconds);
+            ErrorKind::RateLimited
+        }
+        SourceError::Denied {
+            retry_after_seconds: seconds,
+        } => {
+            retry_after_seconds = Some(*seconds);
+            ErrorKind::Network
+        }
         SourceError::Http(error) if error.status().is_some_and(|status| status.as_u16() == 404) => {
             ErrorKind::NotFound
         }
@@ -82,7 +96,9 @@ fn source_error(error: SourceError) -> ToolError {
         SourceError::Ambiguous { .. } => ErrorKind::Conflict,
         SourceError::Invalid(_) | SourceError::Json(_) => ErrorKind::InvalidArgument,
     };
-    ToolError::new(kind, error.to_string())
+    let mut out = ToolError::new(kind, error.to_string());
+    out.retry_after_seconds = retry_after_seconds;
+    out
 }
 
 fn missing(error: &SourceError) -> bool {

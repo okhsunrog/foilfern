@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
-use super::{CachePolicy, EasyEdaProvider, Error, fetch, publish, read_current};
+use super::{CachePolicy, EasyEdaProvider, Error, publish, read_current};
 
 const MAX_MODEL_BYTES: usize = 128 * 1024 * 1024;
 
@@ -79,14 +79,16 @@ impl EasyEdaProvider {
                 if matches!(policy, CachePolicy::Offline) {
                     return Err(Error::Offline(uuid));
                 }
-                let bytes = fetch(
-                    &self.manager,
-                    url.clone(),
-                    self.base.as_str(),
-                    MAX_MODEL_BYTES,
-                    cancel.clone(),
-                )
-                .await?;
+                let bytes = self
+                    .model_gate
+                    .fetch(
+                        &self.manager,
+                        url.clone(),
+                        self.base.as_str(),
+                        MAX_MODEL_BYTES,
+                        cancel.clone(),
+                    )
+                    .await?;
                 let hash = hex::encode(Sha256::digest(&bytes));
                 let changed = cached.map(|(old, _)| old).filter(|old| old != &hash);
                 (hash, bytes, false, changed)

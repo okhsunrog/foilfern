@@ -33,6 +33,8 @@ pub enum ErrorKind {
     Io,
     /// A network request failed.
     Network,
+    /// A remote service asked the client to retry later.
+    RateLimited,
     /// Unexpected internal failure.
     Internal,
     /// The requested feature or backend is not available in this build
@@ -59,6 +61,7 @@ impl ErrorKind {
             Self::NoWorkspace => "no_workspace",
             Self::Io => "io",
             Self::Network => "network",
+            Self::RateLimited => "rate_limited",
             Self::Internal => "internal",
             Self::NotAvailable => "not_available",
             Self::Refused => "refused",
@@ -75,13 +78,16 @@ impl std::fmt::Display for ErrorKind {
 }
 
 /// A failed tool call: stable kind plus message.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
 #[error("{kind}: {message}")]
 pub struct ToolError {
     /// The stable kind.
     pub kind: ErrorKind,
     /// The message (upstream message for core errors).
     pub message: String,
+    /// Optional waiting time, in seconds, for a deferred network request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_seconds: Option<u64>,
 }
 
 /// Result type of the tool implementations.
@@ -93,6 +99,7 @@ impl ToolError {
         Self {
             kind,
             message: message.into(),
+            retry_after_seconds: None,
         }
     }
 

@@ -3287,6 +3287,10 @@ status, which can remain `needs_ocr` after a successful view. Use
 ### API 73 — exact acquisition in batches
 
 `parts_acquire` takes 1–64 rows and a shared `cache` policy as in `part_import`.
+Uncached supplier calls are paced within the batch. HTTP 429 or a 403
+with `Retry-After` allows one short retry. A deferred row reports
+`error.kind: "rate_limited"` and `error.retry_after_seconds`. Two consecutive
+plain 403 denials pause that service locally. Offline hits remain usable.
 
 ```json
 {"parts":[
