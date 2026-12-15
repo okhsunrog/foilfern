@@ -1495,3 +1495,44 @@ fn unconnected_fine_pitch_pads_have_the_same_clearance_as_connected_pads() {
     p.obstacles[0].clearance = Some(Length::new(200_001));
     assert!(!route(&p).unwrap().is_complete());
 }
+
+// A 0.61 mm slot is legal for 0.20 mm copper with 0.20 mm clearance.
+// The coarse raster reserves more than the remaining 5 microns per side.
+#[test]
+fn exact_edges_recover_a_narrow_slot_without_relaxing_the_rule() {
+    let slot = |half_gap: f64| {
+        let mut p = RoutingProblem::new(
+            rect_outline(8., 6.),
+            vec![Layer::TOP_COPPER],
+            RoutingRules {
+                trace_width: pos(0.2),
+                grid_pitch: Some(pos(0.1)),
+                max_rip_ups: 0,
+                ..Default::default()
+            },
+        );
+        let a = smd(&mut p, net(1), 1., 3., 0.6, 0.6);
+        let b = smd(&mut p, net(1), 7., 3., 0.6, 0.6);
+        p.connect(a, b);
+        for y in [1.5 - half_gap / 2., 4.5 + half_gap / 2.] {
+            p.obstacles.push(Obstacle::keepout(
+                Shape::rect(pt(4., y), mm(2.), mm(3. - half_gap)),
+                LayerScope::All,
+            ));
+        }
+        p
+    };
+    let mut p = slot(0.305);
+    let coarse = route(&p).unwrap();
+    assert!(!coarse.is_complete());
+    assert_eq!(coarse.stats.edge_checks, 0);
+    p.rules.negotiated = true;
+    let r = route(&p).unwrap();
+    assert!(r.is_complete(), "{r:?}");
+    assert_eq!(r.stats.edge_recoveries, 1);
+    assert!(r.stats.edge_checks > 0);
+    assert_clean(&p, &r);
+    let mut narrow = slot(0.299);
+    narrow.rules.negotiated = true;
+    assert!(!route(&narrow).unwrap().is_complete());
+}

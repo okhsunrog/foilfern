@@ -103,6 +103,41 @@ impl Router<'_> {
         ControlFlow::Continue(())
     }
 
+    /// Keep every accepted connection. Only reconsider missing requests
+    /// with exact edges, in the same priority order as negotiation.
+    pub(super) fn finish_edges(
+        &mut self,
+        failures: &mut [AttemptFailures],
+        progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
+        stop: &dyn Fn() -> bool,
+    ) -> ControlFlow<()> {
+        let mut pending = self.missing();
+        if pending.is_empty() {
+            return ControlFlow::Continue(());
+        }
+        pending.sort_by_key(|&w| !self.is_critical(self.wires[w].net));
+        self.exact_edges = true;
+        self.trace_maps.clear();
+        for w in pending.into_iter().take(MAX_TRIALS) {
+            if self.is_connected(w) {
+                continue;
+            }
+            if stop() {
+                return ControlFlow::Break(());
+            }
+            self.report(progress)?;
+            match self.try_route(w, false, &mut Vec::new(), stop).0 {
+                Ok(()) => {
+                    failures[w] = AttemptFailures::default();
+                    self.stats.edge_recoveries += 1;
+                }
+                Err(UnroutedReason::Cancelled) => return ControlFlow::Break(()),
+                Err(_) => {}
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
     /// Pin each successful replacement until the other affected pairs have
     /// been restored. Never reset the caller's rip-up counts between trials.
     fn restore_neighborhood(

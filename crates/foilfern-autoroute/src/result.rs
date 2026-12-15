@@ -148,6 +148,12 @@ pub struct RoutingStats {
     pub air_wires: usize,
     /// Number of path searches.
     pub searches: usize,
+    /// Exact tests on the boundary of the conservative grid.
+    pub edge_checks: usize,
+    /// Previously tested edges reused within a search.
+    pub edge_cache_hits: usize,
+    /// Residual requests closed using exact edge checks.
+    pub edge_recoveries: usize,
     /// Strict fallback searches using obstacle-aware distances.
     pub detour_searches: usize,
     /// Isolated pad-exit searches against the original geometry.

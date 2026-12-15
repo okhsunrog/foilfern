@@ -363,6 +363,12 @@ fn trace_width_profile(
 pub struct RoutingEffort {
     pub searches: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
+    pub edge_checks: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub edge_cache_hits: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub edge_recoveries: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub detour_searches: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub exit_probes: usize,
@@ -506,6 +512,9 @@ impl Autoroute {
             grid_pitch: result.stats.grid_pitch,
             effort: RoutingEffort {
                 searches: result.stats.searches,
+                edge_checks: result.stats.edge_checks,
+                edge_cache_hits: result.stats.edge_cache_hits,
+                edge_recoveries: result.stats.edge_recoveries,
                 detour_searches: result.stats.detour_searches,
                 exit_probes: result.stats.exit_probes,
                 exit_retries: result.stats.exit_retries,

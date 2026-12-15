@@ -192,6 +192,10 @@ impl Grid {
 pub(crate) struct Layered {
     pub fixed: Vec<u32>,
     pub routes: Vec<u32>,
+    /// Optional conservative occupancy of both kinds of copper. This
+    /// only decides when exact proof is needed. A stale mark after a
+    /// removal causes one extra geometry check, never a blocked move.
+    pub guard: Vec<u32>,
 }
 
 impl Layered {
@@ -199,6 +203,33 @@ impl Layered {
         Self {
             fixed: vec![FREE; len],
             routes: vec![FREE; len],
+            guard: Vec::new(),
+        }
+    }
+}
+
+impl Layered {
+    pub fn mark_trace(
+        &mut self,
+        grid: &Grid,
+        bits: &[u64],
+        item: &Item,
+        half_width: f64,
+        clearance: f64,
+    ) {
+        let map = if item.route.is_some() {
+            &mut self.routes
+        } else {
+            &mut self.fixed
+        };
+        if self.guard.is_empty() {
+            rasterize_trace_item(grid, map, bits, item, half_width, clearance);
+        } else if let Some(keep) = item.trace_keep(clearance) {
+            rasterize_trace_item(grid, &mut self.guard, bits, item, half_width, clearance);
+            // The centre map is a necessary condition. A step through
+            // the guard always gets the full segment test before use.
+            let d = (keep + half_width - item.trace_margin - 1.).max(0.);
+            mark_layers(grid, map, bits, item, d);
         }
     }
 }
@@ -217,6 +248,10 @@ pub(crate) fn rasterize_trace_item(
         return;
     };
     let d = grid.trace_distance(keep, half_width);
+    mark_layers(grid, map, layer_bits, item, d);
+}
+
+fn mark_layers(grid: &Grid, map: &mut [u32], layer_bits: &[u64], item: &Item, d: f64) {
     let owner = owner_of(item.net);
     for (l, bit) in layer_bits.iter().enumerate() {
         if item.layers & bit != 0 {

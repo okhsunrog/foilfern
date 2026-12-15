@@ -1532,6 +1532,15 @@ this permission. Nonzero `effort.negotiation_trials`,
 trials, retained repairs and additional links respectively. Inspect the
 post-fill result even when every selected request succeeded.
 
+A final strict pass in negotiated mode revisits at most 24 remaining
+pairs, in priority order, without displacing any copper. The fast raster
+proves most movements clear. Near an inflated obstacle boundary, the
+search checks the actual segment including diagonal crossings. A cache
+shares each result with the opposite direction and the reverse connectivity
+probe. The lifetime is one search on immutable geometry. Nonzero
+`effort.edge_checks`, `effort.edge_cache_hits` and `effort.edge_recoveries`
+report geometry tests, reuses and connections added in this pass.
+
 The reported copper margin belongs to the conservative grid. At pads
 with no interior entry the router can extend a checked lead up to twelve
 grid steps beyond the land. A known axis-aligned pad envelope or an

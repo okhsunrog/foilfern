@@ -343,6 +343,12 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 ## Routing and measurements available now
 
+- Negotiated routing checks ambiguous grid edges exactly in a final
+  strict pass. The [search cache](../crates/foilfern-autoroute/src/search/edges.rs)
+  shares forward and reverse steps within one immutable attempt.
+  The three full-board controls kept the same copper and open counts in
+  the first comparison. The narrow-slot regression exercises a recovery.
+
 - The [Cheap FOCer 2 holdout](benchmarks/cheap-focer-2/README.md)
   compares the frozen router with both Backplane paths and tscircuit.
   Foilfern reached 378/395 on the common empty-board control. A separate

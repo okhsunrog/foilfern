@@ -131,6 +131,7 @@ pub(crate) struct Router<'p> {
     items: Items,
     trace_maps: BTreeMap<(i64, Length), Layered>,
     edge_count: usize,
+    exact_edges: bool,
     via_maps: BTreeMap<Length, Layered>,
     search: Search,
     congestion: Option<Congestion>,
@@ -527,6 +528,7 @@ impl<'p> Router<'p> {
             items,
             trace_maps: BTreeMap::new(),
             edge_count,
+            exact_edges: false,
             via_maps: BTreeMap::new(),
             search: Search::default(),
             congestion: None,
@@ -582,20 +584,11 @@ impl<'p> Router<'p> {
                     .block_outside_region(layer, region, Length::new(h + 1));
             }
         }
+        if self.exact_edges {
+            map.guard = vec![0; map.fixed.len()];
+        }
         for item in self.items.iter() {
-            let target = if item.route.is_some() {
-                &mut map.routes
-            } else {
-                &mut map.fixed
-            };
-            rasterize_trace_item(
-                &self.grid,
-                target,
-                &self.layer_bits,
-                item,
-                h as f64,
-                nm(clearance),
-            );
+            map.mark_trace(&self.grid, &self.layer_bits, item, h as f64, nm(clearance));
         }
         if self.trace_maps.len() >= MAX_CACHED_MAPS {
             self.trace_maps.pop_first();
@@ -1187,6 +1180,9 @@ impl<'p> Router<'p> {
             }
         }
         let query = Query {
+            edges: self.exact_edges.then(|| {
+                crate::search::Edges::new(&map.guard, &self.items, &self.routing, wire.net, h)
+            }),
             grid: &self.grid,
             layers: self.routing.len(),
             via_layers: if via_layers.count_ones() > 1 {
@@ -1230,6 +1226,11 @@ impl<'p> Router<'p> {
         } else {
             result
         };
+        if let Some(edges) = &query.edges {
+            let (checked, reused) = edges.counts();
+            self.stats.edge_checks += checked;
+            self.stats.edge_cache_hits += reused;
+        }
         let found = match result {
             Ok(path) => path,
             Err(failure) => {
@@ -1539,9 +1540,8 @@ impl<'p> Router<'p> {
         let mut indices = Vec::new();
         for item in new_items {
             for (&(mh, clearance), map) in &mut self.trace_maps {
-                rasterize_trace_item(
+                map.mark_trace(
                     &self.grid,
-                    &mut map.routes,
                     &self.layer_bits,
                     &item,
                     mh as f64,
@@ -1636,14 +1636,7 @@ impl<'p> Router<'p> {
         }
         for item in self.items.iter().filter(|i| i.route.is_some()) {
             for (&(mh, clearance), map) in &mut self.trace_maps {
-                rasterize_trace_item(
-                    &self.grid,
-                    &mut map.routes,
-                    &self.layer_bits,
-                    item,
-                    mh as f64,
-                    nm(clearance),
-                );
+                map.mark_trace(&self.grid, &self.layer_bits, item, mh as f64, nm(clearance));
             }
             for (&clearance, map) in &mut self.via_maps {
                 rasterize_via_item(&self.grid, &mut map.routes, item, nm(clearance));
@@ -1888,7 +1881,8 @@ impl<'p> Router<'p> {
             }
         }
         if !cancelled && problem.rules.negotiated {
-            cancelled = self.negotiate(&mut failures, progress, stop).is_break();
+            cancelled = self.negotiate(&mut failures, progress, stop).is_break()
+                || self.finish_edges(&mut failures, progress, stop).is_break();
         }
         self.verify_all(&mut failures);
         (self.into_result(&failures, cancelled), cancelled)

@@ -256,6 +256,9 @@ impl Search {
         let mut effort = routing.effort;
         for trial in info.refill.iter().flat_map(|report| &report.trials) {
             effort.searches += trial.effort.searches;
+            effort.edge_checks += trial.effort.edge_checks;
+            effort.edge_cache_hits += trial.effort.edge_cache_hits;
+            effort.edge_recoveries += trial.effort.edge_recoveries;
             effort.detour_searches += trial.effort.detour_searches;
             effort.exit_probes += trial.effort.exit_probes;
             effort.exit_retries += trial.effort.exit_retries;

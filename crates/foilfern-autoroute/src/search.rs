@@ -30,6 +30,9 @@
 //! slower for the ~10⁵ states a search visits, and do not support multiple
 //! sources with initial costs.
 
+mod edges;
+use edges::Edge;
+pub(crate) use edges::Edges;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -77,6 +80,7 @@ pub(crate) const NEUTRAL: DirFactors = [100; 8];
 
 /// Everything a search needs besides the reusable buffers.
 pub(crate) struct Query<'a> {
+    pub edges: Option<Edges<'a>>,
     pub grid: &'a Grid,
     pub layers: usize,
     /// Routing layers reachable via a new via. Zero disables new vias.
@@ -132,15 +136,22 @@ impl Query<'_> {
         let cells = grid.cells();
         let (layer, cell) = (node / cells, node % cells);
         let (x, y) = ((cell % grid.nx) as i64, (cell / grid.nx) as i64);
-        let mut step = |to: usize, movement: u32, via| {
-            if self.trace_free(to) {
+        let mut step = |to: usize, movement: u32, dir: Option<usize>| {
+            let via = dir.is_none();
+            let free = self.trace_free(to);
+            let edge = match (&self.edges, dir) {
+                (Some(edges), Some(d)) if free => edges.edge(self, node, to, d),
+                _ => Edge::Clear,
+            };
+            if free && edge != Edge::Fixed && (self.soft || edge != Edge::Routed) {
                 visit(to, movement);
             } else {
                 blocked(BlockedStep {
                     from: node,
                     to,
                     via,
-                    generated: usable(self.trace_fixed[to], self.owner)
+                    generated: edge != Edge::Fixed
+                        && usable(self.trace_fixed[to], self.owner)
                         && self.within_region(to % cells, false),
                 });
             }
@@ -152,7 +163,7 @@ impl Query<'_> {
                 step(
                     layer * cells + y as usize * grid.nx + x as usize,
                     base * self.factors[layer][(dir + 4) % DIRS.len()] / 100,
-                    false,
+                    Some(dir),
                 );
             }
         }
@@ -164,7 +175,7 @@ impl Query<'_> {
         if fixed_clear && (self.soft || usable(self.via_routes[cell], self.owner)) {
             for other in 0..self.layers {
                 if other != layer && self.via_layers & (1 << other) != 0 {
-                    step(other * cells + cell, self.via_cost, true);
+                    step(other * cells + cell, self.via_cost, None);
                 }
             }
         } else {
@@ -641,7 +652,20 @@ impl Search {
                     continue;
                 }
                 let mut cost = if k % 2 == 0 { STEP } else { DIAG } * q.factors[layer][k] / 100;
-                if !usable(q.trace_routes[idx], q.owner) {
+                let mut routed = !usable(q.trace_routes[idx], q.owner);
+                if let Some(edges) = &q.edges
+                    && (!routed || q.soft)
+                {
+                    match edges.edge(q, node, idx, k) {
+                        Edge::Fixed => {
+                            record_block(idx, false, false);
+                            continue;
+                        }
+                        Edge::Routed => routed = true,
+                        Edge::Clear => {}
+                    }
+                }
+                if routed {
                     if !q.soft {
                         record_block(idx, false, true);
                         continue;
@@ -766,6 +790,7 @@ mod tests {
             fixed[i] = BLOCKED;
         }
         let mut query = Query {
+            edges: None,
             via_layers: 0,
             grid: &grid,
             layers: 1,
@@ -802,6 +827,7 @@ mod tests {
     fn bend_cost_can_favour_a_straight_entry_over_a_cheaper_bent_entry() {
         let grid = Grid::new(P::new(0, 0), P::new(4, 2), 1);
         let mut query = Query {
+            edges: None,
             via_layers: 0,
             grid: &grid,
             layers: 1,
@@ -834,6 +860,7 @@ mod tests {
     fn reverse_probe_requires_a_cut_at_every_possible_target() {
         let grid = Grid::new(P::new(0, 0), P::new(9, 0), 1);
         let mut query = Query {
+            edges: None,
             via_layers: 0,
             grid: &grid,
             layers: 1,
@@ -878,6 +905,7 @@ mod tests {
     fn reverse_probe_obeys_via_occupancy_and_layer_permissions() {
         let grid = Grid::new(P::new(0, 0), P::new(2, 0), 1);
         let mut query = Query {
+            edges: None,
             via_layers: 3,
             grid: &grid,
             layers: 2,
@@ -927,6 +955,7 @@ mod tests {
         let mut fixed = vec![FREE; 5000];
         fixed[1] = BLOCKED;
         let mut query = Query {
+            edges: None,
             via_layers: 0,
             grid: &grid,
             layers: 1,
@@ -962,6 +991,7 @@ mod tests {
     fn distinguishes_search_budget_from_exhausted_frontier() {
         let grid = Grid::new(P::new(0, 0), P::new(2, 0), 1);
         let mut query = Query {
+            edges: None,
             via_layers: 0,
             grid: &grid,
             layers: 1,
@@ -1022,6 +1052,7 @@ mod tests {
         let targets = HashMap::from([(node(8, 1) as u32, 0)]);
         let sources = [(node(2, 1) as u32, 0)];
         let mut query = Query {
+            edges: None,
             via_layers: 0,
             grid: &grid,
             layers: 1,
@@ -1088,6 +1119,7 @@ mod tests {
         routes[alternative] = 3;
         let vias = vec![FREE; grid.cells()];
         let mut query = Query {
+            edges: None,
             via_layers: 0,
             grid: &grid,
             layers: 1,
