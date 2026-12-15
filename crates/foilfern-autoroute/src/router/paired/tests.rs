@@ -367,5 +367,152 @@ fn aligned_pin_rows_prefer_distinct_transition_columns() {
             &|| false,
         )
         .unwrap();
-    assert!(a.vias.unwrap()[1].x > b.vias.unwrap()[0].x);
+    assert!(a.vias()[1][0].x > b.vias()[0][0].x);
+}
+
+fn obstacle_pair(changes: usize) -> RoutingProblem {
+    let mut p = pair_board(0);
+    let add = |p: &mut RoutingProblem, x, face| {
+        p.add_obstacle(Obstacle::keepout(
+            Shape::rect(pt(x, 8), Length::new(1_000_000), Length::new(17_000_000)),
+            face,
+        ))
+    };
+    match changes {
+        0 => {
+            p.rules.no_vias.extend(p.pair_preferences[0].nets);
+            p.add_obstacle(Obstacle::keepout(
+                Shape::rect(pt(12, 7), Length::new(3_000_000), Length::new(9_000_000)),
+                LayerScope::All,
+            ));
+        }
+        2 => add(&mut p, 12, LayerScope::single(Layer::TOP_COPPER)),
+        3 => {
+            let first = Layer::inner_copper(1).unwrap();
+            let second = Layer::inner_copper(2).unwrap();
+            p.copper_layers = vec![Layer::TOP_COPPER, first, second, Layer::BOT_COPPER];
+            add(
+                &mut p,
+                9,
+                LayerScope::Only(vec![Layer::TOP_COPPER, second, Layer::BOT_COPPER]),
+            );
+            add(
+                &mut p,
+                17,
+                LayerScope::Only(vec![Layer::TOP_COPPER, first, Layer::BOT_COPPER]),
+            );
+        }
+        _ => unreachable!(),
+    }
+    p
+}
+
+fn verify_detour(changes: usize) {
+    let mut p = obstacle_pair(changes);
+    p.rules.pair_detours = false;
+    let ordinary = crate::route(&p).unwrap();
+    assert!(ordinary.paired.is_empty());
+    p.rules.pair_detours = true;
+    let solved = crate::route(&p).unwrap();
+    assert_eq!(solved.stats.pair_searches, 1);
+    assert_eq!(solved.paired.len(), 1, "{changes}: {:?}", solved.stats);
+    assert!(solved.is_complete());
+    let pair = &solved.paired[0];
+    assert_eq!(pair.transitions.len(), changes);
+    assert_eq!(solved.vias().count(), 2 * changes);
+    assert_eq!(solved.stats.pair_detours, 1);
+    assert!(pair.trunk_nm > 8_000_000);
+    let mut current = Layer::TOP_COPPER;
+    for change in &pair.transitions {
+        assert_eq!(change.layers[0], current);
+        assert_ne!(change.layers[1], current);
+        current = change.layers[1];
+        for i in [0, 1] {
+            assert!(
+                solved.routes[i]
+                    .vias
+                    .iter()
+                    .any(|v| v.position == change.centers[i])
+            );
+        }
+    }
+    assert_eq!(current, Layer::TOP_COPPER);
+    for (i, route) in solved.routes.iter().enumerate() {
+        assert_eq!(route.net, pair.nets[i]);
+        assert_eq!(
+            route.segments[0].start,
+            p.terminals[route.terminals.0.0].position
+        );
+        assert_eq!(
+            route.segments.last().unwrap().end,
+            p.terminals[route.terminals.1.0].position
+        );
+        let mut length = 0;
+        for seg in &route.segments {
+            assert!(super::super::is_octilinear(
+                seg.start.into(),
+                seg.end.into()
+            ));
+            length += (seg.end - seg.start).length().to_nm();
+        }
+        assert_eq!(length, pair.lengths_nm[i]);
+    }
+}
+
+#[test]
+fn paired_paths_steer_around_a_slot_on_one_face() {
+    verify_detour(0);
+}
+#[test]
+fn paired_paths_cross_a_barrier_and_come_back() {
+    verify_detour(2);
+}
+#[test]
+fn paired_paths_follow_the_permitted_internal_corridors() {
+    verify_detour(3);
+}
+
+#[test]
+fn one_layer_restriction_on_either_member_prevents_a_partial_bypass() {
+    for member in [0, 1] {
+        let mut p = obstacle_pair(2);
+        let id = p.pair_preferences[0].nets[member];
+        p.rules.net_layers.insert(id, [Layer::TOP_COPPER].into());
+        let mut r = Router::new(&p).unwrap();
+        assert!(r.seed_pairs(false, &|| false).is_continue());
+        assert!(r.pairs.is_empty() && r.routes.is_empty());
+    }
+}
+
+#[test]
+fn cancelling_a_coupled_bypass_leaves_no_transition_in_the_router() {
+    let p = obstacle_pair(3);
+    let mut r = Router::new(&p).unwrap();
+    let before = r.items.iter().count();
+    let checks = std::cell::Cell::new(0);
+    let outcome = r.seed_pairs(false, &|| {
+        checks.set(checks.get() + 1);
+        checks.get() > 150
+    });
+    assert!(outcome.is_break());
+    assert!(r.stats.pair_expansions > 0);
+    assert_eq!(r.items.iter().count(), before);
+    assert!(r.pairs.is_empty() && r.routes.is_empty());
+    assert_eq!(r.wire_route, [None, None]);
+}
+
+#[test]
+fn a_pair_search_with_one_expansion_returns_the_ordinary_fallback() {
+    let p = obstacle_pair(3);
+    let r = Router::new(&p).unwrap();
+    let mut budget = 1;
+    let found = detour::search(
+        &r,
+        [r.wires[0], r.wires[1]],
+        p.pair_preferences[0],
+        &mut budget,
+        &|| false,
+    );
+    assert!(found.is_none());
+    assert_eq!(budget, 0);
 }

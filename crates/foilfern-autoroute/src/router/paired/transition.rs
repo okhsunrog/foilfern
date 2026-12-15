@@ -345,7 +345,7 @@ impl Span {
                         if self.valid(router, wires, &runs, vias) {
                             best = Some(Candidate {
                                 runs,
-                                vias: Some(vias),
+                                reverse_n: self.reversed[0] != self.reversed[1],
                                 lengths,
                                 trunk,
                                 score,

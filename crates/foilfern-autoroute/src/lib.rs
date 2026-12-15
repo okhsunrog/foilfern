@@ -60,9 +60,9 @@
 //! - Through vias only (no blind/buried vias), one via size.
 //! - Grid-based: gaps narrower than the grid pitch may be missed, and
 //!   off-grid terminals are reached with a short stub from their position.
-//! - Explicit pairs support one layer or one coordinated change between
-//!   opposite pad rows. No via-in-pad, general length tuning or plane
-//!   connections.
+//! - Joint pair search supports obstacle detours and multiple coordinated
+//!   through vias. It remains a bounded search on a lattice.
+//! - No via-in-pad, general length tuning or plane connections.
 
 mod congestion;
 mod error;
@@ -83,8 +83,9 @@ pub use problem::{
     TerminalId,
 };
 pub use result::{
-    Endpoint, EscapePlan, EscapeState, FrontierBlocker, FrontierSample, PairedRoute, Progress,
-    Route, RoutingResult, RoutingStats, Segment, Unrouted, UnroutedReason, Via,
+    Endpoint, EscapePlan, EscapeState, FrontierBlocker, FrontierSample, PairTransition,
+    PairedRoute, Progress, Route, RoutingResult, RoutingStats, Segment, Unrouted, UnroutedReason,
+    Via,
 };
 pub use router::coarsened_grid_pitch;
 pub use router::{

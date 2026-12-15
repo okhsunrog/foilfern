@@ -235,6 +235,8 @@ pub struct RoutingRules {
     pub negotiated: bool,
     /// Reconsider non-critical via-bearing leaves after closing every request.
     pub optimize_vias: bool,
+    /// Search for a coupled bypass if the analytic launches do not fit.
+    pub pair_detours: bool,
     /// Collect bounded rejected-move samples for failed strict searches.
     pub search_evidence: bool,
     /// Retry budget-limited strict searches with an obstacle-aware distance field.
@@ -274,6 +276,7 @@ impl Default for RoutingRules {
             congestion_history: false,
             negotiated: false,
             optimize_vias: false,
+            pair_detours: true,
             search_evidence: false,
             detour_search: false,
             order: RoutingOrder::Auto,

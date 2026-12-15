@@ -11,6 +11,7 @@ use super::{Ep, LayerScope, P, PadStub, Router, Run, Wire, merge_collinear};
 use crate::geometry::segment_segment_distance;
 use crate::{PairPreference, PairedRoute, TerminalId};
 
+mod detour;
 mod transition;
 
 /// A frame where travel is toward +X and the second lane lies above
@@ -313,10 +314,41 @@ fn separate(lanes: &[Vec<P>; 2], minimum: i64) -> bool {
 
 struct Candidate {
     runs: [Vec<Run>; 2],
-    vias: Option<[P; 2]>,
+    /// The second route may have been requested in the reverse direction.
+    reverse_n: bool,
     lengths: [i64; 2],
     trunk: i64,
     score: i128,
+}
+
+impl Candidate {
+    fn vias(&self) -> [Vec<P>; 2] {
+        self.runs.each_ref().map(|lane| {
+            lane.windows(2)
+                .map(|w| *w[0].points.last().expect("routed run has endpoints"))
+                .collect()
+        })
+    }
+
+    fn changes(&self, router: &Router<'_>, vias: &[Vec<P>; 2]) -> Vec<crate::PairTransition> {
+        self.runs[0]
+            .windows(2)
+            .enumerate()
+            .map(|(i, steps)| {
+                let j = if self.reverse_n {
+                    vias[1].len() - 1 - i
+                } else {
+                    i
+                };
+                crate::PairTransition {
+                    layers: std::array::from_fn(|k| {
+                        router.problem.copper_layers[router.routing[steps[k].layer]]
+                    }),
+                    centers: [vias[0][i].to_point(), vias[1][j].to_point()],
+                }
+            })
+            .collect()
+    }
 }
 
 impl Router<'_> {
@@ -387,6 +419,7 @@ impl Router<'_> {
             });
             jobs.push((pair, [i, j], transition));
         }
+        let mut pending = Vec::new();
         for (pair, keys, transition) in jobs {
             if stop() {
                 return ControlFlow::Break(());
@@ -402,34 +435,74 @@ impl Router<'_> {
             if stop() {
                 return ControlFlow::Break(());
             }
-            let Some(chosen) = chosen else {
-                continue;
-            };
-            let layer = self.problem.copper_layers[self.routing[chosen.runs[0][0].layer]];
-            for (lane, (k, runs)) in keys.into_iter().zip(chosen.runs).enumerate() {
-                let w = self.wires[k];
-                self.commit(
-                    k,
-                    runs,
-                    chosen
-                        .vias
-                        .map(|points| vec![points[lane]])
-                        .unwrap_or_default(),
-                    Ep::Terminal(w.a, PadStub::default()),
-                    Ep::Terminal(w.b, PadStub::default()),
-                );
-                // A one-sided displacement would invalidate both lengths.
-                self.rip_count[k] = self.problem.rules.max_rip_ups;
+            if let Some(chosen) = chosen {
+                self.commit_pair(pair, keys, chosen, false);
+            } else if self.problem.rules.pair_detours {
+                pending.push((pair, keys));
             }
-            self.pairs.push(PairedRoute {
-                nets: pair.nets,
-                layer,
-                lengths_nm: chosen.lengths,
-                trunk_nm: chosen.trunk,
-                via_centers: chosen.vias.map(|points| points.map(P::to_point)),
-            });
+        }
+        // Keep simple shared runs and coordinated via rows ahead of the
+        // more expensive joint search. The expansion cap is board-wide.
+        let mut budget = detour::BOARD_BUDGET.saturating_sub(self.stats.pair_expansions);
+        for (pair, keys) in pending {
+            if budget == 0 {
+                break;
+            }
+            if stop() {
+                return ControlFlow::Break(());
+            }
+            if keys.iter().any(|&i| self.wire_route[i].is_some()) {
+                continue;
+            }
+            let wires = keys.map(|i| self.wires[i]);
+            let before = budget;
+            let chosen = detour::search(self, wires, pair, &mut budget, stop);
+            self.stats.pair_searches += 1;
+            self.stats.pair_expansions += before - budget;
+            if stop() {
+                return ControlFlow::Break(());
+            }
+            if let Some(chosen) = chosen {
+                self.commit_pair(pair, keys, chosen, true);
+                self.stats.pair_detours += 1;
+            }
         }
         ControlFlow::Continue(())
+    }
+
+    fn commit_pair(
+        &mut self,
+        pair: PairPreference,
+        keys: [usize; 2],
+        chosen: Candidate,
+        detour: bool,
+    ) {
+        let layer = self.problem.copper_layers[self.routing[chosen.runs[0][0].layer]];
+        let vias = chosen.vias();
+        let transitions = chosen.changes(self, &vias);
+        for (k, (runs, holes)) in keys.into_iter().zip(chosen.runs.into_iter().zip(vias)) {
+            let w = self.wires[k];
+            self.commit(
+                k,
+                runs,
+                holes,
+                Ep::Terminal(w.a, PadStub::default()),
+                Ep::Terminal(w.b, PadStub::default()),
+            );
+            self.rip_count[k] = self.problem.rules.max_rip_ups;
+        }
+        self.pairs.push(PairedRoute {
+            detour,
+            nets: pair.nets,
+            layer,
+            lengths_nm: chosen.lengths,
+            trunk_nm: chosen.trunk,
+            via_centers: match transitions.as_slice() {
+                [change] => Some(change.centers),
+                _ => None,
+            },
+            transitions,
+        });
     }
 
     fn coupled(
@@ -527,7 +600,7 @@ impl Router<'_> {
                 }
                 best = Some(Candidate {
                     runs: runs.map(|run| vec![run]),
-                    vias: None,
+                    reverse_n: false,
                     lengths,
                     trunk,
                     score,

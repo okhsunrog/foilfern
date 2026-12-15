@@ -142,6 +142,9 @@ pub struct Unrouted {
 /// Statistics of a routing run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RoutingStats {
+    pub pair_searches: usize,
+    pub pair_expansions: usize,
+    pub pair_detours: usize,
     /// Contested pad ends considered for joint assignment.
     pub escape_pads: usize,
     /// Distinct lead choices submitted to the matching solver.
@@ -223,10 +226,20 @@ pub struct EscapePlan {
     pub competing: Vec<TerminalId>,
 }
 
+/// One coordinated layer change, in traversal order of the first net.
+/// Both nets use through vias, including between internal routing layers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairTransition {
+    pub layers: [Layer; 2],
+    pub centers: [Point; 2],
+}
+
 /// A pair committed together. The trunk excludes the independent
 /// launches. Lengths refer to the full tracks including both launches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairedRoute {
+    /// True for a successful coupled graph search around obstacles.
+    pub detour: bool,
     pub nets: [NetId; 2],
     pub layer: Layer,
     pub lengths_nm: [i64; 2],
@@ -234,6 +247,7 @@ pub struct PairedRoute {
     /// Optional through vias in net order. Layer names the starting
     /// face of the first lane. Lengths exclude both via barrels.
     pub via_centers: Option<[Point; 2]>,
+    pub transitions: Vec<PairTransition>,
 }
 
 /// Result of [`route()`](crate::route).

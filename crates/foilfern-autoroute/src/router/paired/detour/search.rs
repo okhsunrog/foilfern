@@ -1,0 +1,221 @@
+//! Bounded weighted A* on center, heading, handedness and layer. A node
+//! stands for a physical cross section of the pair. Every accepted edge
+//! checks the swept shape of both lanes on the layers they use.
+
+use super::*;
+
+struct Step {
+    pose: Pose,
+    parent: Option<usize>,
+    cost: i64,
+}
+
+fn estimate(p: Pose, goals: &[(Pose, i64)], via_cost: i64) -> i64 {
+    goals
+        .iter()
+        .filter(|(other, _)| p.hand == other.hand)
+        .map(|(other, tail)| {
+            let dx = p.p.x.abs_diff(other.p.x) as i64;
+            let dy = p.p.y.abs_diff(other.p.y) as i64;
+            let octile = dx.max(dy) + dx.min(dy) * 414 / 1000;
+            let via = if p.layer != other.layer { via_cost } else { 0 };
+            octile + via + tail
+        })
+        .min()
+        .unwrap_or(i64::MAX)
+}
+
+#[derive(Default)]
+struct Queue {
+    heap: BinaryHeap<Reverse<(i64, i64, usize)>>,
+    steps: Vec<Step>,
+    best: HashMap<Pose, usize>,
+}
+
+impl Queue {
+    fn improves(&self, pose: Pose, cost: i64) -> bool {
+        self.best
+            .get(&pose)
+            .is_none_or(|&prior| self.steps[prior].cost > cost)
+    }
+
+    fn push(&mut self, step: Step, goals: &[(Pose, i64)], via_cost: i64) {
+        let remaining = estimate(step.pose, goals, via_cost);
+        if remaining == i64::MAX {
+            return;
+        }
+        let total = step
+            .cost
+            .saturating_add(remaining.saturating_add(remaining / 2));
+        let index = self.steps.len();
+        self.best.insert(step.pose, index);
+        self.steps.push(step);
+        self.heap.push(Reverse((total, remaining, index)));
+    }
+
+    fn path(&self, mut index: usize) -> Vec<Pose> {
+        let mut path = Vec::new();
+        loop {
+            path.push(self.steps[index].pose);
+            let Some(parent) = self.steps[index].parent else {
+                break;
+            };
+            index = parent;
+        }
+        path.reverse();
+        path
+    }
+}
+
+impl Context<'_, '_> {
+    fn walk(
+        &self,
+        reverse_n: bool,
+        budget: &mut usize,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Candidate> {
+        let [p, n] = self.wires;
+        let (u, v) = if reverse_n { (n.b, n.a) } else { (n.a, n.b) };
+        let starts = self.ports([p.a, u], false);
+        if starts.is_empty() || stop() {
+            return None;
+        }
+        let goals = self.ports([p.b, v], true);
+        if goals.is_empty() {
+            return None;
+        }
+        let estimates = goals
+            .iter()
+            .map(|(pose, port)| (*pose, port.lengths[0].max(port.lengths[1])))
+            .collect::<Vec<_>>();
+        let mut queue = Queue::default();
+        for (&pose, port) in &starts {
+            if !self.allow_vias
+                && !goals
+                    .keys()
+                    .any(|g| g.hand == pose.hand && g.layer == pose.layer)
+            {
+                continue;
+            }
+            let cost = self.cost(pose.layer, port.lengths[0].max(port.lengths[1]));
+            queue.push(
+                Step {
+                    pose,
+                    cost,
+                    parent: None,
+                },
+                &estimates,
+                self.via_cost,
+            );
+        }
+        let mut best = None;
+        let mut tries = 0;
+        let mut extra = None;
+        while let Some(Reverse((_, _, index))) = queue.heap.pop() {
+            let from = queue.steps[index].pose;
+            if queue.best.get(&from) != Some(&index) {
+                continue;
+            }
+            // Bound queued as well as expanded states on deep stacks.
+            if *budget == 0 || queue.steps.len() >= 4 * MAX_NODES || extra == Some(0) || stop() {
+                break;
+            }
+            *budget -= 1;
+            if let Some(count) = &mut extra {
+                *count -= 1;
+            }
+            if let Some(goal) = goals.get(&from) {
+                let poses = queue.path(index);
+                if let Some(choice) = self.choice(&poses, &starts[&poses[0]], goal, reverse_n)
+                    && best
+                        .as_ref()
+                        .is_none_or(|prior: &Candidate| prior.score > choice.score)
+                {
+                    best = Some(choice);
+                    extra.get_or_insert(128);
+                }
+                tries += 1;
+                if tries >= 16 {
+                    break;
+                }
+            }
+            let cost = queue.steps[index].cost;
+            let mut visit = |pose: Pose, price: i64| {
+                let next = cost.saturating_add(price);
+                if !queue.improves(pose, next) {
+                    return;
+                }
+                let edge = Move::new(self, from, pose);
+                if self.allows(from, pose, &edge) {
+                    queue.push(
+                        Step {
+                            pose,
+                            parent: Some(index),
+                            cost: next,
+                        },
+                        &estimates,
+                        self.via_cost,
+                    );
+                }
+            };
+            for turn in [0, -1, 1] {
+                let next = from.advance(turn, self.step);
+                let travel = if turn == 0 {
+                    distance(from.p, next.p)
+                } else {
+                    self.step + distance(P::new(0, 0), P::new(self.step, self.step))
+                };
+                let price = self.cost(from.layer, travel).saturating_add(if turn == 0 {
+                    0
+                } else {
+                    self.bend
+                });
+                visit(next, price);
+            }
+            if self.allow_vias && from.axis() {
+                for &layer in &self.layers {
+                    if layer == from.layer {
+                        continue;
+                    }
+                    let price = self
+                        .via_cost
+                        .saturating_add(self.cost(from.layer, self.via_run))
+                        .saturating_add(self.cost(layer, self.via_run));
+                    visit(from.switch(layer, self.via_run), price);
+                }
+            }
+        }
+        best
+    }
+}
+
+pub(in crate::router::paired) fn search(
+    router: &Router<'_>,
+    wires: [Wire; 2],
+    pair: PairPreference,
+    budget: &mut usize,
+    stop: &dyn Fn() -> bool,
+) -> Option<Candidate> {
+    let ctx = Context::new(router, wires, pair)?;
+    let terminals = &router.problem.terminals;
+    let [p, n] = wires;
+    let apart =
+        |i: usize, j: usize| distance(terminals[i].position.into(), terminals[j].position.into());
+    let reverse_n = apart(p.a, n.b) + apart(p.b, n.a) < apart(p.a, n.a) + apart(p.b, n.b);
+    // Check both possible endpoint assignments. The closer pad pair
+    // can lie on different faces at one end of a skewed connector.
+    let mut left = MAX_NODES.min(*budget);
+    let initial = left;
+    let mut result = None;
+    for reverse in [reverse_n, !reverse_n] {
+        if left == 0 || stop() {
+            break;
+        }
+        result = ctx.walk(reverse, &mut left, stop);
+        if result.is_some() {
+            break;
+        }
+    }
+    *budget -= initial - left;
+    result
+}
