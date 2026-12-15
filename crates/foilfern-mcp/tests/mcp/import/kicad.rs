@@ -459,6 +459,115 @@ fn shared_plated_pins_preserve_the_physical_drill_findings() {
 }
 
 #[test]
+fn paired_preferences_report_fallback_and_replay_both_matched_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("pair.kicad_pcb");
+    let connector = |name: &str, x, y| {
+        format!(
+            r#"
+       (footprint "Test:J" (layer "F.Cu") (at {x} {y}) (attr smd)
+        (property "Reference" "{name}" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" smd rect (at 0 0) (size 1.2 0.4) (layers "F.Cu" "F.Mask") (net "D+"))
+        (pad "2" smd rect (at 0 1) (size 1.2 0.4) (layers "F.Cu" "F.Mask") (net "D-")))"#
+        )
+    };
+    let source = format!(
+        r#"(kicad_pcb (version 20260206)
+        (general (thickness 1.6)) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+        (gr_rect (start 0 0) (end 25 16) (layer "Edge.Cuts"))
+        {} {})"#,
+        connector("J1", 3, 5),
+        connector("J2", 22, 8)
+    );
+    fs::write(&pcb, source).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "pair",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    let before = board(&session);
+    assert_eq!(before["air_wires"].as_array().unwrap().len(), 2);
+    let pref = json!({"nets":["D+","D-"],"gap":0.35});
+    for invalid in [
+        json!({"pair_preferences":[pref,pref]}),
+        json!({"pair_preferences":[{"nets":["D+","D+"],"gap":0.3}]}),
+        json!({"pair_preferences":[{"nets":["D+","D-"],"gap":0}]}),
+        json!({"pair_preferences":[pref],"nets":["D+"]}),
+    ] {
+        assert!(
+            routing::routing_prepare(&mut session, serde_json::from_value(invalid).unwrap())
+                .is_err()
+        );
+    }
+    let trial = routing::routing_prepare(
+        &mut session,
+        serde_json::from_value(json!({
+            "pair_preferences":[{"nets":["D+","D-"],"gap":0.001}],"trace_width":0.25
+        }))
+        .unwrap(),
+    )
+    .unwrap()
+    .result;
+    let fallback = &trial["routing"]["pair_results"][0];
+    assert_eq!(fallback["nets"], pref["nets"]);
+    assert!(fallback.get("coupled").is_none());
+    assert_eq!(trial["validation"]["after"]["unrouted"], 0);
+    let job = routing::prepare_comparison_job(
+        &session,
+        serde_json::from_value(json!({
+            "options":{"pair_preferences":[pref],"trace_width":0.25,"optimize_vias":true},
+            "automatic":{"max_trials":2}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let trials = routing::run_comparison_job(job).unwrap();
+    let result = routing::finish_comparison(&mut session, trials)
+        .unwrap()
+        .result;
+    assert_eq!(result["automatic"]["attempts"][0]["unmet_preferences"], 0);
+    let pairs = &result["candidates"][0]["pair_results"];
+    assert_eq!(pairs[0]["nets"], pref["nets"]);
+    assert_eq!(pairs[0]["gap_nm"], 350_000);
+    let coupled = &pairs[0]["coupled"];
+    assert_eq!(coupled["skew_nm"], 0, "{pairs}");
+    assert_eq!(coupled["layer"], "top_cu");
+    assert!(coupled["trunk_nm"].as_i64().unwrap() > 16_000_000);
+    assert_eq!(board(&session), before);
+    let applied = routing::routing_apply(
+        &mut session,
+        serde_json::from_value(json!({"candidate":result["recommended"]})).unwrap(),
+    )
+    .unwrap()
+    .result;
+    assert_eq!(applied["routing"]["pair_results"], *pairs);
+    reopen(&mut session, path);
+    let saved = board(&session);
+    assert_eq!(saved["air_wires"], json!([]));
+    assert_eq!(saved["vias"], json!([]));
+    assert!(violations(&mut session).is_empty());
+    for (i, key) in ["D+", "D-"].into_iter().enumerate() {
+        let length = saved["traces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["net"] == key)
+            .map(|t| {
+                // Reconstruct whole nanometers independently. Each
+                // segment length is truncated before summing the run.
+                let nm = |end: &str, axis: &str| {
+                    (t[end]["position"][axis].as_f64().unwrap() * 1e6).round() as i128
+                };
+                let square = |axis: &str| (nm("to", axis) - nm("from", axis)).pow(2);
+                (square("x") + square("y")).isqrt() as i64
+            })
+            .sum::<i64>();
+        assert_eq!(coupled["lengths_nm"][i], length);
+    }
+}
+
+#[test]
 fn fresh_imports_route_equal_length_connections_in_geometric_order() {
     // Two symmetric trees with both intra-net and inter-net distance ties.
     let dir = tempfile::tempdir().unwrap();

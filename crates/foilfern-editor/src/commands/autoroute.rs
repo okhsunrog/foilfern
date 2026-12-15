@@ -82,6 +82,32 @@ impl RoutingBounds {
     }
 }
 
+/// Prefer two jointly planned point-to-point routes at the specified
+/// nominal edge gap. The preference grants no new routing permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RoutingPairPreference {
+    pub nets: [NetSignalId; 2],
+    pub gap: PositiveLength,
+}
+
+/// Independently routed requests have no paired geometry. A trace length
+/// includes the pad launches. The common trunk length excludes them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RoutingPairResult {
+    pub nets: [String; 2],
+    pub gap_nm: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coupled: Option<CoupledGeometry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CoupledGeometry {
+    pub layer: Layer,
+    pub lengths_nm: [i64; 2],
+    pub skew_nm: u64,
+    pub trunk_nm: i64,
+}
+
 /// Autoroutes the air wires of a board (see the [module docs](self)).
 ///
 /// Existing copper is kept; only unrouted connections (air wires) are
@@ -151,6 +177,8 @@ pub struct Autoroute {
     /// if every center lies within one nanometer of the grid.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fit_pad_pitch: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pair_preferences: Vec<RoutingPairPreference>,
     /// Initial order within each priority tier; omitted keeps builtin defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<RoutingOrder>,
@@ -293,6 +321,9 @@ pub struct AutorouteResult {
     /// Number of diagonal spacings adjusted during explicit row fitting.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fitted_pad_spacings: usize,
+    /// One outcome per explicit pair, including independent fallback.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pair_results: Vec<RoutingPairResult>,
     /// Number of air wires given to the router.
     pub air_wires: usize,
     /// Number of routed connections.
@@ -536,8 +567,31 @@ impl Autoroute {
                 remaining
             })
             .collect();
+        let pair_results = self
+            .pair_preferences
+            .iter()
+            .map(|request| {
+                let nets = request.nets.map(|id| id.0);
+                let coupled = result
+                    .paired
+                    .iter()
+                    .find(|pair| pair.nets == nets)
+                    .map(|pair| CoupledGeometry {
+                        layer: pair.layer,
+                        lengths_nm: pair.lengths_nm,
+                        skew_nm: pair.lengths_nm[0].abs_diff(pair.lengths_nm[1]),
+                        trunk_nm: pair.trunk_nm,
+                    });
+                RoutingPairResult {
+                    nets: request.nets.map(|id| resolve::net_name(p, Some(id))),
+                    gap_nm: request.gap.to_nm(),
+                    coupled,
+                }
+            })
+            .collect();
         Ok(AutorouteResult {
             board,
+            pair_results,
             fitted_pad_spacings: extracted
                 .problem
                 .diagonal_pairs
@@ -1494,6 +1548,19 @@ fn extract_with_branches(
         copper_layers: &copper_layers,
     };
     builder.problem.region = region;
+    if branches.is_empty() && region.is_none() {
+        builder.problem.pair_preferences = options
+            .pair_preferences
+            .iter()
+            .filter(|pair| {
+                nets.is_none_or(|selected| pair.nets.iter().all(|id| selected.contains(id)))
+            })
+            .map(|pair| foilfern_autoroute::PairPreference {
+                nets: pair.nets.map(|id| id.0),
+                gap: pair.gap,
+            })
+            .collect();
+    }
     if !options.avoid_plane_nets.is_empty() {
         builder.avoid_planes(p, b, &options.avoid_plane_nets)?;
     }

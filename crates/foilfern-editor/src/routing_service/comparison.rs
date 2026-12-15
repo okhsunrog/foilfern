@@ -15,7 +15,7 @@ use serde::Serialize;
 use super::{
     RoutingCandidate, RoutingCandidateDetails, RoutingError, RoutingService, RoutingSource,
 };
-use crate::commands::{Autoroute, RoutingOrder, resolve_board};
+use crate::commands::{Autoroute, RoutingOrder, RoutingPairResult, resolve_board};
 use crate::routing_validation::RoutingCheckSummary;
 use crate::{Error, ProjectEditor};
 
@@ -137,9 +137,20 @@ pub struct ComparisonEntry {
     pub trace_length_mm: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub trace_preferences: Vec<TracePreferenceResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pair_results: Vec<RoutingPairResult>,
 }
 
 impl ComparisonEntry {
+    fn unmet_preferences(&self) -> usize {
+        self.trace_preferences.iter().filter(|p| !p.met).count()
+            + self
+                .pair_results
+                .iter()
+                .filter(|p| p.coupled.is_none())
+                .count()
+    }
+
     fn rank(&self) -> impl Ord + '_ {
         (
             !self.acceptable,
@@ -149,10 +160,7 @@ impl ComparisonEntry {
             self.critical_unrouted,
             self.selected_unrouted,
             self.after.unrouted,
-            self.trace_preferences
-                .iter()
-                .filter(|preference| !preference.met)
-                .count(),
+            self.unmet_preferences(),
             self.new_warnings,
             self.vias,
         )
@@ -350,6 +358,12 @@ impl RoutingComparisonJob {
             let info = candidate.info();
             let entry = ComparisonEntry {
                 candidate: info.candidate,
+                pair_results: match &info.details {
+                    RoutingCandidateDetails::Builtin { routing, .. } => {
+                        routing.pair_results.clone()
+                    }
+                    _ => Vec::new(),
+                },
                 order,
                 attempt: automatic.as_ref().map(|_| index),
                 selected_unrouted,

@@ -481,7 +481,7 @@ impl Search {
             effort.congestion_tiles += trial.effort.congestion_tiles;
         }
         let selected_unrouted = entry.selected_unrouted.unwrap_or(entry.after.unrouted);
-        let unmet_preferences = entry.trace_preferences.iter().filter(|p| !p.met).count();
+        let unmet_preferences = entry.unmet_preferences();
         let can_optimize = request.optimize_vias.is_none()
             && self.options.keep == 1
             && added.vias > 0

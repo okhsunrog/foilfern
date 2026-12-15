@@ -813,7 +813,7 @@ After the stages above, prioritize by observed design friction:
   import/provenance reports using the existing library model.
 - Typed mechanical hole/slot and mixed-arc contour editing; connected-footprint
   side changes where real replays require them.
-- Interactive shove routing, coupled differential/length routing and electrical
+- Interactive shove routing, paired vias, length tuning and electrical
   calculations after their requirements and acceptance cases are specified.
 - Package-editor 3D, shared GPU textures, broader STEP/KiCad import coverage,
   printing and ordering integrations.

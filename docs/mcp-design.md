@@ -1651,6 +1651,26 @@ or `deferred_repair` with `routing_prepare.order`. Omit it for automatic selecti
 For `routing_compare`, use the top-level `automatic`, `orders` or `trials`
 and omit `options.order`.
 
+`pair_preferences` on `routing_prepare` or `routing_compare.options`
+can request a joint single-layer run, for example
+`[{"nets":["USB_DP","USB_DM"],"gap":0.20}]`. Both net names or UUIDs
+must be selected, each at most once. The gap in mm applies to the
+parallel trunk between the launches. Normal clearances still apply
+at the pads. Use the same priority tier for both nets.
+
+The router tries two-pad, equal-width pairs in the supplied order.
+It verifies the lanes and their shared turns together before routing
+the other connections in that tier. If the geometry does not fit or
+the pair would need a layer change, the ordinary router can still
+connect each net separately. Inspect `routing.pair_results` or the
+retained comparison entry's `pair_results`. Each result includes
+`nets` and `gap_nm`. Only a successful pair has a `coupled` object with
+`layer`, `lengths_nm` (including launches), `skew_nm` (absolute length
+difference) and `trunk_nm`. Lengths sum whole nanometers per segment after
+truncation. Missing pairs count as unmet preferences
+after connectivity checks in comparisons. Use the result as geometry
+evidence. The router does not infer impedance, delay or reference planes.
+
 `constrained_first` with negotiation starts each search from the end
 with fewer usable access sites, including existing same-net copper.
 `effort.reversed_searches` counts target-side starts. Routes retain
@@ -2128,7 +2148,7 @@ per saved hole.
 one-based `attempt` links to `automatic.attempts`. Discarded trials have
 metrics only. Each record includes pitch and costs, worker time, effort
 including rejected refills, checked connectivity and new copper after
-refill. Lengths are rounded to nanometers per segment and summed by layer.
+refill. Segment lengths are truncated to whole nanometers before summing by layer.
 Bends count non-collinear new traces meeting at degree-two junctions.
 A layer total does not measure plane continuity.
 

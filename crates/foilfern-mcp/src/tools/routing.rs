@@ -1,14 +1,15 @@
 //! Builtin reviewed routing: detached preparation, paginated exact preview,
 //! single-transaction apply and explicit disposal. No upstream counterpart.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use foilfern_core::project::{BoardId, Mutation, PlaneId, Project};
 use foilfern_core::types::{Point, Uuid};
 use foilfern_editor::ProjectEditor;
 use foilfern_editor::commands::{
-    Autoroute, ComponentRef, ConnectLocalVia, NetRef, PadNeckDown, RoutingOrder, StitchPlaneIsland,
+    Autoroute, ComponentRef, ConnectLocalVia, NetRef, PadNeckDown, RoutingOrder,
+    RoutingPairPreference, StitchPlaneIsland,
 };
 use foilfern_editor::routing_service::{
     AutomaticRouting, RegionalRoutingRequest, RoutingCandidate, RoutingCandidateDetails,
@@ -32,6 +33,17 @@ mod repair;
 pub(crate) mod repair_search;
 pub use explicit_copper::{RoutingCopperArgs, prepare_copper_job};
 pub use placement::{RoutingPlacementArgs, finish_placement, prepare_placement, run_placement};
+
+/// Prefer a joint run on one layer. Unmatched pairs fall back to
+/// independent routing and report no coupled geometry.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PairPreferenceArgs {
+    /// Two distinct net names or UUIDs, each connecting two pads.
+    pub nets: [String; 2],
+    /// Nominal edge-to-edge gap of the parallel trunk, in millimeters.
+    pub gap: f64,
+}
 
 /// Builtin-only options; external backends are deliberately not accepted.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -98,6 +110,9 @@ pub struct RoutingPrepareArgs {
     /// coordinate variations. Default false. No pad or width changes.
     #[serde(default)]
     pub fit_pad_pitch: bool,
+    /// Jointly route these pairs when possible. Inspect routing.pair_results.
+    #[serde(default)]
+    pub pair_preferences: Vec<PairPreferenceArgs>,
     /// Net names or UUIDs to route first and protect from lower priority nets.
     #[serde(default)]
     pub critical_nets: Vec<String>,
@@ -458,6 +473,38 @@ fn bare_board(project: &Project, options: &RoutingPrepareArgs) -> ToolResult<boo
 fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Autoroute> {
     write::check_revision(project, args.expected_revision)?;
     let board = board_edit::board_id(project, args.board.as_deref())?;
+    let mut pairs = Vec::new();
+    if !args.pair_preferences.is_empty() {
+        let selected = args
+            .nets
+            .iter()
+            .map(|key| crate::resolve::net(project, key).map(|(id, _)| id))
+            .collect::<ToolResult<BTreeSet<_>>>()?;
+        let mut used = BTreeSet::new();
+        for preference in args.pair_preferences {
+            let [first, second] = preference.nets;
+            let nets = [
+                crate::resolve::net(project, &first)?.0,
+                crate::resolve::net(project, &second)?.0,
+            ];
+            for id in nets {
+                if !used.insert(id) {
+                    return Err(ToolError::invalid(
+                        "Each net can appear only once in pair_preferences.",
+                    ));
+                }
+                if !selected.is_empty() && !selected.contains(&id) {
+                    return Err(ToolError::invalid(
+                        "Both pair members must be within the selected nets.",
+                    ));
+                }
+            }
+            pairs.push(RoutingPairPreference {
+                nets,
+                gap: board_edit::positive(preference.gap, "pair_preferences.gap")?,
+            });
+        }
+    }
     let options = board_edit::AutorouteArgs {
         backend: board_edit::RouterBackend::Builtin,
         board: args.board,
@@ -482,6 +529,7 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
     command.negotiated = negotiated;
     command.optimize_vias = args.optimize_vias;
     command.fit_pad_pitch = args.fit_pad_pitch;
+    command.pair_preferences = pairs;
     command.critical_nets = net_refs(project, &args.critical_nets)?;
     command.avoid_plane_nets = net_refs(project, &args.avoid_plane_nets)?;
     command.avoid_courtyards = component_refs(project, &args.avoid_courtyards)?;
