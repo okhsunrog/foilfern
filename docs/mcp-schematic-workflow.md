@@ -6,16 +6,18 @@ and a saved native project. Initial free-space placement is a draft.
 
 ## Start with the connections
 
-For a new IC support circuit, first try `"auto_layout":true` in a version 1
-document with `schematic` and `add_components`. Give only the IC a position.
-Use the exact **physical pad numbers** from the task for each device's
-`connections` (for example `{"B24":"XC1"}`, not `{"XC1":"XC1"}`).
-Omit anchors, distances, wire groups, paths and support rotations. Missing
-nets are created automatically. This covers GND shunts, banks and independent
-series parts such as crystals or inductors. Each must connect to the IC
-and use distinct non-ground nets. The planner can reverse individual
-branches around obstacles. Each GND pin gets its own
-labeled stub. Inspect the selected preview before applying.
+For a whole new board, give the components coarse positions and
+`connections` by physical pad number. Leave the initial labeled stubs.
+Without an explicit `add_nets` list or renames, the preview creates missing
+nets from those connections. Review `design_preview`, use `design_apply`,
+then run `schematic_tidy` and `design_review`. Tidy rearranges the whole
+page and redraws its wiring.
+
+For one local IC circuit, try `"auto_layout":true` with only the IC fixed.
+Omit other positions, rotations, anchors, blocks and wire groups. Shunts
+on shared IC rails target the IC. A link between two fixed nets needs
+explicit intent unless each end has one load and one IC pin.
+Use explicit anchors for switches and ambiguous chains.
 
 ## Keep the reviewed layout between CLI calls
 
@@ -296,6 +298,9 @@ and use `design_preview` for focused placement or field edits. Plan functional
 blocks explicitly.
 
 ## Local CLI sessions
+
+Read CLI output as JSON Lines. A successful `call … --save` emits the
+tool response followed by the `project_save` response.
 
 Each `call` or `batch` starts a fresh session. Use `--patch` above for human
 or visual review between calls. For unattended work you can also keep

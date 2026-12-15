@@ -4,6 +4,8 @@
 //! outputs), with undo/redo and revision checks, then opened with the
 //! official `librepcb-cli` if available.
 
+mod anchors;
+
 use std::path::Path;
 
 use foilfern_mcp::tools::board_edit::{

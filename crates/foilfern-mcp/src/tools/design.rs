@@ -178,7 +178,8 @@ pub struct DesignDocument {
     /// Components to create if their stable document key has no instance.
     #[serde(default)]
     add_components: BTreeMap<String, NewComponent>,
-    /// Named nets to ensure before adding parts. Existing nets keep their identity and class.
+    /// Nets to ensure before adding parts. If omitted without a rename,
+    /// infer new nets from add_components connections. Existing nets keep their class.
     #[serde(default)]
     add_nets: Vec<String>,
     /// Rename existing nets by UUID, preserving their connections and geometry.
@@ -668,6 +669,17 @@ pub(crate) fn prepare(
         document: mut doc,
     } = job;
     if !doc.auto_layout {
+        // A new document can declare its nets once, at the pins.
+        // An explicit list or rename remains authoritative and catches typos.
+        if doc.add_nets.is_empty() && doc.rename_nets.is_empty() {
+            doc.add_nets = doc
+                .add_components
+                .values()
+                .flat_map(|part| part.connections.values().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+        }
         return prepare_one(
             source_project,
             source_library,
@@ -2065,10 +2077,11 @@ fn add_component(
                 json!({"signal_name":pad,"signal":signal,"net":net_name}),
             )
         };
-        let (net, _) = p
-            .circuit()
-            .net_signal_by_name(net_name)
-            .ok_or_else(|| ToolError::not_found(format!("Net {net_name:?} not found.")))?;
+        let (net, _) = p.circuit().net_signal_by_name(net_name).ok_or_else(|| {
+            ToolError::not_found(format!(
+                "Net {net_name:?} not found. Declare it in add_nets or correct the connection."
+            ))
+        })?;
         if signals
             .insert(signal, net)
             .is_some_and(|previous| previous != net)

@@ -121,6 +121,10 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<impl Iterator<Item =
             .entry(net.as_str())
             .or_insert_with(|| format!("{root}.{pin}"));
     }
+    // A series part is not automatically a valid attachment point
+    // for other parts on a shared IC rail. An isolated two-ended
+    // branch with one load at either fixed pin (a crystal) is distinct.
+    let mut used_by_bridge = BTreeSet::new();
     let mut targets = root_pins.clone();
     // Independent series branches share only the fixed component and GND.
     // Prefer the less populated net (e.g. the switch node, not feedback)
@@ -133,9 +137,24 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<impl Iterator<Item =
         if multiple && nets[pins[0].1.as_str()].len() > nets[pins[1].1.as_str()].len() {
             pins.swap(0, 1);
         }
+        let between_root_pins = pins
+            .iter()
+            .all(|(_, net)| root_pins.contains_key(net.as_str()));
+        let loaded_pair = between_root_pins
+            && pins.iter().all(|(_, net)| {
+                root_counts.get(net.as_str()) == Some(&1)
+                    && nets[net.as_str()].len() == 3
+                    && leaves.iter().filter(|(_, _, n)| *n == *net).count() == 1
+            });
+        if between_root_pins && !loaded_pair {
+            return Err(ToolError::invalid(format!(
+                "{key} spans two fixed nets {} and {} on {root}. Use explicit anchors and wire_groups, or position all parts and use schematic_tidy.",
+                pins[0].1, pins[1].1
+            )));
+        }
         let mut choices = Vec::new();
         for (pin, net) in pins {
-            if targets.get(net.as_str()) != root_pins.get(net.as_str()) {
+            if !used_by_bridge.insert(net.as_str()) {
                 return Err(ToolError::invalid(format!(
                     "Series parts share {net} at {key}. Use explicit anchors and wire_groups."
                 )));
@@ -152,7 +171,9 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<impl Iterator<Item =
                     },
                 ));
             }
-            targets.insert(net.as_str(), format!("{key}.{pin}"));
+            if loaded_pair || !root_pins.contains_key(net.as_str()) {
+                targets.insert(net.as_str(), format!("{key}.{pin}"));
+            }
         }
         let mut choices = choices.into_iter();
         let Some(first) = choices.next() else {
@@ -170,7 +191,7 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<impl Iterator<Item =
         let target = targets.get(net.as_str()).ok_or_else(|| {
             ToolError::invalid(format!("No path from {key}.{pin} on {net} to {root}."))
         })?;
-        let bank = nets[net.as_str()].len() > 2 && root_counts.get(net.as_str()) == Some(&1);
+        let bank = nets[net.as_str()].len() > 2 && root_pins.contains_key(net.as_str());
         let series = root_pins.get(net.as_str()) != Some(target);
         let row = multiple && !series && nets[net.as_str()].len() == 2;
         let across = bank || series;
@@ -237,6 +258,17 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<impl Iterator<Item =
                 }
                 branch
             }));
+            // A bridge and a shunt on the same fixed pin form a
+            // single bank. Inline placement would collide with its peer.
+            let mut shared = BTreeMap::<String, usize>::new();
+            for a in &anchors {
+                *shared.entry(a.target.clone()).or_default() += 1;
+            }
+            for a in &mut anchors {
+                if shared[&a.target] > 1 {
+                    a.orientation = Some(AnchorStyle::Across);
+                }
+            }
             let reflect = anchors
                 .iter()
                 .any(|a| matches!(a.orientation, Some(AnchorStyle::Across | AnchorStyle::Row)));
@@ -317,6 +349,77 @@ pub(super) fn support_rows<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn topology(ic: serde_json::Value, pins: serde_json::Value) -> DesignDocument {
+        serde_json::from_value(serde_json::json!({
+            "version":1,"schematic":"Main","auto_layout":true,
+            "add_components":{
+                "ic":{"designator":"U1","value":"controller","position":{"x":50,"y":50},"connections":ic},
+                "link":{"designator":"R1","value":"series","connections":pins},
+                "load":{"designator":"C1","value":"1u","connections":{"1":"VCC","2":"GND"}}
+            }
+        })).unwrap()
+    }
+
+    #[test]
+    fn fixed_ic_rail_remains_the_target_of_a_shunt() {
+        let mut doc = topology(
+            serde_json::json!({"1":"VCC","2":"VCC"}),
+            serde_json::json!({"1":"VCC","2":"OUT"}),
+        );
+        let p = infer(&mut doc).unwrap().next().unwrap();
+        assert!(
+            p.anchors
+                .iter()
+                .all(|a| a.target == "ic.1" && a.orientation == Some(AnchorStyle::Across))
+        );
+        assert_eq!(
+            doc.wire_groups
+                .iter()
+                .find(|g| g.net == "VCC")
+                .unwrap()
+                .pins
+                .as_ref()
+                .unwrap()
+                .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn a_switch_across_two_fixed_nets_needs_explicit_intent() {
+        let mut doc = topology(
+            serde_json::json!({"1":"VCC","2":"BOOT","3":"VCC"}),
+            serde_json::json!({"1":"VCC","2":"BOOT"}),
+        );
+        let error = infer(&mut doc).err().unwrap();
+        for token in ["link", "VCC", "BOOT", "explicit"] {
+            assert!(error.message.contains(token));
+        }
+    }
+
+    #[test]
+    fn two_independent_loads_allow_a_crystal_between_root_pins() {
+        let mut doc = topology(
+            serde_json::json!({"1":"VCC","2":"XT"}),
+            serde_json::json!({"1":"VCC","2":"XT"}),
+        );
+        doc.add_components.insert(
+            "other".into(),
+            serde_json::from_value(serde_json::json!({
+                "designator":"C2","value":"15p","connections":{"1":"XT","2":"GND"}
+            }))
+            .unwrap(),
+        );
+        let plan = infer(&mut doc).unwrap().next().unwrap();
+        assert_eq!(plan.anchors.len(), 3);
+        assert!(
+            plan.anchors
+                .iter()
+                .skip(1)
+                .all(|a| a.target.starts_with("link."))
+        );
+    }
 
     #[test]
     fn direction_sets_are_unique_bounded_and_prefer_fewer_changes() {
