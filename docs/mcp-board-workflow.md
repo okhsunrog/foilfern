@@ -57,7 +57,9 @@ to a fresh directory. Source files are read only.
 | `placement` | Placement only, including footprint copper |
 
 All three keep the board outline, supported keepouts, mask and paste
-polygons, layer count, thickness and supported rules. Back-side footprints
+polygons, layer count, thickness and supported rules. Standard through-hole
+pads retain the full copper land on inner layers. Inspect custom padstacks
+and unused-layer removal separately. Back-side footprints
 can include custom pad primitives, trapezoids and chamfered rectangles.
 Mixed rounded and chamfered corners retain both shapes. A sibling
 `.kicad_pro` supplies rules and exact net-class assignments. Older files

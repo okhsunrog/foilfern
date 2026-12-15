@@ -69,6 +69,33 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn inner_tracks_see_the_full_unconnected_plated_land_after_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("inner.kicad_pcb");
+    let source = r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 24 20) (layer "Edge.Cuts"))
+      (footprint "Test:Spacer" (layer "F.Cu") (at 10 10) (attr through_hole)
+        (property "Reference" "SP1" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" thru_hole circle (at 0 0) (size 6 6) (drill 3.7)
+          (layers "*.Cu" "*.Mask") (net "unconnected-(SP1-Pad1)"))
+        (pad "2" smd rect (at 8 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "DATA")))
+      (segment (start 7.5 6) (end 7.5 14) (width 0.2) (layer "In2.Cu") (net "DATA")))"#;
+    for (name, x, clashes) in [("annulus", "7.5", true), ("outside", "6.0", false)] {
+        fs::write(&pcb, source.replace("7.5", x)).unwrap();
+        let (mut session, path) = create(dir.path(), name, json!({"kicad_board":pcb})).unwrap();
+        reopen(&mut session, path);
+        assert!(
+            !session.project().unwrap().project().boards()[0]
+                .design_rules()
+                .pad_inner_auto_annular_ring()
+        );
+        assert_eq!(!violations(&mut session).is_empty(), clashes, "{name}");
+    }
+}
+
+#[test]
 fn copper_text_is_fixed_geometry_on_each_face_after_placement_import() {
     use foilfern_core::types::Layer;
     let dir = tempfile::tempdir().unwrap();

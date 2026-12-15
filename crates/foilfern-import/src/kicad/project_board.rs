@@ -200,6 +200,12 @@ impl BoardSource {
         if let Some(thickness) = self.root.child("general/thickness/@0") {
             settings.pcb_thickness = positive(f64::from_sexpression(thickness)?)?;
         }
+        // Standard KiCad through-hole padstacks retain the complete land
+        // on every copper layer. LibrePCB otherwise shrinks unconnected
+        // inner layers to the minimum annulus around the drill.
+        if settings.inner_layer_count != 0 {
+            settings.design_rules.set_pad_inner_auto_annular_ring(false);
+        }
         self.apply_rules(&mut settings, log)?;
         board.set_settings(settings);
         let board = project.add_board(board, None)?;
