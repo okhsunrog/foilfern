@@ -1081,7 +1081,11 @@ Rendering only; no file is affected.
 - Directory scans list entries sorted by Rust string ordering instead of
   `QDir::Name` ordering (UTF-16 based; differs only for exotic names).
 - KiCad datasheet URLs are taken as written instead of being normalized
-  by `QUrl` (and not checked with `QUrl::isValid()`).
+  by `QUrl` (and not checked with `QUrl::isValid()`). When importing a
+  PCB, footprint datasheets containing spaces or `%20` use a plain
+  `KICAD_DATASHEET` instance attribute. LibrePCB 2.1.1 writes a decoded
+  space in a resource URL, then discards that URL on another save.
+  This fallback retains the original link across both saves.
 - Unnamed KiCad library pins retain their number-based signal identifiers.
   Their pin-name legend is hidden when the source name is empty or `~`.
 - `MessageLogger` child loggers prefix messages with `"[group] "` and

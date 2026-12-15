@@ -69,6 +69,60 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn footprint_datasheet_survives_two_upstream_saves_without_decoding_separators() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("url.kicad_pcb");
+    let link = "https://example.invalid/a%20b%2Fc%2520f.pdf?q=a%20b%2Fc%3F#my%20fragment";
+    let key = r#"(property "Reference" "J1""#;
+    let field = format!(
+        r#"(property "Datasheet" "{link}" (at 0 0) (layer "F.Fab")
+             (hide yes) (effects (font (size 1 1))))"#
+    );
+    fs::write(&pcb, PCB.replace(key, &format!("{field} {key}"))).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "url",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    project::project_save(&mut session, serde_json::from_value(json!({})).unwrap()).unwrap();
+    project::project_close(&mut session, serde_json::from_value(json!({})).unwrap()).unwrap();
+    if let Some(cli) = crate::common::upstream_cli() {
+        for _ in 0..2 {
+            let out = std::process::Command::new(&cli)
+                .arg("open-project")
+                .arg(path.as_str().unwrap())
+                .args(["--strict", "--save"])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+    project::project_open(
+        &mut session,
+        serde_json::from_value(json!({"path":path})).unwrap(),
+    )
+    .unwrap();
+    let instance = circuit::component_get(
+        &session,
+        serde_json::from_value(json!({"component":"J1"})).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        instance.result["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["key"] == "KICAD_DATASHEET" && a["value"] == link)
+    );
+}
+
+#[test]
 fn recovering_a_quantized_row_is_explicit_and_preserves_every_land() {
     use foilfern_mcp::tools::board_edit;
     let dir = tempfile::tempdir().unwrap();

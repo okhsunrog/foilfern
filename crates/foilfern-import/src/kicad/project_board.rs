@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use foilfern_core::attribute::AttributeList;
+use foilfern_core::attribute::{Attribute, AttributeKey, AttributeList, AttributeType};
 use foilfern_core::fileio::{FilePath, file_utils};
 use foilfern_core::geometry::{Path, Vertex, ZoneRules};
 use foilfern_core::library::LibraryBaseElement;
@@ -478,6 +478,17 @@ impl BoardSource {
         let rotation = angle(node, "at/@2")?;
         let mirrored = footprint.layer == KiCadLayer::BackCopper;
         normalize_footprint(&mut footprint, rotation, mirrored)?;
+        // LibrePCB serializes %20 as a space (PrettyDecoded) but reads
+        // resources in StrictMode, which rejects the resulting URL. Preserve
+        // the original property as ordinary text on the owning instance.
+        let datasheet = footprint
+            .properties
+            .iter()
+            .position(|p| {
+                p.key.eq_ignore_ascii_case("datasheet")
+                    && (p.value.trim().contains(' ') || p.value.contains("%20"))
+            })
+            .map(|i| footprint.properties.remove(i).value);
         let key = format!("KiCadProject::Footprint::{reference}");
         let package =
             converter.create_package(&self.path, &footprint, &key, &BTreeMap::new(), &log)?;
@@ -522,6 +533,18 @@ impl BoardSource {
             .component_instance(part.id)
             .ok_or(Error::Logic("component missing"))?;
         let mut properties = component.properties();
+        if let Some(url) = datasheet {
+            properties.attributes.push(
+                Attribute::new(
+                    AttributeKey::new(super::FOOTPRINT_DATASHEET)
+                        .map_err(|e| invalid(e.to_string()))?,
+                    AttributeType::String,
+                    url,
+                    None,
+                )
+                .map_err(|e| invalid(e.to_string()))?,
+            );
+        }
         let variants = if part.populate {
             project
                 .circuit()

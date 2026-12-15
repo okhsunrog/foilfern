@@ -30,6 +30,9 @@ pub use library_import::{
 pub use project_import::{BoardRouting, KiCadProjectImport};
 pub use type_converter::{KiCadTypeConverter, Line, LineGroup, PadReplacements};
 
+/// Original footprint link when a project resource URL would lose spaces.
+pub const FOOTPRINT_DATASHEET: &str = "KICAD_DATASHEET";
+
 /// Lookup of elements imported before, identified by their "generated_by"
 /// key (upstream: `WorkspaceLibraryDb::getGenerated()` and `getLatest()`).
 /// Lookup errors are treated like "not found".

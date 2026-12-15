@@ -152,7 +152,15 @@ pub(crate) fn target(session: &Session, directory: Option<&str>) -> ToolResult<T
                 let device = project.library().device(&option.device());
                 let url = device
                     .and_then(resource)
-                    .or_else(|| component.and_then(resource));
+                    .or_else(|| component.and_then(resource))
+                    .or_else(|| {
+                        let url = instance
+                            .attributes()
+                            .by_name(foilfern_import::kicad::FOOTPRINT_DATASHEET, true)?
+                            .value()
+                            .trim();
+                        url.starts_with("https://").then(|| url.replace(' ', "%20"))
+                    });
                 if option.parts().is_empty() {
                     if let Some(device) = device {
                         target
