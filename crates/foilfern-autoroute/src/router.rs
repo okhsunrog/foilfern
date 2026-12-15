@@ -29,6 +29,7 @@ mod minimize;
 use minimize::Cleanup;
 mod negotiation;
 mod pad_exit;
+mod paired;
 pub(crate) mod regions;
 pub use local_via::{
     LocalViaBridge, LocalViaSite, find_escape_vias, find_local_via, find_spaced_escape_vias,
@@ -143,6 +144,7 @@ pub(crate) struct Router<'p> {
     congestion: Option<Congestion>,
     plan: Option<regions::Plan>,
     wires: Vec<Wire>,
+    pairs: Vec<crate::PairedRoute>,
     /// Connectivity at the start of the search, before any removable route.
     fixed_components: Vec<usize>,
     routes: Vec<Option<RouteState>>,
@@ -599,6 +601,7 @@ impl<'p> Router<'p> {
             congestion: None,
             plan: None,
             wires,
+            pairs: Vec::new(),
             fixed_components,
             routes: Vec::new(),
             wire_route: vec![None; n_wires],
@@ -2052,6 +2055,7 @@ impl<'p> Router<'p> {
         let mut queue: VecDeque<usize> = order.iter().copied().collect();
         let mut failed = Vec::new();
         let mut cancelled = false;
+        let mut entered = [false; 2];
         while let Some(w) = queue.pop_front() {
             if stop() || self.report(progress).is_break() {
                 cancelled = true;
@@ -2063,6 +2067,15 @@ impl<'p> Router<'p> {
                 }
                 self.trace_maps.clear();
                 self.via_maps.clear();
+            }
+            if !problem.pair_preferences.is_empty() {
+                let critical = self.is_critical(self.wires[w].net);
+                if !std::mem::replace(&mut entered[usize::from(critical)], true)
+                    && self.seed_pairs(critical, stop).is_break()
+                {
+                    cancelled = true;
+                    break;
+                }
             }
             if self.wire_route[w].is_some() || self.is_connected(w) {
                 continue;
@@ -2230,7 +2243,17 @@ impl<'p> Router<'p> {
                 frontier: failures[i].frontier.clone(),
             })
             .collect();
+        let paired = self
+            .pairs
+            .into_iter()
+            .filter(|pair| {
+                pair.nets
+                    .iter()
+                    .all(|id| routes.iter().any(|r| r.net == *id))
+            })
+            .collect();
         RoutingResult {
+            paired,
             routes,
             unrouted,
             stats: self.stats,

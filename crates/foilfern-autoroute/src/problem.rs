@@ -360,6 +360,14 @@ impl RoutingRegion {
     }
 }
 
+/// Prefer a joint single-layer run for two named pad-to-pad nets.
+/// The gap is measured between the copper edges of the parallel trunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairPreference {
+    pub nets: [NetId; 2],
+    pub gap: PositiveLength,
+}
+
 /// The complete description of a routing task.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RoutingProblem {
@@ -400,6 +408,8 @@ pub struct RoutingProblem {
     /// Nets for which the requested pairs form a connectivity tree.
     /// Empty by default. Leave explicit branch endpoints out of this set.
     pub flexible_nets: BTreeSet<NetId>,
+    /// Try explicit pairs before individual paths in their priority tier.
+    pub pair_preferences: Vec<PairPreference>,
     /// The connections to route.
     pub connections: Vec<Connection>,
     /// Design rules and settings.

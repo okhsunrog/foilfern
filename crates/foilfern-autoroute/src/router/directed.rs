@@ -81,7 +81,9 @@ impl Router<'_> {
             if stop() {
                 return;
             }
-            if attached.contains(&id) {
+            if attached.contains(&id)
+                || self.routes[id].as_ref().is_some_and(|r| self.paired(r.net))
+            {
                 continue;
             }
             let Some(mut route) = self.routes[id].take() else {

@@ -60,7 +60,8 @@
 //! - Through vias only (no blind/buried vias), one via size.
 //! - Grid-based: gaps narrower than the grid pitch may be missed, and
 //!   off-grid terminals are reached with a short stub from their position.
-//! - No via-in-pad; no length matching, differential pairs or plane
+//! - Explicit pairs use joint octilinear trunks on a single layer.
+//!   No via-in-pad, general length tuning, paired layer changes or plane
 //!   connections.
 
 mod congestion;
@@ -77,12 +78,13 @@ use std::ops::ControlFlow;
 
 pub use error::{Error, Result};
 pub use problem::{
-    Connection, DiagonalPair, Hole, LayerScope, NeckDown, NetId, Obstacle, PreferredDirection,
-    RoutingOrder, RoutingProblem, RoutingRegion, RoutingRules, Shape, Terminal, TerminalId,
+    Connection, DiagonalPair, Hole, LayerScope, NeckDown, NetId, Obstacle, PairPreference,
+    PreferredDirection, RoutingOrder, RoutingProblem, RoutingRegion, RoutingRules, Shape, Terminal,
+    TerminalId,
 };
 pub use result::{
-    Endpoint, FrontierBlocker, FrontierSample, Progress, Route, RoutingResult, RoutingStats,
-    Segment, Unrouted, UnroutedReason, Via,
+    Endpoint, FrontierBlocker, FrontierSample, PairedRoute, Progress, Route, RoutingResult,
+    RoutingStats, Segment, Unrouted, UnroutedReason, Via,
 };
 pub use router::coarsened_grid_pitch;
 pub use router::{

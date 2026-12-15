@@ -192,12 +192,24 @@ pub struct RoutingStats {
     pub congestion_tiles: usize,
 }
 
+/// A pair committed together. The trunk excludes the independent
+/// launches. Lengths refer to the full tracks including both launches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedRoute {
+    pub nets: [NetId; 2],
+    pub layer: Layer,
+    pub lengths_nm: [i64; 2],
+    pub trunk_nm: i64,
+}
+
 /// Result of [`route()`](crate::route).
 ///
 /// Air wires which got connected by other routes (e.g. a route of the same
 /// net passing a T-junction) appear in neither list.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RoutingResult {
+    /// Successfully paired routes, also present in the ordinary route list.
+    pub paired: Vec<PairedRoute>,
     /// The routed connections, in routing order.
     pub routes: Vec<Route>,
     /// The connections which could not be routed.
