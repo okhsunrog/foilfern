@@ -35,7 +35,8 @@ const SCHEMATIC_HELP: &str = r#"Schematic quick start (existing sheet and librar
   foilfern-mcp --project project call design_apply @apply.json --patch layout.ffpatch --save &&
   foilfern-mcp --project project call design_review @review.json --png saved.png
 
-  Store the checked recommendation and replay it without another search.
+  Set routes.json to {"automatic":{}}. Check the recommended candidate,
+  then apply its saved patch in a separate process without rerouting.
   foilfern-mcp --project project call routing_compare @routes.json --patch board.ffpatch
   foilfern-mcp --project project call routing_apply --patch board.ffpatch --save
 

@@ -221,7 +221,7 @@ fn batch_stops_or_continues_and_validates_before_execution() {
 }
 
 #[test]
-fn long_help_includes_a_parseable_schematic_workflow() {
+fn long_help_includes_schematic_and_routing_patch_workflows() {
     let output = run(&["--help"]);
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).unwrap();
@@ -243,6 +243,8 @@ fn long_help_includes_a_parseable_schematic_workflow() {
             "design_preview @design.json --patch layout.ffpatch --png draft.png",
             "design_apply @apply.json --patch layout.ffpatch --save &&",
             "design_review @review.json --png saved.png",
+            "routing_compare @routes.json --patch board.ffpatch",
+            "routing_apply --patch board.ffpatch --save",
         ]
     );
     assert!(
