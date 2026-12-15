@@ -24,6 +24,8 @@ pub struct AutomaticRouting {
     pub max_trials: usize,
     pub max_time: Duration,
     pub keep: usize,
+    /// Allow a second via price when the caller supplied no explicit price.
+    pub adaptive_via_cost: bool,
 }
 
 impl Default for AutomaticRouting {
@@ -32,6 +34,7 @@ impl Default for AutomaticRouting {
             max_trials: 5,
             max_time: Duration::from_secs(120),
             keep: 1,
+            adaptive_via_cost: false,
         }
     }
 }
@@ -100,6 +103,9 @@ pub struct Attempt {
     pub layers: Option<Vec<Layer>>,
     pub effort: RoutingEffort,
     pub optimize_vias: bool,
+    /// A price experiment may pass DRC yet lose to its starting solution.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub excessive_detour: bool,
     pub acceptable: bool,
     pub new_errors: usize,
     pub new_warnings: usize,
@@ -237,6 +243,44 @@ impl AddedCopper {
     }
 }
 
+/// A board dominated by plated contacts can change sides at its pads.
+/// For one competing search price a new hole like a trip across the layout.
+fn plated_span(project: &Project, board: &Board) -> Result<Option<Length>, RoutingError> {
+    let mut through = 0usize;
+    let mut total = 0usize;
+    let mut bounds: Option<(Point, Point)> = None;
+    for device in board.devices().values() {
+        for pad in device
+            .pads(project.library(), project.circuit())
+            .map_err(Error::from)?
+        {
+            if pad.net().is_none() {
+                continue;
+            }
+            let p = pad.position();
+            let (lo, hi) = bounds.get_or_insert((p, p));
+            lo.x = lo.x.min(p.x);
+            lo.y = lo.y.min(p.y);
+            hi.x = hi.x.max(p.x);
+            hi.y = hi.y.max(p.y);
+            total += 1;
+            through += usize::from(pad.properties().is_tht());
+        }
+    }
+    Ok(bounds
+        .filter(|_| through * 4 >= total * 3)
+        .map(|(lo, hi)| *(hi - lo).length()))
+}
+
+fn excessive_detour(base: &AddedCopper, alternative: &AddedCopper, via_cost_mm: f64) -> bool {
+    let original = base.length_mm.values().sum::<f64>();
+    let extra = alternative.length_mm.values().sum::<f64>() - original;
+    let saved = base.vias.saturating_sub(alternative.vias);
+    // Compare using the original price. A higher search price must not
+    // grant a proportionally larger length budget.
+    extra > (original * 0.05).min(2.0 * via_cost_mm * saved as f64) + 1e-6
+}
+
 pub(super) struct Search {
     options: AutomaticRouting,
     started: Instant,
@@ -244,6 +288,9 @@ pub(super) struct Search {
     inner_planes: BTreeSet<Layer>,
     pours: Pours,
     preferred_outer: bool,
+    adaptive: bool,
+    plated_span: Option<Length>,
+    price_reference: Option<usize>,
     selected: Option<BTreeSet<NetSignalId>>,
     attempts: Vec<Attempt>,
     solutions: usize,
@@ -284,8 +331,21 @@ impl Search {
         let preferred_outer = request.layers.is_none()
             && request.layer_cost_percent.is_empty()
             && !pours.dedicated.is_empty();
+        let adaptive = options.adaptive_via_cost
+            && request.nets.is_none()
+            && request.optimize_vias.is_none()
+            && board.planes().is_empty()
+            && request.layer_cost_percent.is_empty();
+        let plated_span = if adaptive && board.copper_layers().len() == 2 {
+            plated_span(project, board)?
+        } else {
+            None
+        };
         Ok(Self {
             options,
+            adaptive,
+            plated_span,
+            price_reference: None,
             started,
             original: region::copper(project, board)?,
             inner_planes,
@@ -352,7 +412,7 @@ impl Search {
         added: AddedCopper,
         elapsed: Duration,
         selected_before: usize,
-    ) {
+    ) -> bool {
         let RoutingCandidateDetails::Builtin {
             request, routing, ..
         } = &info.details
@@ -388,7 +448,12 @@ impl Search {
             && added.vias > 0
             && request.nets.is_none()
             && request.via_cost.is_none_or(|v| v > Length::ZERO);
+        let excessive_detour = self.price_reference.take().is_some_and(|index| {
+            let base = &self.attempts[index];
+            excessive_detour(&base.added, &added, base.via_cost_mm)
+        });
         self.attempts.push(Attempt {
+            excessive_detour,
             attempt: self.attempts.len() + 1,
             elapsed_ms: elapsed.as_millis(),
             order: entry.order,
@@ -409,30 +474,44 @@ impl Search {
             unmet_preferences,
             added,
         });
-        if entry.acceptable
+        let complete = entry.acceptable
             && selected_unrouted == 0
             && entry.regressed_nets == 0
-            && info.validation.new_warning_count == 0
             && unmet_preferences == 0
-        {
+            && !excessive_detour;
+        if complete && info.validation.new_warning_count == 0 {
             self.solutions += 1;
         }
+        let count = self.attempts.len();
+        // When the final slot is still free, a complete solution with
+        // warnings is a better starting point than a new unrelated order.
+        let final_polish = complete
+            && can_optimize
+            && self.adaptive
+            && count + 1 == self.options.max_trials
+            && info.validation.new_warning_count != 0
+            && self.started.elapsed() < self.options.max_time;
         self.stop = if selected_before == 0 {
             Some(StopReason::NoSelectedGaps)
-        } else if self.solutions >= self.options.keep {
+        } else if self.solutions >= self.options.keep || final_polish {
             if can_optimize
                 && self.attempts.len() < self.options.max_trials
                 && self.started.elapsed() < self.options.max_time
             {
-                // Keep the accepted candidate. The same source snapshot
-                // and settings get one more independently validated trial.
-                requests.insert(
-                    self.attempts.len(),
-                    Autoroute {
-                        optimize_vias: Some(true),
-                        ..request.as_ref().clone()
-                    },
-                );
+                let mut next = Autoroute {
+                    optimize_vias: Some(true),
+                    ..request.as_ref().clone()
+                };
+                if let Some(price) = next.via_cost {
+                    let alternative = self.plated_span.or_else(|| {
+                        final_polish.then(|| Length::new(price.to_nm().saturating_mul(2)))
+                    });
+                    if let Some(higher) = alternative.filter(|&value| value > price) {
+                        next.via_cost = Some(higher);
+                        self.price_reference = Some(count - 1);
+                    }
+                }
+                requests.insert(count, next);
                 None
             } else {
                 Some(StopReason::TargetReached)
@@ -468,6 +547,7 @@ impl Search {
             }
             None
         };
+        !excessive_detour
     }
 
     pub(super) fn stopped(&self) -> bool {
@@ -547,6 +627,21 @@ fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repricing_limits_extra_length_against_the_original_cost_and_board_total() {
+        let added = |vias, length| AddedCopper {
+            vias,
+            length_mm: BTreeMap::from([(Layer::TOP_COPPER, length)]),
+            ..Default::default()
+        };
+        let base = added(8, 200.0);
+        assert!(!excessive_detour(&base, &added(7, 206.0), 3.0));
+        assert!(excessive_detour(&base, &added(7, 206.1), 3.0));
+        assert!(excessive_detour(&base, &added(0, 211.0), 3.0));
+        assert!(!excessive_detour(&base, &added(0, 210.0), 3.0));
+        assert!(excessive_detour(&base, &added(8, 201.0), 3.0));
+    }
 
     #[test]
     fn negotiated_full_board_compares_a_plan_before_refining_the_grid() {

@@ -69,6 +69,75 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn automatic_comparison_prices_existing_plated_access_and_respects_explicit_costs() {
+    // All three pairs cross. With two layers one pair must change sides.
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("crossings.kicad_pcb");
+    let mut source = String::from(
+        r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 20 20) (layer "Edge.Cuts"))
+      (footprint "Test:Port" (layer "F.Cu") (at 0 0) (attr through_hole)
+        (property "Reference" "J1" (at 10 2 0) (layer "F.SilkS") (effects (font (size 1 1))))"#,
+    );
+    for (i, (x, y, net)) in [
+        (2, 1.1, "A"),
+        (10, 1.1, "B"),
+        (18, 1.1, "C"),
+        (18, 18.9, "A"),
+        (10, 18.9, "B"),
+        (2, 18.9, "C"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        source.push_str(&format!(
+            r#"
+            (pad "{i}" thru_hole circle (at {x} {y}) (size 1.4 1.4) (drill 0.6)
+            (layers "*.Cu" "*.Mask") (net "{net}"))"#
+        ));
+    }
+    source.push_str("))");
+    fs::write(&pcb, source).unwrap();
+    let (mut session, _) = create(
+        dir.path(),
+        "crossings",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    let before = board(&session);
+    for explicit in [false, true] {
+        let mut options =
+            json!({"trace_width":0.2,"grid_pitch":0.2,"via_size":0.6,"via_drill":0.3});
+        if explicit {
+            options["via_cost"] = json!(3.0);
+        }
+        let job = routing::prepare_comparison_job(
+            &session,
+            serde_json::from_value(json!({"options":options,"automatic":{"max_trials":2}}))
+                .unwrap(),
+        )
+        .unwrap();
+        let data =
+            routing::finish_comparison(&mut session, routing::run_comparison_job(job).unwrap())
+                .unwrap()
+                .result;
+        let attempts = data["automatic"]["attempts"].as_array().unwrap();
+        assert_eq!(attempts.len(), 2, "{data}");
+        assert_eq!(attempts[0]["unrouted"], 0, "{attempts:?}");
+        assert_eq!(attempts[1]["optimize_vias"], true, "{attempts:?}");
+        assert_eq!(attempts[0]["via_cost_mm"], 3.0);
+        assert_eq!(
+            attempts[1]["via_cost_mm"].as_f64().unwrap() > 3.0,
+            !explicit
+        );
+        assert!(data["recommended"].is_string());
+    }
+    assert_eq!(board(&session), before);
+}
+
+#[test]
 fn inner_tracks_see_the_full_unconnected_plated_land_after_import() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("inner.kicad_pcb");

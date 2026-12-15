@@ -194,7 +194,7 @@ pub struct AutomaticArgs {
 }
 
 impl AutomaticArgs {
-    fn options(self) -> AutomaticRouting {
+    fn options(self, adaptive_via_cost: bool) -> AutomaticRouting {
         let defaults = AutomaticRouting::default();
         AutomaticRouting {
             max_trials: self.max_trials.unwrap_or(defaults.max_trials),
@@ -202,6 +202,7 @@ impl AutomaticArgs {
                 .max_time_ms
                 .map_or(defaults.max_time, Duration::from_millis),
             keep: self.keep.unwrap_or(defaults.keep),
+            adaptive_via_cost,
         }
     }
 }
@@ -667,6 +668,7 @@ pub fn prepare_comparison_job(
         ));
     }
     let mut options = args.options;
+    let mut adaptive_via_cost = false;
     if args.automatic.is_some() {
         if args.trials.is_some() || args.orders.is_some() {
             return Err(ToolError::invalid(
@@ -675,6 +677,7 @@ pub fn prepare_comparison_job(
         }
         let bare = bare_board(open.project(), &options)?;
         let whole = *options.negotiated.get_or_insert(bare) && bare && options.nets.is_empty();
+        adaptive_via_cost = whole && options.via_cost.is_none();
         // A whole-board pass starts with short connections and revisits
         // conflicts together. Keep the existing local repair defaults.
         options.pad_escape.get_or_insert(!whole);
@@ -700,7 +703,11 @@ pub fn prepare_comparison_job(
     if let Some(automatic) = args.automatic {
         return open
             .routing
-            .prepare_automatic_comparison(&open.editor, command, automatic.options())
+            .prepare_automatic_comparison(
+                &open.editor,
+                command,
+                automatic.options(adaptive_via_cost),
+            )
             .and_then(|job| job.with_refill_passes(passes))
             .map(|job| job.with_trace_preferences(trace_preferences))
             .map_err(routing_error);

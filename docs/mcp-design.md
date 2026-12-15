@@ -2065,6 +2065,14 @@ to false to skip this trial or true to run cleanup within each pass.
 `automatic.attempts[].effort` counts `via_trials` and `removed_vias` during
 search. Use `added.vias` for the final count of new vias after refill.
 
+On an unrouted board without pours or layer weights, the automatic cleanup
+can try a higher via cost. Two-layer boards with at least 75% plated
+contacts use the diagonal of the pad bounds. The last trial can also
+double the cost for a complete solution with warnings. Explicit `via_cost`
+disables both adjustments. A repriced trial marked `excessive_detour` is
+discarded if the extra length exceeds 5% or twice the original via cost
+per saved hole.
+
 `automatic.stop_reason` reports `target_reached`, `no_selected_gaps`,
 `trial_limit`, `time_limit` or `exhausted`. Each retained candidate's
 one-based `attempt` links to `automatic.attempts`. Discarded trials have

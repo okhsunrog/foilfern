@@ -367,7 +367,7 @@ impl RoutingComparisonJob {
                 trace_length_mm,
                 trace_preferences,
             };
-            if let (Some(search), Some(added)) = (&mut automatic, added) {
+            let retain = if let (Some(search), Some(added)) = (&mut automatic, added) {
                 search.record(
                     &mut requests,
                     &entry,
@@ -375,9 +375,13 @@ impl RoutingComparisonJob {
                     added,
                     trial_start.elapsed(),
                     search.selected_gaps(&before),
-                );
+                )
+            } else {
+                true
+            };
+            if retain {
+                candidates.push((candidate, entry));
             }
-            candidates.push((candidate, entry));
             // Stable sort: preserve caller order when measured scores tie.
             candidates.sort_by(|(_, a), (_, b)| {
                 a.rank().cmp(&b.rank()).then_with(|| {
