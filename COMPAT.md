@@ -1061,6 +1061,9 @@ Rendering only; no file is affected.
   computed with Clipper (only overlapping shapes are united) instead of
   `QPainterPath::united()`, and "is the text inside the grab area" uses the
   same union; the imported files of the upstream test data are identical.
+- KiCad mixed round and chamfered pads use a custom copper outline with
+  quarter-circle arcs on round corners. The upstream library converter
+  warns and drops the chamfers.
 - KiCad footprints: lines are grouped into polygons per (layer, width) in
   a deterministic order (layer order, then width) instead of upstream's
   `QMap` order keyed by `Layer` pointers, so the order of polygons in

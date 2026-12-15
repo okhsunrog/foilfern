@@ -59,7 +59,7 @@ to a fresh directory. Source files are read only.
 All three keep the board outline, supported keepouts, mask and paste
 polygons, layer count, thickness and supported rules. Back-side footprints
 can include custom pad primitives, trapezoids and chamfered rectangles.
-Mixed rounded and chamfered corners on a back-side pad are rejected. A sibling
+Mixed rounded and chamfered corners retain both shapes. A sibling
 `.kicad_pro` supplies rules and exact net-class assignments. Older files
 can supply setup and net classes directly. Verify the resulting rules,
 especially annular rings inferred from the legacy minimum via and drill

@@ -69,6 +69,41 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn mixed_chamfer_and_rounding_retain_the_correct_corners_on_both_faces() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("corners.kicad_pcb");
+    let source = r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 24 20) (layer "Edge.Cuts"))
+      (footprint "Test:Corners" (layer "F.Cu") (at 10 10) (attr smd)
+        (property "Reference" "U1" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" smd roundrect (at 0 0 90) (size 0.2 0.5)
+          (layers "F.Cu" "F.Mask") (roundrect_rratio 0.25)
+          (chamfer_ratio 0.2) (chamfer top_left) (net "DATA"))))"#;
+    for (name, side, x) in [("front", "F.", -1.), ("back", "B.", 1.)] {
+        let (prefix, footprint) = source.split_once("(footprint").unwrap();
+        fs::write(
+            &pcb,
+            format!("{prefix}(footprint{}", footprint.replace("F.", side)),
+        )
+        .unwrap();
+        let (mut session, path) = create(dir.path(), name, json!({"kicad_board":pcb})).unwrap();
+        reopen(&mut session, path);
+        let b = board(&session);
+        let pad = &b["devices"][0]["pads"][0];
+        let outline = pad["custom_outline"].as_array().unwrap();
+        assert_eq!(
+            outline.iter().filter(|v| v["arc_deg"] == -90.0).count(),
+            3,
+            "{pad}"
+        );
+        assert!(outline.contains(&json!({"x":x*0.06,"y":0.25})), "{pad}");
+        assert!(outline.contains(&json!({"x":x*0.1,"y":0.21})), "{pad}");
+    }
+}
+
+#[test]
 fn thermal_land_and_its_plated_pin_share_one_native_connection() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("thermal.kicad_pcb");

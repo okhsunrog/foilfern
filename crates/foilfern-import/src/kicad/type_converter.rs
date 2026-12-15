@@ -8,6 +8,8 @@
 //!   methods using `Uuid::createRandom()`).
 //! - Lines are grouped by layer in the order of the LibrePCB layer list
 //!   (upstream: by the memory address of the layer objects), see COMPAT.md.
+//! - Mixed round/chamfered pad corners use a native custom outline. The
+//!   upstream importer would drop the chamfers on such a rectangle.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -848,6 +850,19 @@ impl KiCadTypeConverter {
                 // Plain rect.
                 actual_shape_outline = Path::centered_rect(width, height, UnsignedLength::ZERO);
             }
+        } else if p.shape == KiCadPadShape::RoundRect
+            && p.chamfer_ratio > 0.0
+            && !p.chamfer_edges.is_empty()
+        {
+            shape = PadShape::Custom;
+            custom_shape_outline = mixed_corners(
+                width,
+                height,
+                UnsignedLength::new(min_size.scaled(p.round_rect_r_ratio))?,
+                UnsignedLength::new(min_size.scaled(p.chamfer_ratio))?,
+                &p.chamfer_edges,
+            );
+            actual_shape_outline = custom_shape_outline.clone();
         } else if p.shape == KiCadPadShape::RoundRect {
             // Rounded rect.
             radius = UnsignedLimitedRatio::new(Ratio::from_normalized(
@@ -858,9 +873,6 @@ impl KiCadTypeConverter {
                 height,
                 UnsignedLength::new(min_size.scaled(p.round_rect_r_ratio))?,
             );
-            if (p.chamfer_ratio > 0.0) && !p.chamfer_edges.is_empty() {
-                log.warning("Pads with mixed rounded and chamfered edges are not supported yet.");
-            }
         } else if p.shape == KiCadPadShape::Trapezoid {
             // Trapezoidal.
             shape = PadShape::Custom;
@@ -1352,6 +1364,48 @@ impl KiCadTypeConverter {
         let key = key.to_lowercase();
         props.iter().find(|p| p.key.to_lowercase() == key)
     }
+}
+
+/// A rectangle in footprint coordinates, clockwise from its left edge.
+/// Keep true quarter-circle arcs so exports and clearance use the same path.
+fn mixed_corners(
+    width: PositiveLength,
+    height: PositiveLength,
+    radius: UnsignedLength,
+    chamfer: UnsignedLength,
+    edges: &[KiCadEdge],
+) -> Path {
+    let (x, y) = (width / 2, height / 2);
+    let mut path = Path::default();
+    let mut corner = |edge, points: &dyn Fn(Length) -> (Point, Point)| {
+        let beveled = edges.contains(&edge);
+        let distance = if beveled { *chamfer } else { *radius }.min(x).min(y);
+        let (start, end) = points(distance);
+        path.add_vertex(
+            start,
+            if beveled || start == end {
+                Angle::DEG0
+            } else {
+                -Angle::DEG90
+            },
+        );
+        path.add_vertex(end, Angle::DEG0);
+    };
+    corner(KiCadEdge::TopLeft, &|d| {
+        (Point::new(-x, y - d), Point::new(-x + d, y))
+    });
+    corner(KiCadEdge::TopRight, &|d| {
+        (Point::new(x - d, y), Point::new(x, y - d))
+    });
+    corner(KiCadEdge::BottomRight, &|d| {
+        (Point::new(x, -y + d), Point::new(x - d, -y))
+    });
+    corner(KiCadEdge::BottomLeft, &|d| {
+        (Point::new(-x + d, -y), Point::new(-x, -y + d))
+    });
+    path.close();
+    path.clean();
+    path
 }
 
 /// Index of the pad shape in upstream's enum (for messages).

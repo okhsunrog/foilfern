@@ -25,7 +25,7 @@ use foilfern_core::utils::message_logger::MessageLogger;
 use serde_json::Value;
 
 use super::project_import::{ImportedSymbol, Instance, angle, invalid, point, property, read_root};
-use super::types::{KiCadEdge, KiCadFootprint, KiCadLayer, KiCadPadShape};
+use super::types::{KiCadEdge, KiCadFootprint, KiCadLayer};
 use super::{Error, KiCadLibraryConverter, KiCadTypeConverter, Result};
 
 mod copper;
@@ -849,16 +849,6 @@ fn normalize_footprint(
         // KiCad stores the left/right height difference in rect_delta.x.
         // Mirroring swaps those heights while preserving the top/bottom widths.
         pad.rect_delta.width = -pad.rect_delta.width;
-        if pad.shape == KiCadPadShape::RoundRect
-            && pad.round_rect_r_ratio > 0.0
-            && pad.chamfer_ratio > 0.0
-            && !pad.chamfer_edges.is_empty()
-        {
-            return Err(invalid(format!(
-                "Mixed round and chamfered corners on flipped pad in '{}'.",
-                footprint.name
-            )));
-        }
         for edge in &mut pad.chamfer_edges {
             *edge = match *edge {
                 KiCadEdge::TopLeft => KiCadEdge::TopRight,
