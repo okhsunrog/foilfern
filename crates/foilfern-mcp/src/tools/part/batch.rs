@@ -49,8 +49,10 @@ pub struct Request {
     lcsc: Option<String>,
     /// Exact supplier MPN, resolved through the JLC index and checked against CAD.
     mpn: Option<String>,
-    /// Exact official KiCad Library:Symbol, with its default footprint.
+    /// Exact official KiCad Library:Symbol.
     kicad: Option<String>,
+    /// For KiCad only, override the default with an exact Library:Footprint.
+    footprint: Option<String>,
     /// Exact installed device name, MPN or UUID (project takes precedence).
     native: Option<String>,
     /// Optional unique instance name, also used as the design document key.
@@ -65,16 +67,23 @@ pub struct Request {
 enum Source {
     Lcsc(String),
     Mpn(String),
-    KiCad(String),
+    KiCad(String, Option<String>),
     Native(String),
 }
 
 impl Request {
     fn source(&self) -> ToolResult<Source> {
+        if let Some(fp) = &self.footprint
+            && (self.kicad.is_none() || fp.trim().is_empty())
+        {
+            return Err(ToolError::invalid(
+                "A footprint override requires kicad and a Library:Footprint identifier.",
+            ));
+        }
         let (source, name) = match (&self.lcsc, &self.mpn, &self.kicad, &self.native) {
             (Some(id), None, None, None) => (Source::Lcsc(id.clone()), id),
             (None, Some(id), None, None) => (Source::Mpn(id.clone()), id),
-            (None, None, Some(id), None) => (Source::KiCad(id.clone()), id),
+            (None, None, Some(id), None) => (Source::KiCad(id.clone(), self.footprint.clone()), id),
             (None, None, None, Some(id)) => (Source::Native(id.clone()), id),
             _ => {
                 return Err(ToolError::invalid(
@@ -224,7 +233,7 @@ impl Batch {
                 } else {
                     Ok(json!({
                         "source": "kicad", "outcome": "partial", "warnings": out.warnings,
-                        "reason": "Expected one device with a footprint.",
+                        "reason": "Expected one device. Set footprint to an exact Library:Footprint when the symbol has no default.",
                         "candidates": devices.iter().map(|d| &d["uuid"]).collect::<Vec<_>>()
                     }))
                 }
@@ -272,7 +281,7 @@ impl Batch {
                     .or(request.mpn.as_deref())
                     .or(row["name"].as_str())
                     .unwrap_or_else(|| match &source {
-                        Source::KiCad(s) => s.rsplit(':').next().unwrap_or(s),
+                        Source::KiCad(s, _) => s.rsplit(':').next().unwrap_or(s),
                         Source::Mpn(s) | Source::Native(s) | Source::Lcsc(s) => s,
                     });
                 let url = request
@@ -365,13 +374,13 @@ async fn prepare(
 ) -> ToolResult<Prepared> {
     match source {
         Source::Native(name) => Ok(Prepared::Native(name.clone())),
-        Source::KiCad(name) => {
+        Source::KiCad(name, footprint) => {
             let args = LibraryImportArgs {
                 format: ImportFormat::Kicad,
                 source: format!("official:{name}"),
                 source_cache: Some(cache),
                 official_release: None,
-                official_footprint: None,
+                official_footprint: footprint.clone(),
                 shapes_3d: None,
                 library: None,
                 dry_run: false,

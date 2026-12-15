@@ -649,6 +649,8 @@ async fn batch_acquisition_deduplicates_and_keeps_failures_visible() {
     for parts in [
         json!([]),
         json!([{"lcsc":"C123","native":"X"}]),
+        json!([{"lcsc":"C123","footprint":"X:Y"}]),
+        json!([{"kicad":"Test:CHILD","footprint":""}]),
         json!([{"lcsc":"C123","designator":"U1"},{"lcsc":"C123","designator":"U1"}]),
     ] {
         let error = invoke(

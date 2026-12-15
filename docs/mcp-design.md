@@ -3296,15 +3296,18 @@ plain 403 denials pause that service locally. Offline hits remain usable.
 {"parts":[
   {"mpn":"LMR36510ADDAR","designator":"U1"},
   {"lcsc":"C8734","designator":"U2"},
-  {"kicad":"Interface_USB:CH340G","designator":"U3"},
+  {"kicad":"Connector:USB_C_Receptacle_USB2.0_16P",
+   "footprint":"Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12","designator":"J1"},
   {"native":"Resistor 0805","designator":"R1","value":"1k"}
 ]}
 ```
 
 Choose exactly one source per row. Native queries search installed devices
 by exact name, MPN or UUID including the project library. KiCad uses the
-pinned official release and default footprint. Use single-source tools for
-a dry run, hash constraints, mandatory models or a footprint override.
+pinned official release. Use `footprint` to choose an exact package in
+place of the symbol default. Missing symbols can suggest names from the
+same cached release. Use single-source tools for dry runs, hash constraints
+or mandatory models.
 No fuzzy fallback. Unresolved MPN rows may include up to 12 unverified
 index `candidates` (MPN, LCSC ID, package) and a `more_candidates` flag.
 Ambiguous exact matches list only matching article numbers. A rejected

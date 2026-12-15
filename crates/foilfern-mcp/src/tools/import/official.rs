@@ -128,7 +128,94 @@ fn identifier(value: &str) -> ToolResult<(String, String)> {
     Ok((library.into(), name.into()))
 }
 
-fn symbol_node(root: &SExpression, name: &str) -> ToolResult<SExpression> {
+// Suggest names from the exact release only. Hints never select a
+// different symbol and never cause a network request.
+fn no_symbol(
+    library: &str,
+    name: &str,
+    release: &str,
+    offline: bool,
+    candidates: impl IntoIterator<Item = String>,
+) -> ToolError {
+    let query = name.to_lowercase();
+    let mut ranked = candidates
+        .into_iter()
+        .filter(|s| s != name && component(s).is_ok())
+        .filter_map(|s| {
+            let score = strsim::jaro_winkler(&query, &s.to_lowercase());
+            (score >= 0.60).then_some((score, s))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by(|(a, aa), (b, bb)| b.total_cmp(a).then(aa.cmp(bb)));
+    ranked.dedup();
+    let where_ = if offline {
+        "in the local cache for"
+    } else {
+        "in"
+    };
+    let mut message =
+        format!("Symbol {name:?} not found {where_} KiCad library {library:?} at {release}.");
+    if !ranked.is_empty() {
+        let hints = ranked
+            .iter()
+            .take(5)
+            .map(|(_, s)| format!("{library}:{s}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        message.push_str(&format!(" Similar symbols: {hints}."));
+    }
+    message.push_str(" A footprint name belongs in parts_acquire.footprint or library_import.official_footprint.");
+    ToolError::not_found(message)
+}
+
+async fn missing_file(
+    target: &OfficialTarget,
+    library: &str,
+    symbol: &str,
+    revision: &foilfern_network::kicad_source::Revision,
+    offline: bool,
+) -> ToolError {
+    let dir = target.cache.path_to("bundles-v1");
+    let (library, symbol, rev) = (library.to_owned(), symbol.to_owned(), revision.clone());
+    tokio::task::spawn_blocking(move || {
+        let prefix = format!("{library}:");
+        let mut names = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(dir.as_path()) {
+            for entry in entries.flatten().take(512) {
+                let file = entry.path().join("kicad-source.json");
+                if !std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= 256 * 1024) {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(file) else {
+                    continue;
+                };
+                let Ok(info) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                    continue;
+                };
+                if info["sources"].as_array().is_some_and(|sources| {
+                    sources
+                        .iter()
+                        .any(|s| s["repository"] == "kicad-symbols" && s["commit"] == rev.commit)
+                }) && let Some(name) = info["symbol"]
+                    .as_str()
+                    .and_then(|n| n.strip_prefix(&prefix))
+                {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        no_symbol(&library, &symbol, &rev.reference, offline, names)
+    })
+    .await
+    .unwrap_or_else(|e| ToolError::internal(e.to_string()))
+}
+
+fn symbol_node(
+    root: &SExpression,
+    name: &str,
+    library: &str,
+    release: &str,
+) -> ToolResult<SExpression> {
     if root
         .as_list()
         .is_none_or(|list| list.name() != "kicad_symbol_lib")
@@ -146,9 +233,14 @@ fn symbol_node(root: &SExpression, name: &str) -> ToolResult<SExpression> {
         .collect::<Vec<_>>();
     match matches.as_slice() {
         [node] => Ok((*node).clone()),
-        [] => Err(ToolError::not_found(format!(
-            "Official symbol {name:?} is absent from the pinned source."
-        ))),
+        [] => Err(no_symbol(
+            library,
+            name,
+            release,
+            false,
+            root.children_named("symbol")
+                .filter_map(|child| child.child_value::<String>("@0").ok()),
+        )),
         _ => Err(ToolError::new(
             ErrorKind::Conflict,
             "Duplicate exact symbol names in official source.",
@@ -158,13 +250,14 @@ fn symbol_node(root: &SExpression, name: &str) -> ToolResult<SExpression> {
 
 async fn parsed_symbol(
     file: SourceFile,
+    library: String,
     name: String,
 ) -> ToolResult<(SExpression, SExpression, KiCadSymbol)> {
     tokio::task::spawn_blocking(move || {
         let bytes = bundle::read(&file)?;
         let root = SExpression::parse(&bytes, Some(&file.file), Mode::Permissive)
             .map_err(|e| ToolError::invalid(e.to_string()))?;
-        let node = symbol_node(&root, &name)?;
+        let node = symbol_node(&root, &name, &library, &file.revision.reference)?;
         let log = MessageLogger::new();
         let symbol = KiCadSymbol::parse(&node, &log)?;
         if let Some(error) = log
@@ -258,8 +351,8 @@ pub async fn prepare(
                 .await
             {
                 Ok(file) => file,
-                Err(error) if missing(&error) => {
-                    let file = provider
+                Err(error) if missing(&error) || matches!(error, SourceError::Offline(_)) => {
+                    let file = match provider
                         .file(
                             &revision,
                             &format!("{library}.kicad_sym"),
@@ -268,7 +361,20 @@ pub async fn prepare(
                             Default::default(),
                         )
                         .await
-                        .map_err(source_error)?;
+                    {
+                        Ok(file) => file,
+                        Err(e) if missing(&e) || matches!(e, SourceError::Offline(_)) => {
+                            return Err(missing_file(
+                                target,
+                                &library,
+                                &current,
+                                &revision,
+                                matches!(policy, CachePolicy::Offline),
+                            )
+                            .await);
+                        }
+                        Err(e) => return Err(source_error(e)),
+                    };
                     aggregate = Some(file.clone());
                     file
                 }
@@ -281,7 +387,7 @@ pub async fn prepare(
         {
             sources.push(source.clone());
         }
-        let (root, node, parsed) = parsed_symbol(source, current.clone()).await?;
+        let (root, node, parsed) = parsed_symbol(source, library.clone(), current.clone()).await?;
         if merged.is_none() {
             merged = Some(root);
         }
@@ -289,7 +395,10 @@ pub async fn prepare(
             footprint = parsed
                 .properties
                 .iter()
-                .find(|property| property.key.eq_ignore_ascii_case("footprint"))
+                .find(|property| {
+                    property.key.eq_ignore_ascii_case("footprint")
+                        && !property.value.trim().is_empty()
+                })
                 .map(|property| property.value.clone());
         }
         inherited.push(node);

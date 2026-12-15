@@ -162,6 +162,18 @@ async fn official_sources_merge_parents_import_models_and_keep_license_provenanc
             .len(),
         1
     );
+    for cache in ["offline", "prefer_cache"] {
+        let mut absent = args(true, cache);
+        absent.source = "official:Test:CHILDx".into();
+        let err = import::official::prepare(&target, absent, provider.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::NotFound, "{err}");
+        for hint in ["CHILDx", "Test:CHILD", "10.0.8"] {
+            assert!(err.message.contains(hint), "{err}");
+        }
+        assert!(!err.message.contains("https://"));
+    }
     let mut invalid = args(true, "offline");
     invalid.source = "official:../escape:CHILD".into();
     assert_eq!(
