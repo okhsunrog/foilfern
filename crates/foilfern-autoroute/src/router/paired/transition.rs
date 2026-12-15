@@ -338,7 +338,8 @@ impl Span {
                         // minimizing skew and independently routed length.
                         let score = 10 * i128::from(d) * i128::from(deviation)
                             + i128::from(longer + unmatched)
-                            + 4 * i128::from(skew);
+                            + 4 * i128::from(skew)
+                            + router.reference_loss(wires, &runs);
                         if best.as_ref().is_some_and(|c| c.score <= score) {
                             continue;
                         }

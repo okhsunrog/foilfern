@@ -122,6 +122,7 @@ impl Router<'_> {
         self.wire_route[w] = None;
         self.trace_maps.clear();
         self.via_maps.clear();
+        self.rebuild_route_maps();
         reserved
     }
 }

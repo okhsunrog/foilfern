@@ -82,6 +82,7 @@ pub(crate) const NEUTRAL: DirFactors = [100; 8];
 pub(crate) struct Query<'a> {
     /// Trace layers plus the via plane of otherwise free mask openings.
     pub exposure: Option<&'a [bool]>,
+    pub reference: Option<crate::router::reference::Cost<'a>>,
     pub guide: Option<&'a crate::router::regions::Guide<'a>>,
     pub edges: Option<Edges<'a>>,
     pub grid: &'a Grid,
@@ -709,6 +710,9 @@ impl Search {
                 if q.exposure.is_some_and(|map| map[idx]) && q.trace_routes[idx] != q.owner {
                     cost = cost.saturating_add(STEP / 4);
                 }
+                if let Some(reference) = q.reference {
+                    cost = cost.saturating_add(reference.trace(layer, nc));
+                }
                 if let Some(guide) = q.guide {
                     cost = cost.saturating_add(guide.cost(layer, c, nc));
                 }
@@ -756,6 +760,9 @@ impl Search {
                         }
                         if let Some(history) = q.congestion {
                             extra += history.cost(history.tile(l, c));
+                        }
+                        if let Some(reference) = q.reference {
+                            extra = extra.saturating_add(reference.transition(layer, l, c));
                         }
                         relax(
                             &mut heap,
@@ -836,6 +843,7 @@ mod tests {
         }
         let mut query = Query {
             exposure: None,
+            reference: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -874,6 +882,7 @@ mod tests {
     fn prefer_an_unclaimed_exit_unless_the_opening_already_belongs_to_this_net() {
         let grid = Grid::new(P::new(0, 0), P::new(2, 0), 1);
         let mut query = Query {
+            reference: None,
             exposure: Some(&[true, false, false, false, false, false]),
             guide: None,
             edges: None,
@@ -909,6 +918,7 @@ mod tests {
         let grid = Grid::new(P::new(0, 0), P::new(4, 2), 1);
         let mut query = Query {
             exposure: None,
+            reference: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -944,6 +954,7 @@ mod tests {
         let grid = Grid::new(P::new(0, 0), P::new(9, 0), 1);
         let mut query = Query {
             exposure: None,
+            reference: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -991,6 +1002,7 @@ mod tests {
         let grid = Grid::new(P::new(0, 0), P::new(2, 0), 1);
         let mut query = Query {
             exposure: None,
+            reference: None,
             guide: None,
             edges: None,
             via_layers: 3,
@@ -1043,6 +1055,7 @@ mod tests {
         fixed[1] = BLOCKED;
         let mut query = Query {
             exposure: None,
+            reference: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1081,6 +1094,7 @@ mod tests {
         let grid = Grid::new(P::new(0, 0), P::new(2, 0), 1);
         let mut query = Query {
             exposure: None,
+            reference: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1144,6 +1158,7 @@ mod tests {
         let sources = [(node(2, 1) as u32, 0)];
         let mut query = Query {
             exposure: None,
+            reference: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1213,6 +1228,7 @@ mod tests {
         let vias = vec![FREE; grid.cells()];
         let mut query = Query {
             exposure: None,
+            reference: None,
             guide: None,
             edges: None,
             via_layers: 0,

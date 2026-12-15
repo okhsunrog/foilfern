@@ -31,6 +31,7 @@ mod escapes;
 mod negotiation;
 mod pad_exit;
 mod paired;
+pub(crate) mod reference;
 pub(crate) mod regions;
 pub use local_via::{
     LocalViaBridge, LocalViaSite, find_escape_vias, find_local_via, find_spaced_escape_vias,
@@ -145,6 +146,7 @@ pub(crate) struct Router<'p> {
     search: Search,
     congestion: Option<Congestion>,
     plan: Option<regions::Plan>,
+    reference: Option<reference::Guide>,
     wires: Vec<Wire>,
     pairs: Vec<crate::PairedRoute>,
     exits: BTreeMap<usize, escapes::Exit>,
@@ -591,6 +593,7 @@ impl<'p> Router<'p> {
             .collect();
 
         let n_wires = wires.len();
+        let reference = reference::Guide::new(problem, grid, &routing);
         Ok(Self {
             problem,
             grid,
@@ -612,6 +615,7 @@ impl<'p> Router<'p> {
             search: Search::default(),
             congestion: None,
             plan: None,
+            reference,
             wires,
             pairs: Vec::new(),
             exits: BTreeMap::new(),
@@ -645,6 +649,14 @@ impl<'p> Router<'p> {
             .net_regions
             .get(&self.nets[net as usize])
             .copied()
+    }
+
+    fn reference_cost(&self, net: u32) -> Option<reference::Cost<'_>> {
+        self.reference.as_ref()?.cost(self.nets[net as usize])
+    }
+
+    fn reference_signal(&self, net: u32) -> bool {
+        self.reference_cost(net).is_some_and(|cost| cost.selected())
     }
 
     fn clearance_of(&self, net: u32) -> Length {
@@ -1279,6 +1291,12 @@ impl<'p> Router<'p> {
                 .find(|&p| inside(p) && clear(start, p) && clear(p, end))?;
             vec![start, turn, end]
         };
+        if self
+            .reference_cost(wire.net)
+            .is_some_and(|c| c.trace_nm(layer, &points) > 0)
+        {
+            return None;
+        }
         Some(Run {
             layer,
             width,
@@ -1417,6 +1435,10 @@ impl<'p> Router<'p> {
             .and_then(|p| p.guide(wire, w));
         let query = Query {
             exposure: self.exposure.as_deref(),
+            reference: self
+                .reference
+                .as_ref()
+                .and_then(|g| g.cost(self.nets[wire.net as usize])),
             guide: guide.as_ref(),
             edges: self.exact_edges.then(|| {
                 crate::search::Edges::new(&map.guard, &self.items, &self.routing, wire.net, h)
@@ -1647,6 +1669,15 @@ impl<'p> Router<'p> {
                 let mut next = i + 1;
                 for j in (i + 2..pts.len()).rev() {
                     if is_octilinear(pts[i], pts[j])
+                        && self.reference_cost(wire.net).is_none_or(|cost| {
+                            let direct = cost.segment(run.layer, pts[i], pts[j]);
+                            direct == 0
+                                || direct
+                                    <= pts[i..=j]
+                                        .windows(2)
+                                        .map(|p| cost.segment(run.layer, p[0], p[1]))
+                                        .sum()
+                        })
                         && self.check_segment_strict(pts[i], pts[j], run.layer, wire.net, h)
                     {
                         next = j;
@@ -1819,6 +1850,10 @@ impl<'p> Router<'p> {
             }
             indices.push(self.items.insert(item));
         }
+        let clear = self.clearance_of(net);
+        if let Some(guide) = &mut self.reference {
+            guide.add(self.nets[net as usize], &runs, &vias, clear.to_nm());
+        }
         self.routes.push(Some(RouteState {
             wire: w,
             net,
@@ -1894,6 +1929,19 @@ impl<'p> Router<'p> {
     }
 
     fn rebuild_route_maps(&mut self) {
+        if let Some(guide) = &mut self.reference {
+            guide.reset();
+            for route in self.routes.iter().flatten() {
+                let id = self.nets[route.net as usize];
+                let rules = &self.problem.rules;
+                guide.add(
+                    id,
+                    &route.runs,
+                    &route.vias,
+                    rules.guarded(rules.clearance_of(&id)).to_nm(),
+                );
+            }
+        }
         for map in self.via_maps.values_mut() {
             map.routes.fill(0);
         }
@@ -2043,6 +2091,10 @@ impl<'p> Router<'p> {
             let (critical_y, local_y, access_y, length_y) = ranks[y];
             critical_x
                 .cmp(&critical_y)
+                .then_with(|| {
+                    self.reference_signal(self.wires[y].net)
+                        .cmp(&self.reference_signal(self.wires[x].net))
+                })
                 .then_with(|| local_x.cmp(&local_y))
                 .then_with(|| access_x.cmp(&access_y))
                 .then_with(|| match policy {

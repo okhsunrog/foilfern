@@ -68,6 +68,25 @@ impl Queue {
 }
 
 impl Context<'_, '_> {
+    fn reference_price(&self, movement: &Move, from: Pose, to: Pose) -> i64 {
+        let mut penalty = 0i64;
+        for i in [0, 1] {
+            let Some(cost) = self.router.reference_cost(self.wires[i].net) else {
+                continue;
+            };
+            let path = movement.path(i);
+            let extra = if movement.change {
+                cost.trace_nm(from.layer, &path[..3])
+                    .saturating_add(cost.trace_nm(to.layer, &path[2..]))
+                    .saturating_add(cost.transition_nm(from.layer, to.layer, path[2]))
+            } else {
+                cost.trace_nm(from.layer, path)
+            };
+            penalty = penalty.saturating_add(extra);
+        }
+        penalty / 2
+    }
+
     fn walk(
         &self,
         reverse_n: bool,
@@ -146,7 +165,8 @@ impl Context<'_, '_> {
                     return;
                 }
                 let edge = Move::new(self, from, pose);
-                if self.allows(from, pose, &edge) {
+                let next = next.saturating_add(self.reference_price(&edge, from, pose));
+                if queue.improves(pose, next) && self.allows(from, pose, &edge) {
                     queue.push(
                         Step {
                             pose,

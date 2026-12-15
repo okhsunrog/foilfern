@@ -238,7 +238,8 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return None;
         }
-        let cost = i128::from(lengths[0].max(lengths[1]))
+        let cost = self.router.reference_loss(self.wires, &runs)
+            + i128::from(lengths[0].max(lengths[1]))
             + 4 * i128::from(lengths[0].abs_diff(lengths[1]))
             + i128::from(self.via_cost) * (runs[0].len() - 1) as i128;
         let c = Candidate {

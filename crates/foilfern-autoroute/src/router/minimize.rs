@@ -68,7 +68,7 @@ impl Router<'_> {
             let Some(r) = route else {
                 continue;
             };
-            if self.is_critical(r.net) || self.paired(r.net) {
+            if self.is_critical(r.net) || self.paired(r.net) || self.reference_signal(r.net) {
                 continue;
             }
             let gain = if r.vias.is_empty() {

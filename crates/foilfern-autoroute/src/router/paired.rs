@@ -358,6 +358,32 @@ impl Router<'_> {
             .any(|pair| pair.nets.contains(&self.nets[net as usize]))
     }
 
+    fn reference_loss(&self, wires: [Wire; 2], runs: &[Vec<Run>; 2]) -> i128 {
+        let mut loss = 0i128;
+        for (wire, lane) in wires.iter().zip(runs) {
+            let Some(cost) = self.reference_cost(wire.net) else {
+                continue;
+            };
+            for r in lane {
+                loss += i128::from(cost.trace_nm(r.layer, &r.points));
+            }
+            for w in lane.windows(2) {
+                if let Some(end) = w[0].points.last() {
+                    loss += i128::from(cost.transition_nm(w[0].layer, w[1].layer, *end));
+                }
+            }
+        }
+        loss
+    }
+
+    fn reference_pair_score(&self, wires: [Wire; 2], c: &Candidate) -> i128 {
+        self.reference_loss(wires, &c.runs)
+            + i128::from(c.lengths[0])
+            + i128::from(c.lengths[1])
+            + 4 * i128::from(c.lengths[0].abs_diff(c.lengths[1]))
+            + 2 * (c.runs[0].len() - 1) as i128 * i128::from(self.problem.rules.via_cost.to_nm())
+    }
+
     /// Only single, complete pad-to-pad spans qualify. A branch of a
     /// larger net must never be reported as a matched electrical path.
     fn pair_wire(&self, net: crate::NetId) -> Option<usize> {
@@ -436,16 +462,34 @@ impl Router<'_> {
                 return ControlFlow::Break(());
             }
             if let Some(chosen) = chosen {
-                self.commit_pair(pair, keys, chosen, false);
+                // A clear direct trunk can span a notch in the ground pour.
+                // Give the joint pathfinder the same loss function and retain
+                // the direct solution until it finds a better alternative.
+                if self.problem.rules.pair_detours
+                    && self.reference_loss(wires, &chosen.runs) > 0
+                    && let Some(alternative) = self.search_pair(wires, pair, stop)
+                    && self.reference_pair_score(wires, &alternative)
+                        < self.reference_pair_score(wires, &chosen)
+                {
+                    if stop() {
+                        return ControlFlow::Break(());
+                    }
+                    self.commit_pair(pair, keys, alternative, true);
+                    self.stats.pair_detours += 1;
+                } else {
+                    if stop() {
+                        return ControlFlow::Break(());
+                    }
+                    self.commit_pair(pair, keys, chosen, false);
+                }
             } else if self.problem.rules.pair_detours {
                 pending.push((pair, keys));
             }
         }
         // Keep simple shared runs and coordinated via rows ahead of the
         // more expensive joint search. The expansion cap is board-wide.
-        let mut budget = detour::BOARD_BUDGET.saturating_sub(self.stats.pair_expansions);
         for (pair, keys) in pending {
-            if budget == 0 {
+            if self.stats.pair_expansions >= detour::BOARD_BUDGET {
                 break;
             }
             if stop() {
@@ -455,10 +499,7 @@ impl Router<'_> {
                 continue;
             }
             let wires = keys.map(|i| self.wires[i]);
-            let before = budget;
-            let chosen = detour::search(self, wires, pair, &mut budget, stop);
-            self.stats.pair_searches += 1;
-            self.stats.pair_expansions += before - budget;
+            let chosen = self.search_pair(wires, pair, stop);
             if stop() {
                 return ControlFlow::Break(());
             }
@@ -468,6 +509,23 @@ impl Router<'_> {
             }
         }
         ControlFlow::Continue(())
+    }
+
+    fn search_pair(
+        &mut self,
+        wires: [Wire; 2],
+        pair: PairPreference,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Candidate> {
+        let mut budget = detour::BOARD_BUDGET.saturating_sub(self.stats.pair_expansions);
+        if budget == 0 {
+            return None;
+        }
+        let before = budget;
+        let choice = detour::search(self, wires, pair, &mut budget, stop);
+        self.stats.pair_searches += 1;
+        self.stats.pair_expansions += before - budget;
+        choice
     }
 
     fn commit_pair(
@@ -564,7 +622,15 @@ impl Router<'_> {
                 + i128::from(longest - trunk)
                 + bends as i128 * i128::from(bend);
             for &(layer, cu, weight) in &layers {
-                let score = base * i128::from(weight);
+                let loss: i128 = wires
+                    .iter()
+                    .zip(&lanes)
+                    .filter_map(|(w, line)| {
+                        self.reference_cost(w.net)
+                            .map(|cost| i128::from(cost.trace_nm(layer, line)))
+                    })
+                    .sum();
+                let score = base * i128::from(weight) + 100 * loss;
                 if best.as_ref().is_some_and(|c: &Candidate| c.score <= score) {
                     continue;
                 }

@@ -82,7 +82,9 @@ impl Router<'_> {
                 return;
             }
             if attached.contains(&id)
-                || self.routes[id].as_ref().is_some_and(|r| self.paired(r.net))
+                || self.routes[id]
+                    .as_ref()
+                    .is_some_and(|r| self.paired(r.net) || self.reference_signal(r.net))
             {
                 continue;
             }

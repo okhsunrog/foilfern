@@ -79,8 +79,8 @@ use std::ops::ControlFlow;
 pub use error::{Error, Result};
 pub use problem::{
     Connection, DiagonalPair, Hole, LayerScope, NeckDown, NetId, Obstacle, PairPreference,
-    PreferredDirection, RoutingOrder, RoutingProblem, RoutingRegion, RoutingRules, Shape, Terminal,
-    TerminalId,
+    PreferredDirection, ReferencePlane, ReturnPath, RoutingOrder, RoutingProblem, RoutingRegion,
+    RoutingRules, Shape, Terminal, TerminalId,
 };
 pub use result::{
     Endpoint, EscapePlan, EscapeState, FrontierBlocker, FrontierSample, PairTransition,

@@ -373,6 +373,25 @@ pub struct PairPreference {
     pub gap: PositiveLength,
 }
 
+/// Connected pour fragments on a physical reference layer. Holes are
+/// represented by cut-ins, as in the board's native plane model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferencePlane {
+    pub fragments: Vec<Vec<Point>>,
+    pub clearance: Length,
+}
+
+/// A geometric routing preference. Slotted planes and missing return
+/// contacts carry a search cost, without changing clearance permissions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReturnPath {
+    pub reference_net: NetId,
+    pub signal_nets: BTreeSet<NetId>,
+    pub planes: BTreeMap<Layer, ReferencePlane>,
+    pub contacts: Vec<Point>,
+    pub contact_radius: PositiveLength,
+}
+
 /// The complete description of a routing task.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RoutingProblem {
@@ -415,6 +434,7 @@ pub struct RoutingProblem {
     pub flexible_nets: BTreeSet<NetId>,
     /// Try explicit pairs before individual paths in their priority tier.
     pub pair_preferences: Vec<PairPreference>,
+    pub return_path: Option<ReturnPath>,
     /// The connections to route.
     pub connections: Vec<Connection>,
     /// Design rules and settings.
