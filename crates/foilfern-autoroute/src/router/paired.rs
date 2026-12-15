@@ -119,27 +119,113 @@ impl Layout {
         ]
     }
 
-    /// Try midpoint and pad-aligned entries, then allow one pitch of
-    /// clearance on either side. Each breakout can shift independently.
+    /// A wide connector can require straight leads past its exposed
+    /// lands. For a widely spaced launch, also sample the half-spacing
+    /// and adjacent pitches instead of stopping after three pitches.
+    fn advances(&self, ends: [P; 2]) -> Vec<i64> {
+        let d = self.pitch;
+        let half = (ends[0].y - ends[1].y).abs() / 2;
+        let mut advances = vec![0, d, 2 * d, 3 * d];
+        if half > 3 * d {
+            advances.extend([half, half + d, half + 2 * d]);
+        }
+        advances
+    }
+
+    /// Check midpoint and pad-aligned entries first. Wide launches also
+    /// allow a few off-center lanes around blocked center lines.
     fn visit(&self, stop: &dyn Fn() -> bool, mut candidate: impl FnMut([Vec<P>; 2], i64)) {
         let d = self.pitch;
         let mut offsets = BTreeSet::new();
-        for (from, to) in self.offsets() {
+        let starts = self.advances(self.start);
+        let ends = self.advances(self.end);
+        let wide = starts.len() > 4 || ends.len() > 4;
+        let usual = self.offsets();
+        let (from, to) = usual[0];
+        let mid = (from + to) / 2;
+        let extra = [2 * d, -2 * d, 3 * d, -3 * d]
+            .into_iter()
+            .filter(|_| wide)
+            .flat_map(|k| [(from + k, to + k), (mid + k, mid + k)]);
+        for (from, to) in usual.into_iter().chain(extra) {
             if !offsets.insert((from, to)) {
                 continue;
             }
             if stop() {
                 return;
             }
-            for lead in [0, d, 2 * d, 3 * d] {
-                for tail in [0, d, 2 * d, 3 * d] {
+            for &lead in &starts {
+                for &tail in &ends {
                     let positions: &[i64] = if from == to { &[5] } else { &[5, 1, 9] };
                     for &position in positions {
                         if let Some((lanes, trunk)) = self.paths(from, to, lead, tail, position) {
+                            self.trim(&lanes, trunk, lead, tail, &mut candidate);
                             candidate(lanes, trunk);
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Fit at most one shallow trapezoid on a straight escape of the
+    /// short lane. Replacing two axial lengths h by two 45 degree
+    /// diagonals adds 2*(floor(sqrt(2)*h)-h) nm. Pick h by inverting
+    /// that expression, with a possible 1 nm residual for odd skew.
+    fn trim(
+        &self,
+        lanes: &[Vec<P>; 2],
+        trunk: i64,
+        lead: i64,
+        tail: i64,
+        test: &mut impl FnMut([Vec<P>; 2], i64),
+    ) {
+        // Leave at least one pitch of uninterrupted straight copper
+        // before, between and after the two diagonal legs.
+        if lead.max(tail) < self.pitch * 5 {
+            return;
+        }
+        let lengths = lanes
+            .each_ref()
+            .map(|lane| lane.windows(2).map(|w| distance(w[0], w[1])).sum::<i64>());
+        let half = u128::from(lengths[0].abs_diff(lengths[1]) / 2);
+        if half == 0 {
+            return;
+        }
+        let h = half + (2 * half * half - 1).isqrt() + 1;
+        let d = self.pitch;
+        if h < d as u128 || h > lead.max(tail) as u128 / 2 {
+            return;
+        }
+        let h = h as i64;
+        let i = usize::from(lengths[1] < lengths[0]);
+        for (finish, available) in [(false, lead), (true, tail)] {
+            if available < 2 * h + 3 * d {
+                continue;
+            }
+            let flip = finish ^ (i == 1 && self.reversed);
+            let line = &lanes[i];
+            let origin = self
+                .frame
+                .map(if flip { line[line.len() - 1] } else { line[0] });
+            let advance = if finish { -1 } else { 1 };
+            let u = origin.x + advance * ((available - 2 * h - d) / 2);
+            for side in [-1, 1] {
+                let offset = origin.y + side * h;
+                let mut bend = [
+                    P::new(u, origin.y),
+                    P::new(u + advance * h, offset),
+                    P::new(u + advance * (h + d), offset),
+                    P::new(u + advance * (2 * h + d), origin.y),
+                ]
+                .map(|p| self.frame.unmap(p));
+                if flip {
+                    bend.reverse();
+                }
+                let mut trial = lanes.clone();
+                let index = if flip { line.len() - 1 } else { 1 };
+                trial[i].splice(index..index, bend);
+                test(trial, trunk);
             }
         }
     }

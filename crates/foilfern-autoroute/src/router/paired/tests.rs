@@ -164,3 +164,38 @@ fn cancellation_cannot_commit_a_single_lane() {
     assert!(r.routes.is_empty() && r.pairs.is_empty());
     assert_eq!(r.wire_route, [None, None]);
 }
+
+#[test]
+fn one_trim_on_a_free_breakout_corrects_the_shorter_lane_in_either_direction() {
+    let width = PositiveLength::new(Length::new(185_000)).unwrap();
+    let gap = PositiveLength::new(Length::new(150_000)).unwrap();
+    let length = |line: &[P]| line.windows(2).map(|w| distance(w[0], w[1])).sum::<i64>();
+    for reversed in [false, true] {
+        let mut pins = [pt(0, 0), pt(45, 0), pt(0, 11), pt(45, 11)].map(P::from);
+        if reversed {
+            pins.swap(2, 3);
+        }
+        let layout = Layout::new(pins, width, gap).unwrap();
+        let shift = layout.offsets()[0].0 + 2 * layout.pitch;
+        let (lanes, trunk) = layout.paths(shift, shift, 5_500_000, 5_500_000, 5).unwrap();
+        assert!(length(&lanes[0]) - length(&lanes[1]) > 1_000_000);
+        let mut options = 0;
+        layout.trim(&lanes, trunk, 5_500_000, 5_500_000, &mut |adjusted, run| {
+            assert_eq!(trunk, run);
+            assert_eq!(lanes[0], adjusted[0]);
+            assert_eq!(lanes[1].first(), adjusted[1].first());
+            assert_eq!(lanes[1].last(), adjusted[1].last());
+            assert!(length(&adjusted[0]).abs_diff(length(&adjusted[1])) <= 1);
+            assert!(
+                adjusted[1]
+                    .windows(2)
+                    .all(|p| super::super::is_octilinear(p[0], p[1]))
+            );
+            options += 1;
+        });
+        assert_eq!(options, 4);
+        layout.trim(&lanes, trunk, 0, layout.pitch, &mut |_, _| {
+            panic!("no space on either lead")
+        });
+    }
+}

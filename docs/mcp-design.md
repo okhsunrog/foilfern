@@ -1659,8 +1659,9 @@ parallel trunk between the launches. Normal clearances still apply
 at the pads. Use the same priority tier for both nets.
 
 The router tries two-pad, equal-width pairs in the supplied order.
-It verifies the lanes and their shared turns together before routing
-the other connections in that tier. If the geometry does not fit or
+It can balance the shorter lane with one 45-degree adjustment on a
+straight launch. It verifies both paths and their shared turns together
+before routing the other connections in that tier. If the geometry does not fit or
 the pair would need a layer change, the ordinary router can still
 connect each net separately. Inspect `routing.pair_results` or the
 retained comparison entry's `pair_results`. Each result includes
