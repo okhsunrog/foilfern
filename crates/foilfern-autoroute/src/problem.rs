@@ -216,6 +216,9 @@ pub struct RoutingRules {
     pub max_rip_ups: u32,
     /// Penalize previously contested locations in later soft searches.
     pub congestion_history: bool,
+    /// Enable bounded conflict negotiation and exact-checked exits from
+    /// pads temporarily boxed in by other generated routes.
+    pub negotiated: bool,
     /// Collect bounded rejected-move samples for failed strict searches.
     pub search_evidence: bool,
     /// Retry budget-limited strict searches with an obstacle-aware distance field.
@@ -253,6 +256,7 @@ impl Default for RoutingRules {
             grid_pitch: None,
             max_rip_ups: 3,
             congestion_history: false,
+            negotiated: false,
             search_evidence: false,
             detour_search: false,
             order: RoutingOrder::Auto,
@@ -353,10 +357,16 @@ pub struct RoutingProblem {
     /// Pads whose flattened copper retains the true axis-aligned extrema.
     /// This permits an exact clearance proof using a separating axis.
     pub exact_pad_bounds: BTreeSet<TerminalId>,
+    /// The same envelope guarantee for pads represented by obstacle
+    /// indices, in particular unconnected pads beside fine-pitch signals.
+    pub exact_pad_obstacles: BTreeSet<usize>,
     /// Pairs joined by fixed, already routed copper. Either end can be used
     /// when attaching to that connected component. Callers must also supply
     /// the copper geometry as obstacles. These links survive every rip-up.
     pub existing_connections: Vec<(TerminalId, TerminalId)>,
+    /// Nets for which the requested pairs form a connectivity tree.
+    /// Empty by default. Leave explicit branch endpoints out of this set.
+    pub flexible_nets: BTreeSet<NetId>,
     /// The connections to route.
     pub connections: Vec<Connection>,
     /// Design rules and settings.

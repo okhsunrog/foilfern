@@ -199,7 +199,7 @@ and intentional PCB-only omissions are distinguished from missing models.
 Use `tools/list` for the tool inventory and request schemas.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `82`, including assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `83`, including negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1498,6 +1498,40 @@ the displaced trace. The entire affected set must respect the same rip-up
 budget and critical-net protection. A surviving endpoint cannot be used to
 claim a connection through a bridge that no longer exists.
 
+**Negotiated routing (API 83).** `routing_prepare` and
+`routing_compare.options` accept `negotiated`. A bare board has no traces,
+vias or planes. `routing_prepare` enables negotiation on such a board for
+a whole-board request with no order override. Automatic comparison enables
+it on bare boards. Use `negotiated: false` to opt out. Explicit comparison
+trials and routing subsets keep the earlier manual default. A negotiated
+search charges 3 mm per via by default. An explicit `via_cost`, including
+zero, wins. This cost does not change via dimensions.
+
+An ordinary launch checks the current board first. In a negotiated attempt
+a pad exit crossing movable generated copper can be reconsidered. The
+router verifies each intersection exactly, checks dependencies, returns
+displaced connections to the front of the queue and treats exhausted and
+higher-priority routes as fixed. Same-net pads can approach a via up to
+its full annulus plus the grid reserve. The pad's additional clearance,
+foreign copper, board and drill rules still apply. Enabling
+`congestion_history` also retains the costs of contested tiles during
+rejected attempts.
+
+At most 24 outstanding requests enter local repair per pass, with 12
+wire attempts per neighborhood and 96 overall. Each attempt can include a
+strict and a displacement search. Restored connections are pinned for that
+transaction. A failed, cancelled or over-budget trial restores the previous
+copper and rip-up counts. Successful trials must strictly reduce the set of
+open terminal pairs.
+
+For whole-net connectivity, if A–B and B–C fail, the router can try A–C
+without removing copper. One gap to B remains. At most 32 such searches
+run per pass. Explicit branch endpoints and regional routing do not grant
+this permission. Nonzero `effort.negotiation_trials`,
+`effort.negotiation_recoveries` and `effort.island_links` count local
+trials, retained repairs and additional links respectively. Inspect the
+post-fill result even when every selected request succeeded.
+
 The reported copper margin belongs to the conservative grid. At pads
 with no interior entry the router can extend a checked lead up to twelve
 grid steps beyond the land. A known axis-aligned pad envelope or an
@@ -1907,8 +1941,10 @@ ranking. These preferences do not alter the route search or the apply gate.
 
 **Automatic comparison (API 82).** Set `automatic: {}` and omit `orders`,
 `trials` and `options.order`. The first trial uses the builtin grid and order.
-The defaults enable pad escape, detour search, congestion history and one
-checked refill pass. Explicit options, including false and zero, stay fixed.
+For a whole bare board the first trial uses negotiation, short connections
+first and the 3 mm via cost. Otherwise the defaults enable pad escape,
+detour search and congestion history. Both cases allow one checked refill
+pass. Explicit options, including false and zero, stay fixed.
 Every trial keeps the net and layer permissions, clearances, dimensions
 and priority tiers. It verifies source trace and via identity and geometry.
 

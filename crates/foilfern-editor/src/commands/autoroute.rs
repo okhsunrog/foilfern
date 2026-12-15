@@ -139,6 +139,9 @@ pub struct Autoroute {
     /// Learn contested locations after successful rip-ups.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub congestion_history: bool,
+    /// Retry crowded connections with bounded displacement and net-tree repair.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub negotiated: bool,
     /// Initial order within each priority tier; omitted keeps builtin defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<RoutingOrder>,
@@ -367,6 +370,12 @@ pub struct RoutingEffort {
     pub exit_retries: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub exit_recoveries: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub negotiation_trials: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub negotiation_recoveries: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub island_links: usize,
     pub rip_ups: usize,
     pub congestion_tiles: usize,
 }
@@ -501,6 +510,9 @@ impl Autoroute {
                 exit_probes: result.stats.exit_probes,
                 exit_retries: result.stats.exit_retries,
                 exit_recoveries: result.stats.exit_recoveries,
+                negotiation_trials: result.stats.negotiation_trials,
+                negotiation_recoveries: result.stats.negotiation_recoveries,
+                island_links: result.stats.island_links,
                 rip_ups: result.stats.rip_ups,
                 congestion_tiles: result.stats.congestion_tiles,
             },
@@ -1031,11 +1043,18 @@ impl Builder<'_> {
         let transform = Transform::new(pad.position, pad.rotation, pad.mirror);
         let clearance = self.clearance(*pad.copper_clearance);
         let net = pad.net;
+        // Only copper matters. Mask and paste changes must not alter
+        // which pad bounds the router can use as a separation proof.
+        let mut exact_bounds = pad.rotation.to_micro_deg() % 90_000_000 == 0;
+        let first_obstacle = self.problem.obstacles.len();
         let mut shapes_per_layer: Vec<(Layer, Vec<Shape>)> = Vec::new();
         for (layer, geometries) in &pad.geometries {
             if !self.copper_layers.contains(layer) {
                 continue;
             }
+            exact_bounds &= geometries
+                .iter()
+                .all(|g| g.shape() == foilfern_core::geometry::PadGeometryShape::RoundedRect);
             let shapes: Vec<Shape> = geometries
                 .iter()
                 .flat_map(|g| pad_geometry_shapes(g, &transform))
@@ -1071,15 +1090,7 @@ impl Builder<'_> {
                 clearance,
             });
             self.problem.pad_terminals.insert(id);
-            // Axis-aligned rounded rectangles have vertices on all four
-            // extrema. Arbitrary curves retain the full flattening reserve.
-            if pad.rotation.to_micro_deg() % 90_000_000 == 0
-                && pad
-                    .geometries
-                    .values()
-                    .flatten()
-                    .all(|g| g.shape() == foilfern_core::geometry::PadGeometryShape::RoundedRect)
-            {
+            if exact_bounds {
                 self.problem.exact_pad_bounds.insert(id);
             }
             self.terminal_anchors.push(anchor);
@@ -1113,6 +1124,11 @@ impl Builder<'_> {
                     );
                 }
             }
+        }
+        if exact_bounds {
+            self.problem
+                .exact_pad_obstacles
+                .extend(first_obstacle..self.problem.obstacles.len());
         }
     }
 
@@ -1474,6 +1490,9 @@ fn extract_with_branches(
     let mut outside_region_wires = Vec::new();
     let branch_nets = branches.iter().map(AirWire::net).collect::<BTreeSet<_>>();
     for net in routed_nets.difference(&branch_nets) {
+        if options.negotiated && region.is_none() {
+            builder.problem.flexible_nets.insert(net.0);
+        }
         for wire in air_wire_builder.build_air_wires(*net) {
             if outside_region(region, &wire) {
                 outside_region_wires.push(wire);

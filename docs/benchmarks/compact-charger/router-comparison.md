@@ -53,6 +53,8 @@ remove an open, so every row also reports other findings.
 | Engine and input | Connected A / B | Vias A / B | Drills intersecting lands A / B | Other KiCad errors A / B |
 |---|---:|---:|---:|---:|
 | Foilfern `e729fc9` | 298 / 300 | 97 / 110 | 0 / 0 | 2 / 1 |
+| Foilfern API 83, original native rules | 326 / 325 | 114 / 128 | 0 / 0 | 1 / 0 |
+| Foilfern API 83, matching stricter edge rule | 326 / 325 | 114 / 128 | 0 / 0 | 0 / 0 |
 | Backplane hub, budget exhausted | 101 / 104 | 8 / 28 | 6 / 9 | 0 / 3 |
 | Backplane SketchRoute | 322 / 318 | 122 / 156 | 36 / 55 | 0 / 0 |
 | tscircuit Pipeline 9 via SRJ | 335 / 335 | 166 / 176 | 6 / 12 | 382 / 748 |
@@ -108,7 +110,81 @@ reached 311 and 310 after reopening, with 103 and 117 vias. Native
 DRC reported only 24 and 25 opens. The same two and one additional
 KiCad edge findings remained.
 
-The next tests separate three effects. Can a blocked launch participate
-in rip-up? Can a displaced branch negotiate an alternative without losing
-a previously completed pair? Can a net with one trapped terminal still
-join its other islands? Measure all three on the same frozen inputs.
+## Negotiated routing, API 83
+
+The development build on `0ddb6c9` used Cargo `release`,
+`target/release/foilfern-mcp`, SHA-256
+`614ab7768bcd42efa99a38ecb03f46f9874654102fd209e7df67fcf8e7cc7b00`.
+Replaying the original whole-board request after ordinary and unconnected
+pad fixes needs no generated code, net-specific ordering or manual escapes.
+The solver receives only physical settings.
+
+```json
+{
+  "layers": ["top_cu", "in1_cu", "in2_cu", "bot_cu"],
+  "trace_width": 0.2, "via_drill": 0.3, "via_size": 0.6,
+  "search_evidence": false
+}
+```
+
+Apply the `routing_prepare` result by ID on a fresh copy, save and reopen.
+For the strict cross-check call `design_rules_set` with
+`{"min_drill_board_clearance":0.75}` before preparation. The via size
+is fixed for this test. This is a conversion of a rule on via copper,
+not a new general drill requirement. The first automatic comparison trial
+also reached 326/325.
+
+| Same stricter edge rule | Connected A / B | Vias A / B | Length A / B in mm |
+|---|---:|---:|---:|
+| Negotiation off, default 2 mm via cost | 314 / 318 | 106 / 117 | 1550 / 1739 |
+| Negotiation off, 3 mm via cost | 314 / 313 | 105 / 99 | 1562 / 1640 |
+| Negotiation on, default 3 mm via cost | 326 / 325 | 114 / 128 | 1787 / 1950 |
+| Negotiation plus congestion history | 325 / 325 | 114 / 129 | 1779 / 1950 |
+| Negotiation plus history and 4 mm via cost | 324 / 325 | 106 / 126 | 1789 / 1963 |
+
+With the stricter rule the prepare/apply/save batches took 6.78 and
+13.89 s in one run. With the original edge rule the batches took 7.13
+and 15.09 s. Measure steady-state latency separately. The default retains
+one more signal on A than the history-enabled variant at the cost of
+about 8 mm of additional trace. These trials cannot establish a universal
+optimum for via cost or ordering.
+
+- **Access.** A pad without a net is still copper. Its certified
+  rectangular bounds must be available for the same separation proof
+  as a connected neighbor. Full-radius via sites on the same net can use
+  the local gap without moving a drill onto a land.
+- **Competition.** Generated copper can be displaced at pad exits.
+  Affected wires go to the front of the queue. A temporary repair pins
+  each restored neighbor and rolls back the entire chain if it cannot
+  keep every connection. On these two controls the extra final
+  neighborhood trials retained zero replacements (10 and 15 attempts).
+  The isolated crossing test demonstrates successful repair, rollback
+  and cancellation. The measured improvement is a result of the combined
+  changes, not evidence for that final pass alone.
+- **Net topology.** When a pad in the middle of a demand tree is trapped,
+  an additional strict link between the other two islands can still
+  reduce the open count. This added one link on A and five on B.
+  Named endpoints in an explicit branch repair retain their meaning.
+- **Independent checks.** Foilfern, LibrePCB strict ERC/DRC, KiCad and
+  [the plot checker](../../gerber-check.md) agreed on 9 and 10 remaining
+  opens under the stricter rule. Reconstructed Gerber and Excellon
+  connectivity matched per net. Both retained all 137 placements,
+  the netlist and all 56 placement checks. No drill intersected a land,
+  mask or stencil opening. No short, lost barrel or unassigned island
+  was found. B still has three clipped legend objects.
+
+## Partial controls
+
+The separate 18-open board still finishes in one automatic trial,
+preserves the 762 existing copper objects and passes LibrePCB checks.
+The original mixed plan with 10 prescribed runs and seven vias still
+leaves the supply open and an unused via on its fixed 0.10 mm grid.
+A second controlled request keeps its 14-net allowlist, dimensions,
+priority tier and exclusions but uses `grid_pitch: 0.075`,
+`bend_cost: 0.2` and `layer_cost_percent: {"inner2": 200}`.
+It reaches zero gaps, errors and warnings after refill and reopening.
+It does not add a trace on the unlisted supply. The independent check
+found 78 named nets, 283 plated holes and no open or short. The original
+30 drill-to-land contacts, 26 mask/paste contacts and clipped dot remain.
+This is an alternative request. The automatic post-edit preservation
+task stays open.

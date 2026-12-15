@@ -156,6 +156,12 @@ pub struct RoutingStats {
     pub exit_retries: usize,
     /// Repeated passes retained after checking all existing connections.
     pub exit_recoveries: usize,
+    /// Detached local attempts including rolled back work.
+    pub negotiation_trials: usize,
+    /// Local attempts that restored every displaced connection.
+    pub negotiation_recoveries: usize,
+    /// Successful strict links around an unreachable intermediate island.
+    pub island_links: usize,
     /// Number of routes ripped up for rerouting.
     pub rip_ups: usize,
     /// Trace-layer and via tiles recorded as contested by successful rip-up.

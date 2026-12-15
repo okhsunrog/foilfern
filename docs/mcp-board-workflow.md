@@ -297,6 +297,13 @@ mutation escape hatch (its length fields use integer nanometers).
 
 ## Review builtin routing before applying it
 
+For a fixed placement without traces, vias or planes, start with one
+`routing_prepare` call. Supply actual trace and via sizes and permitted
+layers. Whole-board requests default to negotiated routing. Read
+`routing.effort`, `validation.after` and the final air wires. A chain of
+open connections around an inaccessible pad can shrink to a single gap.
+Use `negotiated: true` for the same search on an explicit subset.
+
 Use `routing_prepare` with optional `board`, `nets`, `layers`, `trace_width`,
 `via_drill`, `via_size`, `grid_pitch` and `expected_revision`. It returns an
 opaque `candidate`, full validation and remaining connections without changing

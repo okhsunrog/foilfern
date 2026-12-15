@@ -432,6 +432,12 @@ The [exit probe](mcp-design.md#routing-candidates) reserves up to two via
 sites during the critical tier. It never advances an ordinary signal
 ahead of that tier. Rejected trials leave the original result intact.
 
+[Negotiated routing](mcp-design.md#routing-candidates) also checks
+displaceable exits, pins replacements within each local trial and rolls
+back incomplete displacement chains. Only ordinary whole-net connectivity
+can use a replacement edge around a trapped intermediate island.
+Explicit repairs retain their named endpoints.
+
 Plan interacting LQFP fanouts jointly when the order alone is not enough.
 Add local refinement for paths that need more than one bend, and compare
 candidate exits that overlap geometrically even when their grid nodes

@@ -64,7 +64,7 @@ pub struct RoutingPrepareArgs {
     #[serde(default)]
     /// Via outer diameter in mm; respects the minimum annular ring.
     pub via_size: Option<f64>,
-    /// Cost of a layer change as equivalent trace length in mm (default 2).
+    /// Equivalent trace length in mm for a via (default 3 with negotiation, 2 otherwise).
     pub via_cost: Option<f64>,
     /// Equivalent mm for a 45-degree grid bend. A 90-degree turn costs twice as much.
     pub bend_cost: Option<f64>,
@@ -86,6 +86,9 @@ pub struct RoutingPrepareArgs {
     /// Penalize tiles contested by earlier successful rip-ups in this trial.
     #[serde(default)]
     pub congestion_history: Option<bool>,
+    /// Negotiate crowded exits, restore displaced connections and reconnect
+    /// reachable islands. Defaults on for whole bare boards and automatic comparisons on bare boards.
+    pub negotiated: Option<bool>,
     /// Net names or UUIDs to route first and protect from lower priority nets.
     #[serde(default)]
     pub critical_nets: Vec<String>,
@@ -410,6 +413,18 @@ fn route_costs(
     Ok(())
 }
 
+/// Search defaults depend on existing copper. A plane already expresses
+/// routing intent even on a board with no explicit traces or vias.
+fn bare_board(project: &Project, options: &RoutingPrepareArgs) -> ToolResult<bool> {
+    let board = board_edit::board_id(project, options.board.as_deref())?;
+    Ok(project.board(board).is_some_and(|b| {
+        b.planes().is_empty()
+            && b.net_segments()
+                .values()
+                .all(|s| s.traces().is_empty() && s.vias().is_empty())
+    }))
+}
+
 fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Autoroute> {
     write::check_revision(project, args.expected_revision)?;
     let board = board_edit::board_id(project, args.board.as_deref())?;
@@ -426,13 +441,15 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
     };
     let mut command = board_edit::builtin_command(project, board, &options)?;
     command.order = args.order.map(Into::into);
-    command.via_cost = via_cost(args.via_cost)?;
+    let negotiated = args.negotiated.unwrap_or(false);
+    command.via_cost = via_cost(args.via_cost.or(negotiated.then_some(3.0)))?;
     route_costs(&mut command, args.bend_cost, args.layer_cost_percent)?;
     command.search_evidence = args.search_evidence;
     command.detour_search = args.detour_search.unwrap_or(false);
     command.neck_down = args.neck_down.map(PadNeckDownArgs::command).transpose()?;
     command.pad_escape = args.pad_escape.unwrap_or(false);
     command.congestion_history = args.congestion_history.unwrap_or(false);
+    command.negotiated = negotiated;
     command.critical_nets = net_refs(project, &args.critical_nets)?;
     command.avoid_plane_nets = net_refs(project, &args.avoid_plane_nets)?;
     command.avoid_courtyards = component_refs(project, &args.avoid_courtyards)?;
@@ -441,9 +458,16 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
 }
 
 /// Snapshot under the session lock; the returned job needs no live handles.
-pub fn prepare_job(session: &Session, args: RoutingPrepareArgs) -> ToolResult<RoutingJob> {
+pub fn prepare_job(session: &Session, mut args: RoutingPrepareArgs) -> ToolResult<RoutingJob> {
     let open = session.project()?;
     let passes = args.refill_passes.unwrap_or(0);
+    if args.negotiated.is_none()
+        && args.nets.is_empty()
+        && args.order.is_none()
+        && bare_board(open.project(), &args)?
+    {
+        args.negotiated = Some(true);
+    }
     let command = builtin_request(open.project(), args)?;
     open.routing
         .prepare(&open.editor, command)
@@ -628,9 +652,13 @@ pub fn prepare_comparison_job(
                 "Automatic comparison selects its own orders and trials.",
             ));
         }
-        options.pad_escape.get_or_insert(true);
-        options.detour_search.get_or_insert(true);
-        options.congestion_history.get_or_insert(true);
+        let bare = bare_board(open.project(), &options)?;
+        let whole = *options.negotiated.get_or_insert(bare) && bare && options.nets.is_empty();
+        // A whole-board pass starts with short connections and revisits
+        // conflicts together. Keep the existing local repair defaults.
+        options.pad_escape.get_or_insert(!whole);
+        options.detour_search.get_or_insert(!whole);
+        options.congestion_history.get_or_insert(!whole);
         options.refill_passes.get_or_insert(1);
     }
     let passes = options.refill_passes.unwrap_or(0);

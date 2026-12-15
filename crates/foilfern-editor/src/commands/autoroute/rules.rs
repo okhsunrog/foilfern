@@ -384,6 +384,7 @@ impl<'a> Inputs<'a> {
             detour_search: self.options.detour_search,
             pad_escape: self.options.pad_escape,
             congestion_history: self.options.congestion_history,
+            negotiated: self.options.negotiated,
             order: self.options.order.map(Into::into).unwrap_or_default(),
             ..default
         }

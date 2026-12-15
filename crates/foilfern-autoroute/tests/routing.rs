@@ -1421,3 +1421,77 @@ fn off_grid_pad_can_leave_at_exact_clearance_but_never_below_either_net_rule() {
     p.rules.copper_margin = Length::new(-1);
     assert_eq!(route(&p), Err(Error::NegativeClearance));
 }
+
+#[test]
+fn a_trapped_middle_pad_does_not_isolate_the_other_two_sites_of_a_flexible_net() {
+    let mut p = RoutingProblem::new(
+        rect_outline(12., 12.),
+        vec![Layer::TOP_COPPER],
+        RoutingRules {
+            negotiated: true,
+            ..Default::default()
+        },
+    );
+    let n = net(1);
+    let [a, b, c] = [2., 6., 10.].map(|x| smd(&mut p, n, x, 6., 0.6, 0.6));
+    for (x, y, w, h) in [
+        (6., 5., 2.4, 0.3),
+        (6., 7., 2.4, 0.3),
+        (5., 6., 0.3, 2.),
+        (7., 6., 0.3, 2.),
+    ] {
+        p.add_obstacle(Obstacle::keepout(
+            Shape::rect(pt(x, y), mm(w), mm(h)),
+            LayerScope::All,
+        ));
+    }
+    p.connect(a, b);
+    p.connect(b, c);
+    let exact = route(&p).unwrap();
+    assert_eq!(exact.unrouted.len(), 2);
+    assert!(exact.routes.is_empty());
+    assert_eq!(exact.stats.island_links, 0);
+    p.flexible_nets.insert(n);
+    let alternative = route(&p).unwrap();
+    assert_eq!(alternative.stats.island_links, 1);
+    assert_eq!(alternative.routes.len(), 1);
+    assert_eq!(alternative.routes[0].terminals, (a, c));
+    assert_eq!(alternative.unrouted.len(), 1);
+    assert_eq!(alternative.unrouted[0].terminals, (b, c));
+    // Check the actual replacement tree with the independent graph verifier.
+    p.connections[0] = Connection::Terminals(a, c);
+    assert_clean(&p, &alternative);
+}
+
+#[test]
+fn unconnected_fine_pitch_pads_have_the_same_clearance_as_connected_pads() {
+    let mut p = RoutingProblem::new(
+        rect_outline(10., 10.),
+        two_layers(),
+        RoutingRules {
+            grid_pitch: Some(pos(0.1)),
+            trace_width: pos(0.2),
+            clearance: mm(0.2),
+            copper_margin: mm(0.01),
+            ..Default::default()
+        },
+    );
+    let a = smd(&mut p, net(1), 5.05, 3., 0.2, 0.6);
+    let b = smd(&mut p, net(1), 5.05, 8., 0.2, 0.6);
+    p.pad_terminals.extend([a, b]);
+    for x in [4.65, 5.45] {
+        p.add_obstacle(Obstacle::copper(
+            Shape::rect(pt(x, 3.), mm(0.2), mm(0.6)),
+            LayerScope::single(Layer::TOP_COPPER),
+            None,
+        ));
+    }
+    p.connect(a, b);
+    assert!(!route(&p).unwrap().is_complete());
+    p.exact_pad_obstacles.extend([0, 1]);
+    let result = route(&p).unwrap();
+    assert!(result.is_complete());
+    assert_clean(&p, &result);
+    p.obstacles[0].clearance = Some(Length::new(200_001));
+    assert!(!route(&p).unwrap().is_complete());
+}

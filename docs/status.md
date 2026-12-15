@@ -354,6 +354,11 @@ The editor owns one `RoutingService` per open project; MCP is its transport.
   lands, mask and paste at via drills and locates legend objects clipped by
   mask openings. See the [contract](mcp-design.md#assembly-artwork-review)
   and the [independent Gerber check](gerber-check.md).
+- **Negotiated routing (API 83).** Whole-board preparation on a bare
+  placement can recover obstructed exits, reroute displaced branches
+  transactionally and join reachable islands around a trapped terminal.
+  The stricter edge controls close 326/335 and 325/335 from placement
+  with zero drill-to-pad intersections. See [search permissions and limits](mcp-design.md#routing-candidates).
 - **Automatic comparison (API 82).** `routing_compare` accepts
   `automatic: {}` with the board constraints. It records per-attempt work,
   checked connectivity, new copper by layer, bends and vias. Only the best

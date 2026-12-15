@@ -127,7 +127,7 @@ pub(crate) enum Violation {
 }
 
 /// All items, spatially indexed.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Items {
     items: Vec<Item>,
     alive: Vec<bool>,

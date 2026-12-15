@@ -4202,3 +4202,56 @@ fn board_get_includes_standalone_pads_in_the_fabrication_inventory() {
         .result;
     assert!(compact["standalone_pads"].is_null());
 }
+
+#[test]
+fn negotiation_is_reviewable_and_automatic_only_on_a_bare_board() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let base = board_value(&session);
+    let revision = session.project().unwrap().project().revision();
+    let run = |session: &mut Session, options: Value| {
+        let result = automatic_comparison(
+            session,
+            json!({"options":options,"automatic":{"max_trials":1}}),
+        );
+        let id = result["candidates"][0]["candidate"].clone();
+        let preview = routing::routing_preview(session, args(json!({"candidate":id})))
+            .unwrap()
+            .result;
+        routing::routing_discard(session, args(json!({"candidate":id}))).unwrap();
+        preview["request"].clone()
+    };
+    let whole = routing::routing_prepare(&mut session, Default::default())
+        .unwrap()
+        .result;
+    assert_eq!(whole["request"]["negotiated"], true);
+    assert_eq!(whole["request"]["via_cost"], 3_000_000);
+    routing::routing_discard(&mut session, args(json!({"candidate":whole["candidate"]}))).unwrap();
+    let whole = run(&mut session, json!({}));
+    assert_eq!(whole["negotiated"], true);
+    assert_eq!(whole["via_cost"], 3_000_000);
+    assert_eq!(whole["order"], "shortest_first");
+    let enabled = run(&mut session, json!({"nets":["A"]}));
+    assert_eq!(enabled["negotiated"], true);
+    let disabled = run(&mut session, json!({"negotiated":false,"via_cost":3.25}));
+    assert!(disabled.get("negotiated").is_none());
+    assert_eq!(disabled["via_cost"], 3_250_000);
+    let plan = routing::routing_prepare(
+        &mut session,
+        args(json!({
+            "nets":["A"],"negotiated":true,"via_cost":4.0,"expected_revision":revision
+        })),
+    )
+    .unwrap()
+    .result;
+    assert_eq!(plan["request"]["negotiated"], true);
+    assert_eq!(plan["validation"]["after"]["unrouted"], 1);
+    assert_eq!(board_value(&session), base);
+    routing::routing_apply(&mut session, args(json!({"candidate":plan["candidate"]}))).unwrap();
+    let partial = run(&mut session, json!({"nets":["B"]}));
+    assert!(partial.get("negotiated").is_none());
+    let manual = run(&mut session, json!({"nets":["B"],"negotiated":true}));
+    assert_eq!(manual["negotiated"], true);
+    assert!(session.project_mut().unwrap().editor.undo().unwrap());
+    assert_eq!(board_value(&session), base);
+}

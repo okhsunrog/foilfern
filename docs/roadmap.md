@@ -116,11 +116,26 @@ Keep point-to-point repairs exact and count connectivity after reopening.
   terminal access from competition for space. Compare all four code paths.
 - [x] Honor exact pad clearances at dense launches, with an explicit
   negative case for higher pad and net-class minima.
-- [ ] Negotiate blocked exits and displaced routes within a bounded budget.
-- [ ] Connect remaining islands of a multi-terminal net when one
+- [x] Negotiate blocked exits and displaced routes within a bounded budget.
+- [x] Connect remaining islands of a multi-terminal net when one
   intermediate pad cannot be reached. Preserve explicit endpoint requests.
-- [ ] Check the two saved results, all via drills and the stricter KiCad
+- [x] Check the two saved results, all via drills and the stricter KiCad
   via-edge rule. Track via count and routed length as well as closed gaps.
+  API 83 reached 326/335 and 325/335 with the stricter edge rule.
+- [ ] Improve the remaining nine and ten opens without additional drill
+  contacts. Recover legal launch sites before widening any search budget.
+  Profile unproductive late repair trials separately from initial routing.
+
+### Held-out board
+
+[Cheap FOCer 2](https://github.com/shamansystems/Cheap-FOCer-2/tree/c6852fba7ad925dff2006687ad09305694e4694d/source)
+is reserved at `c6852fba7ad925dff2006687ad09305694e4694d`.
+Freeze the charger-tested revision and policy before reading routed
+geometry. Preserve source positions, net assignments and physical rules,
+strip prior routing in a separate copy and record any unsupported features.
+Establish native empty-board and finished-board DRC controls. Report adapter
+effort separately from solver time and test the resulting copper in KiCad.
+Do not tune the solver to this holdout before recording its first result.
 
 ## Schematic composition follow-ups
 

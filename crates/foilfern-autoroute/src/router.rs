@@ -23,6 +23,7 @@ use crate::result::{
 use crate::search::{DirFactors, NEUTRAL, Query, STEP, Search, SearchFailure, TURN_45};
 
 mod local_via;
+mod negotiation;
 mod pad_exit;
 pub use local_via::{
     LocalViaBridge, LocalViaSite, find_escape_vias, find_local_via, find_spaced_escape_vias,
@@ -319,7 +320,7 @@ impl<'p> Router<'p> {
             }
         }
         let edge_count = items.len();
-        for o in &problem.obstacles {
+        for (index, o) in problem.obstacles.iter().enumerate() {
             let (core, radius) = core_of(&o.shape);
             let cl = nm(r.guarded(
                 o.net
@@ -333,7 +334,11 @@ impl<'p> Router<'p> {
                 layers: bits_of(&o.layers),
                 copper_clearance: Some(cl),
                 trace_keep: Some(radius + cl),
-                trace_margin: 0.0,
+                trace_margin: if problem.exact_pad_obstacles.contains(&index) {
+                    nm(r.copper_margin)
+                } else {
+                    0.0
+                },
                 via_keep_other: Some(radius + cl + rules.via_radius),
                 // add_via_connected splits existing traces if the via
                 // center is on the trace, including its edge or a rounded
@@ -382,7 +387,20 @@ impl<'p> Router<'p> {
                     0.0
                 },
                 via_keep_other: Some(via_keep),
-                via_keep_own: Some(radius + nm(r.guarded(r.clearance.max(pad))) + rules.via_radius),
+                // A same-net pad need not keep foreign-net clearance to a
+                // via. Leave the full annulus off the land. The drill,
+                // pad-specific clearance and foreign copper still apply.
+                via_keep_own: Some(
+                    radius
+                        + rules.via_radius
+                        + nm(r.guarded(
+                            if r.negotiated && problem.pad_terminals.contains(&TerminalId(i)) {
+                                pad
+                            } else {
+                                r.clearance.max(pad)
+                            },
+                        )),
+                ),
                 route: None,
             });
         }
@@ -615,14 +633,17 @@ impl<'p> Router<'p> {
         &self,
         comps: &[usize],
         comp: usize,
+        allow_displacement: bool,
         wire: &Wire,
         h: i64,
     ) -> HashMap<u32, (u32, Ep)> {
         let cells = self.grid.cells();
         let map = &self.trace_maps[&(h, self.clearance_of(wire.net))];
         let owner = owner_of(wire.net);
-        let usable_node =
-            |node: usize| usable(map.fixed[node], owner) && usable(map.routes[node], owner);
+        let usable_node = |node: usize| {
+            usable(map.fixed[node], owner)
+                && (allow_displacement || usable(map.routes[node], owner))
+        };
         let mut out: HashMap<u32, (u32, Ep)> = HashMap::new();
         let add = |out: &mut HashMap<u32, (u32, Ep)>, node: usize, cost: u32, ep: Ep| {
             if !usable_node(node) || !self.layer_allowed(wire.net, node / cells) {
@@ -634,7 +655,7 @@ impl<'p> Router<'p> {
             }
         };
         for t in (0..self.problem.terminals.len()).filter(|&t| comps[t] == comp) {
-            for access in self.terminal_access(t, wire.net, h) {
+            for access in self.terminal_access_impl(t, wire.net, h, allow_displacement) {
                 add(
                     &mut out,
                     access.node,
@@ -727,6 +748,18 @@ impl<'p> Router<'p> {
     /// Access nodes of a terminal with the cost of the stub from the
     /// terminal position.
     fn terminal_access(&self, t: usize, net: u32, h: i64) -> Vec<Access> {
+        self.terminal_access_impl(t, net, h, false)
+    }
+
+    /// A movable trace across a pad exit is a conflict to evaluate in
+    /// soft mode. Static copper is checked in both modes.
+    fn terminal_access_impl(
+        &self,
+        t: usize,
+        net: u32,
+        h: i64,
+        allow_displacement: bool,
+    ) -> Vec<Access> {
         let terminal = &self.problem.terminals[t];
         let pos = P::from(terminal.position);
         let is_pad = self.problem.pad_terminals.contains(&TerminalId(t));
@@ -789,7 +822,9 @@ impl<'p> Router<'p> {
                         for i in i0 as i64..=i1 {
                             let c = j as usize * g.nx + i as usize;
                             let node = l * cells + c;
-                            if !usable(map.fixed[node], owner) || !usable(map.routes[node], owner) {
+                            if !usable(map.fixed[node], owner)
+                                || (!allow_displacement && !usable(map.routes[node], owner))
+                            {
                                 continue;
                             }
                             let p = g.point(c);
@@ -818,7 +853,9 @@ impl<'p> Router<'p> {
             };
         let clear_at = |a, b, cu, half_width: i64| {
             self.items
-                .check_segment((a, b), cu, net, half_width as f64, None, &mut |_| false)
+                .check_segment((a, b), cu, net, half_width as f64, None, &mut |_| {
+                    allow_displacement
+                })
                 .is_ok()
         };
         let clear = |a, b, cu| clear_at(a, b, cu, h);
@@ -1071,8 +1108,9 @@ impl<'p> Router<'p> {
         self.ensure_trace_map(h, clearance);
         self.ensure_via_map(clearance);
         let comps = self.components();
-        let sources = self.anchors(&comps, comps[wire.a], &wire, h);
-        let targets = self.anchors(&comps, comps[wire.b], &wire, h);
+        let negotiated = self.problem.rules.negotiated;
+        let sources = self.anchors(&comps, comps[wire.a], soft && negotiated, &wire, h);
+        let targets = self.anchors(&comps, comps[wire.b], soft && negotiated, &wire, h);
         if sources.is_empty() || targets.is_empty() {
             return (Err(UnroutedReason::NoAccess), Vec::new());
         }
@@ -1100,17 +1138,20 @@ impl<'p> Router<'p> {
         // may have lost their individual owners in the merged map.
         let mut fixed_traces = std::borrow::Cow::Borrowed(map.fixed.as_slice());
         let mut fixed_vias = std::borrow::Cow::Borrowed(via_map.fixed.as_slice());
-        if soft
-            && self.problem.rules.pad_escape
-            && self.problem.rules.detour_search
-            && !self.problem.rules.critical_nets.is_empty()
+        let protect_priority = !self.problem.rules.critical_nets.is_empty()
             && !self.is_critical(wire.net)
-        {
-            for item in self
-                .items
-                .iter()
-                .filter(|item| item.route.is_some() && self.is_critical(item.net))
-            {
+            && (negotiated || (self.problem.rules.pad_escape && self.problem.rules.detour_search));
+        if soft && (negotiated || protect_priority) {
+            for item in self.items.iter().filter(|item| {
+                let Some(id) = item.route else {
+                    return false;
+                };
+                (protect_priority && self.is_critical(item.net))
+                    || (negotiated
+                        && self.routes[id].as_ref().is_some_and(|route| {
+                            self.rip_count[route.wire] >= self.problem.rules.max_rip_ups
+                        }))
+            }) {
                 rasterize_trace_item(
                     &self.grid,
                     fixed_traces.to_mut(),
@@ -1764,7 +1805,7 @@ impl<'p> Router<'p> {
                     failures[w] = AttemptFailures::default();
                     continue;
                 }
-                Err(UnroutedReason::NoAccess) => {
+                Err(UnroutedReason::NoAccess) if !problem.rules.negotiated => {
                     failures[w].strict = Some(UnroutedReason::NoAccess);
                     failed.push(state);
                     continue;
@@ -1778,7 +1819,13 @@ impl<'p> Router<'p> {
             if soft_tries[w] < max {
                 soft_tries[w] += 1;
                 let (outcome, ripped) = self.try_route(w, true, &mut failures[w].frontier, stop);
-                queue.extend(ripped);
+                if problem.rules.negotiated {
+                    for displaced in ripped.into_iter().rev() {
+                        queue.push_front(displaced);
+                    }
+                } else {
+                    queue.extend(ripped);
+                }
                 match outcome {
                     Ok(()) => {
                         failures[w] = AttemptFailures::default();
@@ -1816,6 +1863,9 @@ impl<'p> Router<'p> {
                     }
                 }
             }
+        }
+        if !cancelled && problem.rules.negotiated {
+            cancelled = self.negotiate(&mut failures, progress, stop).is_break();
         }
         self.verify_all(&mut failures);
         (self.into_result(&failures, cancelled), cancelled)

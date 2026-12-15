@@ -260,6 +260,9 @@ impl Search {
             effort.exit_probes += trial.effort.exit_probes;
             effort.exit_retries += trial.effort.exit_retries;
             effort.exit_recoveries += trial.effort.exit_recoveries;
+            effort.negotiation_trials += trial.effort.negotiation_trials;
+            effort.negotiation_recoveries += trial.effort.negotiation_recoveries;
+            effort.island_links += trial.effort.island_links;
             effort.rip_ups += trial.effort.rip_ups;
             effort.congestion_tiles += trial.effort.congestion_tiles;
         }
