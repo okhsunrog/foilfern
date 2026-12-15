@@ -1,4 +1,4 @@
-//! Joint same-layer launches and octilinear trunks for explicit pairs.
+//! Joint launches and octilinear trunks for explicit pairs.
 //! No upstream counterpart. The lanes share their turns and are checked
 //! as one proposal before either is committed to the board.
 
@@ -11,9 +11,11 @@ use super::{Ep, LayerScope, P, PadStub, Router, Run, Wire, merge_collinear};
 use crate::geometry::segment_segment_distance;
 use crate::{PairPreference, PairedRoute, TerminalId};
 
+mod transition;
+
 /// A frame where travel is toward +X and the second lane lies above
 /// the first. Only swap and negate coordinates, preserving whole nm.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Frame {
     swap: bool,
     along: i64,
@@ -310,7 +312,8 @@ fn separate(lanes: &[Vec<P>; 2], minimum: i64) -> bool {
 }
 
 struct Candidate {
-    runs: [Run; 2],
+    runs: [Vec<Run>; 2],
+    vias: Option<[P; 2]>,
     lengths: [i64; 2],
     trunk: i64,
     score: i128,
@@ -360,6 +363,8 @@ impl Router<'_> {
         if self.problem.region.is_some() {
             return ControlFlow::Continue(());
         }
+        let mut jobs = Vec::new();
+        let mut bank = Vec::new();
         for &pair in &self.problem.pair_preferences {
             if stop() {
                 return ControlFlow::Break(());
@@ -376,18 +381,40 @@ impl Router<'_> {
             {
                 continue;
             }
-            let chosen = self.coupled(wires, pair, stop);
+            let transition = transition::Span::new(self, wires, pair).map(|span| {
+                bank.push(span);
+                bank.len() - 1
+            });
+            jobs.push((pair, [i, j], transition));
+        }
+        for (pair, keys, transition) in jobs {
             if stop() {
                 return ControlFlow::Break(());
             }
-            let Some(chosen) = chosen else { continue };
-            let layer = self.problem.copper_layers[self.routing[chosen.runs[0].layer]];
-            for (k, run) in [i, j].into_iter().zip(chosen.runs) {
+            if keys.iter().any(|&i| self.wire_route[i].is_some()) {
+                continue;
+            }
+            let wires = keys.map(|i| self.wires[i]);
+            let chosen = match transition {
+                Some(index) => bank[index].search(self, wires, &bank, stop),
+                None => self.coupled(wires, pair, stop),
+            };
+            if stop() {
+                return ControlFlow::Break(());
+            }
+            let Some(chosen) = chosen else {
+                continue;
+            };
+            let layer = self.problem.copper_layers[self.routing[chosen.runs[0][0].layer]];
+            for (lane, (k, runs)) in keys.into_iter().zip(chosen.runs).enumerate() {
                 let w = self.wires[k];
                 self.commit(
                     k,
-                    vec![run],
-                    Vec::new(),
+                    runs,
+                    chosen
+                        .vias
+                        .map(|points| vec![points[lane]])
+                        .unwrap_or_default(),
                     Ep::Terminal(w.a, PadStub::default()),
                     Ep::Terminal(w.b, PadStub::default()),
                 );
@@ -399,6 +426,7 @@ impl Router<'_> {
                 layer,
                 lengths_nm: chosen.lengths,
                 trunk_nm: chosen.trunk,
+                via_centers: chosen.vias.map(|points| points.map(P::to_point)),
             });
         }
         ControlFlow::Continue(())
@@ -498,7 +526,8 @@ impl Router<'_> {
                     continue;
                 }
                 best = Some(Candidate {
-                    runs,
+                    runs: runs.map(|run| vec![run]),
+                    vias: None,
                     lengths,
                     trunk,
                     score,

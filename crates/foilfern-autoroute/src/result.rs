@@ -200,6 +200,9 @@ pub struct PairedRoute {
     pub layer: Layer,
     pub lengths_nm: [i64; 2],
     pub trunk_nm: i64,
+    /// Optional through vias in net order. Layer names the starting
+    /// face of the first lane. Lengths exclude both via barrels.
+    pub via_centers: Option<[Point; 2]>,
 }
 
 /// Result of [`route()`](crate::route).

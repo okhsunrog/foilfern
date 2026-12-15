@@ -360,7 +360,7 @@ impl RoutingRegion {
     }
 }
 
-/// Prefer a joint single-layer run for two named pad-to-pad nets.
+/// Prefer a joint run for two named pad-to-pad nets.
 /// The gap is measured between the copper edges of the parallel trunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PairPreference {

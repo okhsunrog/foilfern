@@ -199,3 +199,173 @@ fn one_trim_on_a_free_breakout_corrects_the_shorter_lane_in_either_direction() {
         });
     }
 }
+
+fn opposite_faces() -> RoutingProblem {
+    let mut p = pair_board(0);
+    for (i, position) in [pt(4, 3), pt(18, 12), pt(18, 13), pt(4, 4)]
+        .into_iter()
+        .enumerate()
+    {
+        let t = &mut p.terminals[i];
+        t.position = position;
+        t.shape = Shape::rect(position, Length::new(1_200_000), Length::new(400_000));
+        if i == 1 || i == 2 {
+            t.layers = LayerScope::single(Layer::BOT_COPPER);
+        }
+    }
+    p
+}
+
+#[test]
+fn mirrored_crossings_keep_both_through_vias_and_their_own_net_endpoints() {
+    for vertical in [false, true] {
+        let mut p = opposite_faces();
+        if vertical {
+            for t in &mut p.terminals {
+                t.position = Point::new(t.position.y, t.position.x);
+                t.shape = Shape::rect(t.position, Length::new(400_000), Length::new(1_200_000));
+            }
+            p.outline = vec![vec![pt(0, 0), pt(16, 0), pt(16, 25), pt(0, 25)]];
+        }
+        let r = crate::route(&p).unwrap();
+        assert!(r.is_complete());
+        assert_eq!(r.paired.len(), 1);
+        assert_eq!(r.vias().count(), 2);
+        let pair = &r.paired[0];
+        let vias = pair.via_centers.unwrap();
+        assert!((vias[0] - vias[1]).length().get() >= *p.rules.via_diameter + p.rules.clearance);
+        assert!(pair.lengths_nm[0].abs_diff(pair.lengths_nm[1]) <= 1);
+        assert!(pair.trunk_nm > 0 && pair.trunk_nm < pair.lengths_nm[0]);
+        for (i, track) in r.routes.iter().enumerate() {
+            assert_eq!(track.net, pair.nets[i]);
+            assert_eq!(track.vias[0].position, vias[i]);
+            assert_eq!(
+                track.segments[0].start,
+                p.terminals[track.terminals.0.0].position
+            );
+            assert_eq!(
+                track.segments.last().unwrap().end,
+                p.terminals[track.terminals.1.0].position
+            );
+            let mut layers = BTreeSet::new();
+            for step in &track.segments {
+                assert!(super::super::is_octilinear(
+                    step.start.into(),
+                    step.end.into()
+                ));
+                if step.start == vias[i] || step.end == vias[i] {
+                    layers.insert(step.layer);
+                }
+            }
+            assert_eq!(layers, [Layer::TOP_COPPER, Layer::BOT_COPPER].into());
+            assert_eq!(
+                pair.lengths_nm[i],
+                track
+                    .segments
+                    .iter()
+                    .map(|s| (s.end - s.start).length().to_nm())
+                    .sum::<i64>()
+            );
+        }
+    }
+}
+
+#[test]
+fn via_pair_cannot_bypass_net_layer_keepout_or_drill_constraints() {
+    for case in 0..5 {
+        let mut p = opposite_faces();
+        let second = p.pair_preferences[0].nets[1];
+        match case {
+            0 => {
+                p.rules.no_vias.insert(second);
+            }
+            1 => {
+                p.rules
+                    .net_layers
+                    .insert(second, [Layer::TOP_COPPER].into());
+            }
+            2 => {
+                p.rules.allowed_layers = Some(vec![Layer::BOT_COPPER]);
+            }
+            3 => {
+                p.rules.drill_clearance = Length::new(30_000_000);
+            }
+            _ => {
+                p.add_obstacle(Obstacle::keepout(
+                    Shape::rect(pt(11, 8), Length::new(25_000_000), Length::new(18_000_000)),
+                    LayerScope::All,
+                ));
+            }
+        }
+        let mut r = Router::new(&p).unwrap();
+        assert!(r.seed_pairs(false, &|| false).is_continue());
+        assert!(r.pairs.is_empty() && r.routes.is_empty());
+        assert_eq!(r.wire_route, [None, None]);
+    }
+}
+
+#[test]
+fn pair_transition_cancellation_keeps_the_occupancy_empty() {
+    let p = opposite_faces();
+    let mut r = Router::new(&p).unwrap();
+    let calls = std::cell::Cell::new(0);
+    assert!(
+        r.seed_pairs(false, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() > 4
+        })
+        .is_break()
+    );
+    assert!(r.routes.is_empty());
+    assert_eq!(r.wire_route, [None, None]);
+    assert!(r.items.iter().all(|i| i.route.is_none()));
+}
+
+#[test]
+fn via_pair_accepts_the_nominal_lane_gap_but_still_guards_drills() {
+    let mut p = opposite_faces();
+    p.rules.copper_margin = Length::new(10_000);
+    p.pair_preferences[0].gap = PositiveLength::new(p.rules.clearance).unwrap();
+    let result = crate::route(&p).unwrap();
+    assert!(result.is_complete());
+    let [a, b] = result.paired[0].via_centers.unwrap();
+    assert!((a - b).length().get() >= *p.rules.via_diameter + p.rules.guarded(p.rules.clearance));
+}
+
+#[test]
+fn aligned_pin_rows_prefer_distinct_transition_columns() {
+    let p = opposite_faces();
+    let r = Router::new(&p).unwrap();
+    let make =
+        || transition::Span::new(&r, [r.wires[0], r.wires[1]], p.pair_preferences[0]).unwrap();
+    let left = make();
+    let mut shifted = p.clone();
+    for terminal in &mut shifted.terminals {
+        terminal.position.y += Length::new(1_500_000);
+        terminal.shape = Shape::rect(
+            terminal.position,
+            Length::new(1_200_000),
+            Length::new(400_000),
+        );
+    }
+    let right_router = Router::new(&shifted).unwrap();
+    let right = transition::Span::new(
+        &right_router,
+        [right_router.wires[0], right_router.wires[1]],
+        p.pair_preferences[0],
+    )
+    .unwrap();
+    let bank = [left, right];
+    let a = bank[0]
+        .search(&r, [r.wires[0], r.wires[1]], &bank, &|| false)
+        .unwrap();
+    let b = bank[1]
+        .search(
+            &right_router,
+            [right_router.wires[0], right_router.wires[1]],
+            &bank,
+            &|| false,
+        )
+        .unwrap();
+    assert!(a.vias.unwrap()[1].x > b.vias.unwrap()[0].x);
+}

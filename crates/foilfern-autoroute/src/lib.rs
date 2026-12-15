@@ -60,8 +60,8 @@
 //! - Through vias only (no blind/buried vias), one via size.
 //! - Grid-based: gaps narrower than the grid pitch may be missed, and
 //!   off-grid terminals are reached with a short stub from their position.
-//! - Explicit pairs use joint octilinear trunks on a single layer.
-//!   No via-in-pad, general length tuning, paired layer changes or plane
+//! - Explicit pairs support one layer or one coordinated change between
+//!   opposite pad rows. No via-in-pad, general length tuning or plane
 //!   connections.
 
 mod congestion;
