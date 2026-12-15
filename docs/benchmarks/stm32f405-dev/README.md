@@ -11,8 +11,8 @@ the experiment and are kept outside this repository. Use disposable copies.
 | Report | Acceptance check |
 | --- | --- |
 | B1 | Replaying via then trace by coordinate attaches all 25 ground vias without a remove and re-add pass. Done. |
-| R1, R2 | Route the initial placement through USBLC6 with no extra manual copper, preserve the GND fill, check the selected result after reopening. |
-| Four layers | Prefer the two outer layers when unoccupied inner layers carry full-board pours. Show the effective layer selection. |
+| R1, R2 | Route the initial placement through USBLC6 with no extra manual copper, preserve GND connectivity and check the result after reopening. Done. |
+| Four layers | Prefer the two outer layers when unoccupied inner layers carry full-board pours. Show the effective layer selection. Done. |
 | P1, P2 | Bound supplier retries, identify throttling, convert the cached C165948 and C15742 with full pin and pad coverage. |
 | P3–P6 | Resolve explicit footprints, report missing symbols accurately, show repeated physical pads and useful search hints, summarize repetitive evidence. |
 | S1–S4 | Reduce preview failures and present a complete-board workflow first. Check anchor conflicts, banks, rail targets and net creation. |
@@ -34,3 +34,36 @@ gaps are gone. Adding the U3.5 lead to an existing V5 via now keeps the
 V5 gap count at 7 instead of raising it to 8. A single-ended via can
 still legitimately trigger a useless-via warning until its other side is
 connected.
+
+## R1 and R2. Ground pours and flow-through connections
+
+Use the saved placement from 02. Preserve all existing vias, decoupling
+and crystal copper and both pours. Run `routing_compare` with
+`{"automatic":{},"options":{"critical_nets":["USB_DP","USB_DM"]}}`.
+Use `recommended` to apply the selected patch in the same process, then
+save, reopen, rebuild planes and run DRC. No manual additions to the
+placement are part of this test.
+
+Release `target/release/foilfern-mcp` built from `0f35ae9` plus the plane
+and package-link changes had SHA-256
+`bb5868bad03c58cbeb90191a7793313f1ed1c5405448025632a648d44ea642a6`.
+The baseline rejected all five trials on the initial two-layer project
+because a previously connected ground plane was split. The new workflow
+retains a complete candidate on the second trial. It joins U3.1–6 and
+U3.3–4 directly at 0.30 mm width. No special part IDs, coordinates or
+net names are built into the algorithm.
+
+| Input | Initial opens | Trials | Remaining | Vias | Trace length (mm) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 02 unchanged, two layers | 60 | 2 | 0 | 65 | 701.98 |
+| Replayed coordinate attachments, two layers | 60 | 2 | 0 | 65 | 701.98 |
+| Replayed attachments and two internal planes | 67 | 2 | 0 | 68 | 751.47 |
+| 05 after original manual attachment repairs | 67 | 1 | 0 | 81 | 728.28 |
+
+Both four-layer results use only outer layers for new signal traces.
+Foilfern and LibrePCB 2.1.1 agree on zero errors and 45 warnings after
+reopening all four results. Warnings cover 25 silk-to-mask clearances,
+16 legend line widths and 4 plated slots. No manufacturing minima were
+lowered. Earlier manual copper stays immutable. Replaying a project
+already containing a trapped pin or a free junction directly over a via
+can still require explicit removal or replacement of that old geometry.

@@ -1577,6 +1577,12 @@ plane, connectivity and DRC checks still decide whether the patch can be
 applied. Nonzero `effort.exit_probes`, `exit_retries` and `exit_recoveries`
 count probes, extra passes and accepted search results respectively.
 
+If a package has two distinct SMT pins on one signal, the builtin
+router first checks a straight or one-bend link on their common layer.
+Legal links take priority within their existing priority tier. Blocked
+links retain ordinary search. `effort.package_links` counts these direct
+connections including repeated work during rerouting.
+
 The builtin router connects coincident same-net round-rect SMT pads of a
 single footprint before grid routing. It uses the pad's copper layer and a
 native trace between the two pad UUIDs when the trace width fits within both
@@ -1617,9 +1623,12 @@ Each trial has its own budget. Staged batches and nested placement searches
 do not accept extra passes.
 
 An explicit net list authorizes additions to those nets only. With no
-list, a follow-up can touch only nets already open in the original snapshot.
-To allow restoring a previously connected plane, explicitly include its
-net. Additional runs keep the layer, priority, width, via, clearance and
+list, a whole-board `routing_compare.automatic` can use the refill budget
+to restore plane nets that its own candidate disconnected. For manually
+scoped routing, explicitly include a previously connected plane net to
+authorize repairs. Other follow-ups with no net list operate only on nets
+already open in the original snapshot. Additional runs keep layer,
+priority, width, via, clearance and
 avoidance settings. Each pass treats earlier copper as fixed, refills,
 checks the whole board and stops on no progress or rejection. An unresolved
 regression still prevents apply.
@@ -1982,6 +1991,16 @@ detour search and congestion history. Both cases allow one checked refill
 pass. Explicit options, including false and zero, stay fixed.
 Every trial keeps the net and layer permissions, clearances, dimensions
 and priority tiers. It verifies source trace and via identity and geometry.
+
+Automatic comparison treats a pour covering at least 80% of the outer
+outline area as board-sized. Without explicit layer restrictions or costs,
+unused inner layers carrying these pours are left out of the first trials.
+An unrestricted fallback remains available. On two layers, a further
+trial increases cost on the larger pour to 180%, preferring the face
+with fewer traces on equal area. Explicit costs remain fixed. Check
+`automatic.attempts[].layers` and `added.plane_layers[]`. The latter
+summarizes new foreign trace length on each board-sized plane layer.
+It cannot measure the exact area or return-path effect of a cut.
 
 For a negotiated whole-board comparison with open connections and budget
 for another trial, the next candidate uses `regional` with the original

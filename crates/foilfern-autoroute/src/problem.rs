@@ -356,6 +356,9 @@ pub struct RoutingProblem {
     pub terminals: Vec<Terminal>,
     /// Terminals representing pads, eligible for extra local escapes.
     pub pad_terminals: BTreeSet<TerminalId>,
+    /// Two distinct SMT pins of one package carrying the same signal.
+    /// This hint never substitutes for the layer, region or copper checks.
+    pub package_pairs: BTreeSet<(TerminalId, TerminalId)>,
     /// Pads whose flattened copper retains the true axis-aligned extrema.
     /// This permits an exact clearance proof using a separating axis.
     pub exact_pad_bounds: BTreeSet<TerminalId>,

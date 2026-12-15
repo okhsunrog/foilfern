@@ -300,10 +300,13 @@ impl RoutingComparisonJob {
                     RoutingOrder::ShortestFirst
                 };
                 (
-                    vec![Autoroute {
-                        order: Some(order),
-                        ..self.request
-                    }],
+                    vec![search.first_request(
+                        Autoroute {
+                            order: Some(order),
+                            ..self.request
+                        },
+                        resolve_board(source.sandbox.project(), Some(board))?,
+                    )],
                     Some(search),
                     options.keep,
                 )
@@ -327,7 +330,7 @@ impl RoutingComparisonJob {
                 .unwrap_or_else(|| foilfern_autoroute::RoutingRules::default().via_cost)
                 .to_mm();
             let details = RoutingCandidateDetails::run_builtin(&mut trial.sandbox, board, request)?;
-            let after = trial.check_after(board, &before, &details)?;
+            let after = trial.check_after(board, &before, &details, automatic.is_some())?;
             let non_connectivity_errors = after.non_connectivity_errors();
             let critical_unrouted = after.unrouted_on(&critical);
             let (vias, trace_length_mm) = copper_cost(trial.sandbox.project(), board)?;

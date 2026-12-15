@@ -1568,3 +1568,35 @@ fn global_plan_preserves_geometry_and_connectivity_in_two_shared_passages() {
     assert_eq!(result.routes, route(&p).unwrap().routes);
     assert_clean(&p, &result);
 }
+#[test]
+fn aligned_package_feedthrough_is_exact_and_respects_blockers() {
+    let mut p = RoutingProblem::new(
+        rect_outline(8., 6.),
+        vec![Layer::TOP_COPPER],
+        RoutingRules {
+            trace_width: pos(0.2),
+            ..Default::default()
+        },
+    );
+    // The pair is deliberately off-grid. A through link stays centred.
+    let a = smd(&mut p, net(1), 2.250904, 3.94996, 1.1, 0.6);
+    let b = smd(&mut p, net(1), 4.549096, 3.94996, 1.1, 0.6);
+    p.package_pairs.insert((a, b));
+    p.connect(b, a);
+    let direct = route(&p).unwrap();
+    assert_eq!(direct.stats.package_links, 1);
+    assert_eq!(direct.segments().count(), 1);
+    assert_eq!(
+        direct.segments().next().unwrap().start,
+        pt(4.549096, 3.94996)
+    );
+    assert_clean(&p, &direct);
+    p.obstacles.push(Obstacle::keepout(
+        Shape::rect(pt(3.4, 3.95), mm(0.3), mm(0.5)),
+        LayerScope::All,
+    ));
+    let detour = route(&p).unwrap();
+    assert_eq!(detour.stats.package_links, 0);
+    assert!(detour.segments().count() > 1);
+    assert_clean(&p, &detour);
+}

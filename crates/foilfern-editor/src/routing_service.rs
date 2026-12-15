@@ -397,7 +397,7 @@ impl RoutingJob {
             started.elapsed().as_micros()
         );
         let started = Instant::now();
-        let after = self.source.check_after(board, &before, &details)?;
+        let after = self.source.check_after(board, &before, &details, false)?;
         details.measure_planes(self.source.sandbox.project(), board)?;
         log::debug!(
             "routing_stage candidate_checks {} us",

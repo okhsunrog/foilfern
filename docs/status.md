@@ -343,6 +343,12 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 ## Routing and measurements available now
 
+- The [STM32F405 replay](benchmarks/stm32f405-dev/README.md) closes all
+  60 initial gaps on a two-layer board with shared ground pours. Automatic
+  comparison can restore cut planes, protect dedicated inner layers and
+  report foreign trace length on plane layers. Direct package links and
+  coordinate-based via attachments are checked against real anchors.
+
 - `routing_prepare.order: "regional"` allocates shared channels across
   layers before detailed search. `routing_compare` can compare a
   negotiated whole-board baseline and this strategy in two automatic

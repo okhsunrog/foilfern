@@ -82,6 +82,7 @@ impl RoutingSource {
         board: BoardId,
         before: &RoutingSnapshot,
         details: &RoutingCandidateDetails,
+        automatic: bool,
     ) -> Result<RoutingSnapshot, RoutingError> {
         let editor = &mut self.sandbox;
         let mut current = capture_routing_state(editor, board)?;
@@ -108,17 +109,18 @@ impl RoutingSource {
                     .collect::<Result<BTreeSet<_>, _>>()
             })
             .transpose()?;
-        // An unrestricted request starts with the open nets on the board.
-        // A previously complete rail needs explicit authorization to add
-        // copper to it. Otherwise its regression must block application.
+        // A whole-board automatic search can restore contacts it
+        // severed itself. Explicit subsets and manually scoped repairs
+        // retain their original authority, including on complete rails.
         let allowed: BTreeSet<_> = resolve_board(project, Some(board))?
             .planes()
             .values()
             .filter_map(|plane| plane.net())
             .filter(|net| {
-                selected
-                    .as_ref()
-                    .map_or_else(|| before.unrouted_for(*net) > 0, |nets| nets.contains(net))
+                selected.as_ref().map_or_else(
+                    || automatic || before.unrouted_for(*net) > 0,
+                    |nets| nets.contains(net),
+                )
             })
             .collect();
         for _ in 0..report.max_passes {

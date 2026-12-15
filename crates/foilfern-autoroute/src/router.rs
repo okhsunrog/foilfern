@@ -1132,6 +1132,62 @@ impl<'p> Router<'p> {
             .is_ok()
     }
 
+    /// Short through-package paths get a chance before a nearby route
+    /// blocks them. Existing copper and keepouts still have full authority.
+    fn package_link(&self, wire: Wire) -> Option<Run> {
+        let pair = (
+            TerminalId(wire.a.min(wire.b)),
+            TerminalId(wire.a.max(wire.b)),
+        );
+        if !self.problem.package_pairs.contains(&pair) {
+            return None;
+        }
+        let a = &self.problem.terminals[wire.a];
+        let b = &self.problem.terminals[wire.b];
+        let (LayerScope::Only(la), LayerScope::Only(lb)) = (&a.layers, &b.layers) else {
+            return None;
+        };
+        if la.len() != 1 || la != lb {
+            return None;
+        }
+        let layer = self
+            .routing
+            .iter()
+            .position(|&i| self.problem.copper_layers[i] == la[0])?;
+        if !self.layer_allowed(wire.net, layer) {
+            return None;
+        }
+        let width = self.width_of(wire.net);
+        let half = width.to_nm() / 2;
+        let inside = |p: P| {
+            [self.problem.region, self.net_region(wire.net)]
+                .into_iter()
+                .flatten()
+                .all(|region| region.contains(p.to_point(), Length::new(half + 1)))
+        };
+        let (start, end) = (P::from(a.position), P::from(b.position));
+        if start == end || !inside(start) || !inside(end) {
+            return None;
+        }
+        let clear = |p, q| self.check_segment_strict(p, q, layer, wire.net, half);
+        let points = if is_octilinear(start, end) {
+            if !clear(start, end) {
+                return None;
+            }
+            vec![start, end]
+        } else {
+            let turn = escape_elbows(start, end)
+                .into_iter()
+                .find(|&p| inside(p) && clear(start, p) && clear(p, end))?;
+            vec![start, turn, end]
+        };
+        Some(Run {
+            layer,
+            width,
+            points,
+        })
+    }
+
     /// Tries to route a wire. Returns the wires of ripped routes (soft mode)
     /// along with the outcome.
     fn try_route(
@@ -1145,6 +1201,17 @@ impl<'p> Router<'p> {
             frontier.clear();
         }
         let wire = self.wires[w];
+        if !soft && let Some(run) = self.package_link(wire) {
+            self.commit(
+                w,
+                vec![run],
+                Vec::new(),
+                Ep::Terminal(wire.a, PadStub::default()),
+                Ep::Terminal(wire.b, PadStub::default()),
+            );
+            self.stats.package_links += 1;
+            return (Ok(()), Vec::new());
+        }
         let width = self.width_of(wire.net);
         let h = width.to_nm() / 2;
         let clearance = self.clearance_of(wire.net);
@@ -1805,16 +1872,18 @@ impl<'p> Router<'p> {
             };
             (
                 !self.is_critical(w.net),
+                self.package_link(*w).is_none(),
                 access(w.a).min(access(w.b)),
                 (dx * dx + dy * dy).sqrt(),
             )
         };
         let ranks: Vec<_> = self.wires.iter().map(rank).collect();
         order.sort_by(|&x, &y| {
-            let (critical_x, access_x, length_x) = ranks[x];
-            let (critical_y, access_y, length_y) = ranks[y];
+            let (critical_x, local_x, access_x, length_x) = ranks[x];
+            let (critical_y, local_y, access_y, length_y) = ranks[y];
             critical_x
                 .cmp(&critical_y)
+                .then_with(|| local_x.cmp(&local_y))
                 .then_with(|| access_x.cmp(&access_y))
                 .then_with(|| match policy {
                     RoutingOrder::LongestFirst => length_y.total_cmp(&length_x),

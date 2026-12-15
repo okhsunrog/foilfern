@@ -374,6 +374,8 @@ pub struct RoutingEffort {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub straightened_launches: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
+    pub package_links: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub regional_paths: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub saturated_boundaries: usize,
@@ -526,6 +528,7 @@ impl Autoroute {
                 edge_cache_hits: result.stats.edge_cache_hits,
                 edge_recoveries: result.stats.edge_recoveries,
                 straightened_launches: result.stats.straightened_launches,
+                package_links: result.stats.package_links,
                 regional_paths: result.stats.regional_paths,
                 saturated_boundaries: result.stats.saturated_boundaries,
 
@@ -1455,6 +1458,32 @@ fn extract_with_branches(
                     pad: *pad_uuid,
                 },
             );
+        }
+        // A two-pin signal on one package can run straight through
+        // it, without fanning around a neighboring, still-open pin.
+        // Repeated lands of the same numbered pin are a different case.
+        let mut pairs = BTreeMap::<_, Vec<_>>::new();
+        for (pad, site) in &dev.pads {
+            if let Some(net) = site.net
+                && let Some(&id) = builder.terminals_by_anchor.get(&TraceAnchor::FootprintPad {
+                    device: *device_uuid,
+                    pad: *pad,
+                })
+            {
+                pairs.entry(net).or_default().push((id, site));
+            }
+        }
+        for members in pairs.into_values() {
+            if let [(a, p), (b, q)] = members.as_slice()
+                && p.holes.is_empty()
+                && q.holes.is_empty()
+                && p.lib_pkg_pad_name != q.lib_pkg_pad_name
+            {
+                builder
+                    .problem
+                    .package_pairs
+                    .insert(((*a).min(*b), (*a).max(*b)));
+            }
         }
         for polygon in &dev.polygons {
             let first = builder.problem.obstacles.len();

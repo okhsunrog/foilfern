@@ -4371,3 +4371,94 @@ fn coordinate_trace_ends_reuse_only_exact_points_on_the_same_layer() {
     .result;
     assert_eq!(anchor_at(&reuse, &free)["junction"], joint);
 }
+#[test]
+fn automatic_whole_board_refills_a_plane_cut_by_its_own_traces() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut session, _) = plane_crossing_session(temp.path());
+    let before = board_value(&session);
+    let result = automatic_comparison(
+        &mut session,
+        json!({"options":{"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2},"automatic":{"max_trials":1}}),
+    );
+    let attempt = &result["automatic"]["attempts"][0];
+    assert_eq!(attempt["regressed_nets"], 0, "{result}");
+    assert_eq!(attempt["unrouted"], 0, "{result}");
+    let review =
+        routing::routing_preview(&session, args(json!({"candidate":result["recommended"]})))
+            .unwrap()
+            .result;
+    let trial = &review["refill"]["trials"][0];
+    assert_eq!(trial["retained"], true, "{review}");
+    assert_eq!(trial["before"]["unrouted"], 1);
+    assert_eq!(board_value(&session), before);
+    routing::routing_apply(
+        &mut session,
+        args(json!({"candidate":result["recommended"]})),
+    )
+    .unwrap();
+    assert_eq!(
+        board_edit::unrouted(&session, Default::default())
+            .unwrap()
+            .result["air_wires"],
+        json!([])
+    );
+    write::undo_redo(&mut session, Default::default(), false).unwrap();
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
+fn automatic_comparison_keeps_full_inner_planes_free_when_not_overridden() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    board_edit::design_rules_set(&mut session, args(json!({"inner_layers":2}))).unwrap();
+    for (net, layer) in [("A", "inner1"), ("B", "inner2")] {
+        board_edit::plane_add(
+            &mut session,
+            args(json!({"net":net,"layer":layer,"connect_style":"solid"})),
+        )
+        .unwrap();
+    }
+    let before = board_value(&session);
+    let result = automatic_comparison(
+        &mut session,
+        json!({"automatic":{"max_trials":5}, "trace_preferences":[{"path":{"from":"R1.1","to":"R2.1"},"max_length_mm":1}]}),
+    );
+    let attempt = &result["automatic"]["attempts"][0];
+    assert_eq!(attempt["layers"], json!(["top_cu", "bot_cu"]), "{attempt}");
+    let planes = attempt["added"]["plane_layers"].as_array().unwrap();
+    assert_eq!(planes.len(), 2);
+    assert!(planes.iter().all(|p| p["foreign_trace_mm"] == 0.0));
+    let restricted = automatic_comparison(
+        &mut session,
+        json!({"options":{"layers":["top","inner1"]},"automatic":{"max_trials":1}}),
+    );
+    let attempt = &restricted["automatic"]["attempts"][0];
+    assert_eq!(attempt["layers"], json!(["top_cu", "in1_cu"]), "{attempt}");
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
+fn automatic_comparison_can_protect_a_large_outer_pour_with_a_soft_cost() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    board_edit::plane_add(
+        &mut session,
+        args(json!({"net":"A","layer":"bottom","connect_style":"solid"})),
+    )
+    .unwrap();
+    let params = json!({"automatic":{"max_trials":2},"trace_preferences":[{"path":{"from":"R1.1","to":"R2.1"},"max_length_mm":1}]});
+    let result = automatic_comparison(&mut session, params.clone());
+    let trials = result["automatic"]["attempts"].as_array().unwrap();
+    assert_eq!(trials.len(), 2);
+    assert_eq!(trials[1]["layer_cost_percent"], json!({"bot_cu":180}));
+    let mut pinned = params;
+    pinned["options"] = json!({"layer_cost_percent":{"bottom":145}});
+    let restricted = automatic_comparison(&mut session, pinned);
+    assert!(
+        restricted["automatic"]["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|attempt| attempt["layer_cost_percent"] == json!({"bot_cu":145}))
+    );
+}

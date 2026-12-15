@@ -381,9 +381,27 @@ Explicit search settings are fixed across attempts.
 
 For manual comparisons choose two or three orders or via-cost trials.
 Use `refill_passes` to retry open plane-fed nets after the initial search
-and recheck. Include any previously complete plane nets you want the tool
-to repair in the explicit net list. Without a list, repairs stay on nets
-that were open before search. Check `validation.after` for the final result.
+and recheck. Automatic whole-board comparisons may reconnect a plane cut
+by the current trial. An explicit net filter restricts repairs to that
+list. In manual workflows include any complete plane nets you want the
+router to restore. Failed repairs leave the previous copper intact. Check
+`added.plane_layers` on each automatic attempt for signal traces on
+board-sized pours. Use `avoid_courtyards` to exclude the projected
+courtyards of selected components on all copper layers.
+
+Run comparison and apply within one batch. Always use the checked
+recommendation. A null reference stops the apply step.
+
+```json
+[
+  {"tool":"routing_compare","arguments":{"automatic":{},"options":{"critical_nets":["USB_DP","USB_DM"]}}},
+  {"tool":"routing_apply","arguments":{
+    "candidate":{"$ref":"0#/structuredContent/result/recommended"},
+    "expected_revision":{"$ref":"0#/structuredContent/result/base_revision"}
+  }},
+  {"tool":"project_save"}
+]
+```
 
 ```json
 {

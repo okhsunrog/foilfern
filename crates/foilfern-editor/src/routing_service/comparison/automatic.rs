@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use foilfern_core::geometry::TraceAnchor;
-use foilfern_core::project::{BoardId, NetSignalId, Project};
+use foilfern_core::project::{BoardId, NetSignalId, Project, board::Board};
 use foilfern_core::types::{Layer, Length, Point, PositiveLength, Uuid};
 use foilfern_i18n::tr;
 use serde::Serialize;
@@ -96,6 +96,8 @@ pub struct Attempt {
     pub bend_cost_mm: Option<f64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub layer_cost_percent: BTreeMap<Layer, u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Vec<Layer>>,
     pub effort: RoutingEffort,
     pub acceptable: bool,
     pub new_errors: usize,
@@ -110,11 +112,77 @@ pub struct Attempt {
 
 #[derive(Debug, Default, Serialize)]
 pub struct AddedCopper {
+    /// New foreign trace length on layers with a board-sized plane.
+    /// This is a risk indicator, not an estimate of copper removed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plane_layers: Vec<PlaneLayerUse>,
     pub traces: usize,
     pub vias: usize,
     /// Non-collinear pairs of new traces at degree-two junctions.
     pub bends: usize,
     pub length_mm: BTreeMap<Layer, f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlaneLayerUse {
+    pub layer: Layer,
+    pub net: NetSignalId,
+    pub name: String,
+    pub foreign_trace_mm: f64,
+}
+
+#[derive(Default)]
+struct Pours {
+    large: BTreeMap<Layer, NetSignalId>,
+    dedicated: BTreeSet<Layer>,
+    prefer: Option<Layer>,
+}
+
+impl Pours {
+    fn inspect(board: &Board) -> Self {
+        let mut pours = Self::default();
+        let outside = board
+            .polygons()
+            .values()
+            .filter(|p| p.layer() == Layer::BOARD_OUTLINES)
+            .map(|p| p.path().calc_area_of_straight_segments().abs())
+            .fold(0., f64::max);
+        if outside <= 0. {
+            return pours;
+        }
+        let mut areas = BTreeMap::new();
+        for plane in board.planes().values() {
+            let Some(net) = plane.net() else { continue };
+            let area = plane.outline().calc_area_of_straight_segments().abs();
+            let layer = plane.layer();
+            if area >= outside * 0.8 && area > areas.get(&layer).copied().unwrap_or_default() {
+                areas.insert(layer, area);
+                pours.large.insert(layer, net);
+            }
+        }
+        let mut occupied = BTreeMap::<Layer, usize>::new();
+        for seg in board.net_segments().values() {
+            for trace in seg.traces().values() {
+                *occupied.entry(trace.layer()).or_default() += 1;
+            }
+        }
+        for &layer in pours.large.keys() {
+            if layer.is_inner() && !occupied.contains_key(&layer) {
+                pours.dedicated.insert(layer);
+            }
+        }
+        // On two layers preserve the broader pour, preferring the
+        // less populated face when they occupy the same area.
+        if board.copper_layers().len() == 2 {
+            pours.prefer = areas.keys().copied().max_by(|a, b| {
+                areas[a]
+                    .total_cmp(&areas[b])
+                    .then_with(|| occupied.get(b).cmp(&occupied.get(a)))
+                    .then_with(|| (*a == Layer::BOT_COPPER).cmp(&(*b == Layer::BOT_COPPER)))
+            });
+        }
+        pours
+    }
 }
 
 type Copper = BTreeMap<Uuid, region::Copper>;
@@ -173,6 +241,8 @@ pub(super) struct Search {
     started: Instant,
     original: Copper,
     inner_planes: BTreeSet<Layer>,
+    pours: Pours,
+    preferred_outer: bool,
     selected: Option<BTreeSet<NetSignalId>>,
     attempts: Vec<Attempt>,
     solutions: usize,
@@ -209,16 +279,35 @@ impl Search {
                     .collect::<Result<_, _>>()
             })
             .transpose()?;
+        let pours = Pours::inspect(board);
+        let preferred_outer = request.layers.is_none()
+            && request.layer_cost_percent.is_empty()
+            && !pours.dedicated.is_empty();
         Ok(Self {
             options,
             started,
             original: region::copper(project, board)?,
             inner_planes,
+            pours,
+            preferred_outer,
             selected,
             attempts: Vec::new(),
             solutions: 0,
             stop: None,
         })
+    }
+
+    pub(super) fn first_request(&self, mut request: Autoroute, board: &Board) -> Autoroute {
+        if self.preferred_outer {
+            request.layers = Some(
+                board
+                    .copper_layers()
+                    .into_iter()
+                    .filter(|layer| !self.pours.dedicated.contains(layer))
+                    .collect(),
+            );
+        }
+        request
     }
 
     pub(super) fn selected_gaps(&self, snapshot: &RoutingSnapshot) -> usize {
@@ -232,10 +321,26 @@ impl Search {
         project: &Project,
         board: BoardId,
     ) -> Result<AddedCopper, RoutingError> {
-        AddedCopper::measure(
-            &self.original,
-            &region::copper(project, resolve_board(project, Some(board))?)?,
-        )
+        let after = region::copper(project, resolve_board(project, Some(board))?)?;
+        let mut added = AddedCopper::measure(&self.original, &after)?;
+        for (&layer, &net) in &self.pours.large {
+            let length = after
+                .iter()
+                .filter(|(id, c)| !self.original.contains_key(id) && c.net() != Some(net))
+                .filter_map(|(_, c)| c.trace())
+                .filter(|(t, _)| t.layer() == layer)
+                .map(|(_, [a, b])| (b - a).length().to_mm())
+                .sum::<f64>();
+            if let Some(signal) = project.circuit().net_signal(net) {
+                added.plane_layers.push(PlaneLayerUse {
+                    layer,
+                    net,
+                    name: signal.name().to_string(),
+                    foreign_trace_mm: length,
+                });
+            }
+        }
+        Ok(added)
     }
 
     pub(super) fn record(
@@ -260,6 +365,7 @@ impl Search {
             effort.edge_cache_hits += trial.effort.edge_cache_hits;
             effort.edge_recoveries += trial.effort.edge_recoveries;
             effort.straightened_launches += trial.effort.straightened_launches;
+            effort.package_links += trial.effort.package_links;
             effort.regional_paths += trial.effort.regional_paths;
             effort.saturated_boundaries += trial.effort.saturated_boundaries;
             effort.detour_searches += trial.effort.detour_searches;
@@ -282,6 +388,7 @@ impl Search {
             via_cost_mm: entry.via_cost_mm,
             bend_cost_mm: request.bend_cost.map(Length::to_mm),
             layer_cost_percent: request.layer_cost_percent.clone(),
+            layers: request.layers.clone(),
             effort,
             acceptable: entry.acceptable,
             new_errors: entry.new_error_count,
@@ -311,6 +418,27 @@ impl Search {
             Some(StopReason::TimeLimit)
         } else {
             if self.attempts.len() == 1 {
+                let first = &requests[0];
+                if let Some(layer) = self.pours.prefer
+                    && first.layer_cost_percent.is_empty()
+                    && first
+                        .layers
+                        .as_ref()
+                        .is_none_or(|ls| ls.len() > 1 && ls.contains(&layer))
+                {
+                    let mut guarded = finer(first, routing.grid_pitch);
+                    guarded.layer_cost_percent.insert(layer, 180);
+                    requests.push(guarded);
+                } else if self.preferred_outer {
+                    let refined = finer(first, routing.grid_pitch);
+                    if !requests.contains(&refined) {
+                        requests.push(refined);
+                    }
+                    requests.push(Autoroute {
+                        layers: None,
+                        ..request.as_ref().clone()
+                    });
+                }
                 extend_requests(requests, routing.grid_pitch, &self.inner_planes);
             }
             None
@@ -336,20 +464,28 @@ impl Search {
 /// Derive a finer pitch from the actual board-sized grid, including its memory
 /// guard. Reducing both axes to 3/4 stays well inside the explicit state limit.
 /// Changing the via/bend *cost* never resizes copper or changes a clearance.
-fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<Layer>) {
-    use RoutingOrder::{ConstrainedFirst, LongestFirst, ShortestFirst};
-    let seed = requests[0].clone();
+fn finer(seed: &Autoroute, pitch: i64) -> Autoroute {
     let mut fine = seed.clone();
     if fine.grid_pitch.is_none() {
         fine.grid_pitch = PositiveLength::new(Length::new(pitch - pitch / 4)).ok();
     }
     let default = foilfern_autoroute::RoutingRules::default().via_cost;
     fine.via_cost.get_or_insert(default + default);
+    fine
+}
+
+fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<Layer>) {
+    use RoutingOrder::{ConstrainedFirst, LongestFirst, ShortestFirst};
+    let seed = requests[0].clone();
+    let fine = finer(&seed, pitch);
     let mut outer = fine.clone();
     if outer.layer_cost_percent.is_empty() {
-        outer
-            .layer_cost_percent
-            .extend(inner.iter().map(|layer| (*layer, 200)));
+        outer.layer_cost_percent.extend(
+            inner
+                .iter()
+                .filter(|l| seed.layers.as_ref().is_none_or(|ls| ls.contains(l)))
+                .map(|layer| (*layer, 200)),
+        );
     }
     if let Some(grid) = outer.grid_pitch {
         outer
