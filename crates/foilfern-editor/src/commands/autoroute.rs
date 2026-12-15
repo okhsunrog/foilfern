@@ -595,6 +595,7 @@ impl Autoroute {
         let layout = resolve::board(project, Some(board))?;
         let rules = &extracted.problem.rules;
         let mut links = Vec::new();
+        let mut holes = BTreeMap::new();
         for (component, open_pads) in open_pads {
             let Some(device) = layout.device(component) else {
                 continue;
@@ -631,7 +632,22 @@ impl Autoroute {
                     }
                 }
             }
-            for ((net, layer, _), pads) in groups {
+            for ((net, layer, position), pads) in groups {
+                // A fitted alternative can have a matching pin on a second
+                // device. Join only an already shared, concentric hole and
+                // only once even if both outer layers are eligible.
+                for &(id, land) in &pads {
+                    if let Some(drill) = land.drill
+                        && open_pads.contains(&id)
+                    {
+                        let &(other, first, side) = &*holes
+                            .entry((net, position, drill, land.diameter))
+                            .or_insert((component, id, layer));
+                        if other != component && side == layer {
+                            links.push(((other, first), (component, id), net, layer));
+                        }
+                    }
+                }
                 if pads.len() < 2 || !pads.iter().any(|(id, _)| open_pads.contains(id)) {
                     continue;
                 }
@@ -647,19 +663,19 @@ impl Autoroute {
                 };
                 for (id, land) in pads {
                     if id != anchor && base.overlaps(land) {
-                        links.push((component, anchor, id, net, layer));
+                        links.push(((component, anchor), (component, id), net, layer));
                     }
                 }
             }
         }
         let mut connected = 0;
-        for (component, from, to, net, layer) in links {
+        for ((component, from), (other, to), net, layer) in links {
             if cancelled() {
                 break;
             }
             let layout = resolve::board(tx.project(), Some(board))?;
             if let Some(segment) = layout.footprint_pad_segment(component, from)
-                && layout.footprint_pad_segment(component, to) == Some(segment)
+                && layout.footprint_pad_segment(other, to) == Some(segment)
             {
                 continue;
             }
@@ -669,7 +685,10 @@ impl Autoroute {
                     component,
                     pad: from,
                 },
-                end: TraceEndpoint::FootprintPad { component, pad: to },
+                end: TraceEndpoint::FootprintPad {
+                    component: other,
+                    pad: to,
+                },
                 points: Vec::new(),
                 layer: Some(layer),
                 width: Some(rules.trace_width_of(&net.0)),

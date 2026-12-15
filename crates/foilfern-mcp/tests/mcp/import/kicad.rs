@@ -69,6 +69,91 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn shared_plated_pins_preserve_the_physical_drill_findings() {
+    use foilfern_mcp::tools::board_edit;
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("alternates.kicad_pcb");
+    let source = r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 24 20) (layer "Edge.Cuts"))
+      (footprint "Test:Primary" (layer "F.Cu") (at 10 10) (attr through_hole)
+        (property "Reference" "U4" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" thru_hole circle (at 0 0) (size 2.25 2.25) (drill 1.5)
+          (layers "*.Cu" "*.Mask") (net "DATA")))
+      (footprint "Test:Alternate" (layer "F.Cu") (at 10 10) (attr through_hole)
+        (property "Reference" "U7" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" thru_hole circle (at 0 0) (size 2.25 2.25) (drill 1.5)
+          (layers "*.Cu" "*.Mask") (net "DATA"))))"#;
+    fs::write(&pcb, source).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "shared",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    let before = board(&session);
+    assert_eq!(before["air_wires"].as_array().unwrap().len(), 1);
+    let trial = routing::routing_prepare(
+        &mut session,
+        serde_json::from_value(json!({"negotiated":true,"layers":["bottom"],"trace_width":0.2}))
+            .unwrap(),
+    )
+    .unwrap()
+    .result;
+    let checks = &trial["validation"];
+    assert_eq!(checks["acceptable"], true, "{checks}");
+    assert_eq!(checks["after"]["unrouted"], 0);
+    assert_eq!(
+        checks["before"]["non_connectivity_errors"],
+        checks["after"]["non_connectivity_errors"]
+    );
+    assert_eq!(trial["routing"]["effort"]["searches"], 0);
+    routing::routing_apply(
+        &mut session,
+        serde_json::from_value(json!({"candidate":trial["candidate"]})).unwrap(),
+    )
+    .unwrap();
+    reopen(&mut session, path);
+    let b = board(&session);
+    assert_eq!(b["devices"], before["devices"]);
+    assert_eq!(b["air_wires"], json!([]));
+    assert_eq!(b["traces"].as_array().unwrap().len(), 1);
+    assert_eq!(b["traces"][0]["layer"], "bot_cu");
+    assert_eq!(b["vias"], json!([]));
+    for (name, input) in [
+        (
+            "different",
+            source.replacen("(net \"DATA\")", "(net \"OTHER\")", 1),
+        ),
+        ("drills", source.replacen("(drill 1.5)", "(drill 1.4)", 1)),
+        (
+            "diameters",
+            source.replacen("(size 2.25 2.25)", "(size 2 2)", 1),
+        ),
+    ] {
+        fs::write(&pcb, input).unwrap();
+        let (mut bad, _) = create(
+            dir.path(),
+            name,
+            json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+        )
+        .unwrap();
+        assert!(
+            board_edit::trace_add(
+                &mut bad,
+                serde_json::from_value(json!({
+                    "from":"U4.1","to":"U7.1","layer":"top","width":0.2
+                }))
+                .unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(board(&bad)["traces"], json!([]));
+    }
+}
+
+#[test]
 fn fresh_imports_route_equal_length_connections_in_geometric_order() {
     // Two symmetric trees with both intra-net and inter-net distance ties.
     let dir = tempfile::tempdir().unwrap();

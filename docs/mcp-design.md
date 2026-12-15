@@ -1616,6 +1616,9 @@ the same connection when given both pad anchors. It also accepts a centered
 via and an SMT pad in either order on the same net. The layer must meet
 both anchors. The trace width must fit the round-rect pad and the effective
 via diameter. A native zero-length trace records the two distinct anchors.
+Alternate footprints with identical centers, plated drill and inscribed
+land diameter can share one hole on the same net. The topology link keeps
+both footprints, holes and all physical clearance findings visible.
 The optional nonnegative `via_cost` expresses the cost of a layer change
 in equivalent millimeters of trace, with a default of 2 mm. The same
 preference is available in comparisons, regional routing and post-edit

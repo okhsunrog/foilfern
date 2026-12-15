@@ -352,6 +352,13 @@ impl CenteredLand {
         Some(Self { diameter, drill })
     }
 
+    /// Alternate footprints may describe the same plated hole. The caller
+    /// also checks identical centers, net and layer. This never approves
+    /// overlapping footprints or removes drill-clearance findings.
+    pub fn shares_hole(self, other: Self) -> bool {
+        self.drill.is_some() && self.drill == other.drill && self.diameter == other.diameter
+    }
+
     /// The SMT land must reach beyond the drill to the plated annulus.
     pub fn overlaps(self, other: Self) -> bool {
         match (self.drill, other.drill) {
@@ -860,9 +867,18 @@ impl AddTrace {
                         device: second_device,
                         pad: second,
                     }),
-                ) if device == second_device => land(device, first)?
-                    .zip(land(device, second)?)
-                    .is_some_and(|(a, b)| a.overlaps(b)),
+                ) => land(device, first)?
+                    .zip(land(second_device, second)?)
+                    .is_some_and(|(a, b)| {
+                        if device == second_device {
+                            a.overlaps(b)
+                        } else {
+                            net.is_some()
+                                && start.net == Some(net)
+                                && end.net == Some(net)
+                                && a.shares_hole(b)
+                        }
+                    }),
                 (Some(TraceAnchor::FootprintPad { device, pad }), Some(TraceAnchor::Via(id))) => {
                     let via = end
                         .segment
@@ -878,7 +894,7 @@ impl AddTrace {
             if !valid {
                 return Err(Error::InvalidArgument(tr!(
                     "librepcb::editor::BoardEditorState_DrawTrace",
-                    "Coincident endpoints require an SMT pad and an overlapping pad of the same footprint or a via. Both must contain the trace on the selected layer."
+                    "Coincident endpoints require overlapping pads of one footprint, a shared plated hole on the same net, or an SMT pad and a via. Both anchors must contain the trace on the selected layer."
                 )));
             }
             // Preserve both anchors in the native net segment.
