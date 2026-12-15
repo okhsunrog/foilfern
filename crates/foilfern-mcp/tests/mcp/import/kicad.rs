@@ -458,27 +458,85 @@ fn shared_plated_pins_preserve_the_physical_drill_findings() {
     }
 }
 
-#[test]
-fn paired_preferences_report_fallback_and_replay_both_matched_paths() {
-    let dir = tempfile::tempdir().unwrap();
-    let pcb = dir.path().join("pair.kicad_pcb");
-    let connector = |name: &str, x, y| {
+fn pair_source(side: &str, y: i32) -> String {
+    let connector = |name: &str, side: &str, x, y| {
         format!(
             r#"
-       (footprint "Test:J" (layer "F.Cu") (at {x} {y}) (attr smd)
-        (property "Reference" "{name}" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
-        (pad "1" smd rect (at 0 0) (size 1.2 0.4) (layers "F.Cu" "F.Mask") (net "D+"))
-        (pad "2" smd rect (at 0 1) (size 1.2 0.4) (layers "F.Cu" "F.Mask") (net "D-")))"#
+       (footprint "Test:J" (layer "{side}.Cu") (at {x} {y}) (attr smd)
+        (property "Reference" "{name}" (at 0 2 0) (layer "{side}.SilkS") (effects (font (size 1 1))))
+        (pad "1" smd rect (at 0 0) (size 1.2 0.4) (layers "{side}.Cu" "{side}.Mask") (net "D+"))
+        (pad "2" smd rect (at 0 1) (size 1.2 0.4) (layers "{side}.Cu" "{side}.Mask") (net "D-")))"#
         )
     };
-    let source = format!(
+    format!(
         r#"(kicad_pcb (version 20260206)
         (general (thickness 1.6)) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
         (gr_rect (start 0 0) (end 25 16) (layer "Edge.Cuts"))
         {} {})"#,
-        connector("J1", 3, 5),
-        connector("J2", 22, 8)
-    );
+        connector("J1", "F", 3, 5),
+        connector("J2", side, 22, y)
+    )
+}
+
+#[test]
+fn paired_layer_changes_preserve_via_centers_in_net_order_on_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("paired-vias.kicad_pcb");
+    fs::write(&pcb, pair_source("B", 12)).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "transitions",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    let trial = routing::routing_prepare(
+        &mut session,
+        serde_json::from_value(json!({
+            "pair_preferences":[{"nets":["D-","D+"],"gap":0.35}],
+            "trace_width":0.25, "via_size":0.7,"via_drill":0.3,"optimize_vias":true
+        }))
+        .unwrap(),
+    )
+    .unwrap()
+    .result;
+    let pair = &trial["routing"]["pair_results"][0];
+    assert_eq!(pair["nets"], json!(["D-", "D+"]));
+    assert_eq!(pair["coupled"]["skew_nm"], 0, "{trial}");
+    assert_eq!(trial["validation"]["after"]["unrouted"], 0);
+    assert_eq!(board(&session)["vias"], json!([]));
+    routing::routing_apply(
+        &mut session,
+        serde_json::from_value(json!({"candidate":trial["candidate"]})).unwrap(),
+    )
+    .unwrap();
+    reopen(&mut session, path);
+    let b = board(&session);
+    assert_eq!(b["air_wires"], json!([]));
+    assert!(violations(&mut session).is_empty());
+    let vias = b["vias"].as_array().unwrap();
+    assert_eq!(vias.len(), 2);
+    for (i, key) in ["D-", "D+"].into_iter().enumerate() {
+        let via = vias.iter().find(|v| v["net"] == key).unwrap();
+        for axis in ["x", "y"] {
+            let nm = (via["position"][axis].as_f64().unwrap() * 1e6).round() as i64;
+            assert_eq!(pair["coupled"]["via_centers_nm"][i][axis], nm);
+        }
+        let layers = b["traces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["net"] == key)
+            .map(|t| t["layer"].as_str().unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(layers, ["top_cu", "bot_cu"].into());
+    }
+}
+
+#[test]
+fn paired_preferences_report_fallback_and_replay_both_matched_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("pair.kicad_pcb");
+    let source = pair_source("F", 8);
     fs::write(&pcb, source).unwrap();
     let (mut session, path) = create(
         dir.path(),

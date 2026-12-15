@@ -149,7 +149,8 @@ Keep point-to-point repairs exact and count connectivity after reopening.
   and independent DRC. Retain the first results before fixing imports.
 - [x] Route explicit single-layer pairs jointly through launches and bends.
   Verify both lengths after reopening. Keep ordinary routing available.
-- [ ] Extend pairing through obstacles and layer changes. Compare routed
+- [x] Coordinate through vias between staggered opposite-face pad rows.
+- [ ] Extend pairing around obstacles and across multiple layers. Compare routed
   skew, close parallel length and ground coverage on fixed stackups with
   their reference planes present.
 
@@ -821,7 +822,7 @@ After the stages above, prioritize by observed design friction:
   import/provenance reports using the existing library model.
 - Typed mechanical hole/slot and mixed-arc contour editing; connected-footprint
   side changes where real replays require them.
-- Interactive shove routing, paired vias, length tuning and electrical
+- Interactive shove routing, general length tuning and electrical
   calculations after their requirements and acceptance cases are specified.
 - Package-editor 3D, shared GPU textures, broader STEP/KiCad import coverage,
   printing and ordering integrations.

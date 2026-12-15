@@ -34,7 +34,8 @@ pub(crate) mod repair_search;
 pub use explicit_copper::{RoutingCopperArgs, prepare_copper_job};
 pub use placement::{RoutingPlacementArgs, finish_placement, prepare_placement, run_placement};
 
-/// Prefer a joint run on one layer. Unmatched pairs fall back to
+/// Prefer a joint run on one layer or through a matched pair of vias.
+/// Unmatched pairs fall back to
 /// independent routing and report no coupled geometry.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

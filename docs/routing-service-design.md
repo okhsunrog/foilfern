@@ -517,10 +517,11 @@ while preserving protected geometry and reporting all placement or pin changes.
 ### R6 — electrical specialization and reproducible quality gates
 
 Explicit `pair_preferences` can seed checked single-layer trunks for
-two-pad nets. The router tries common bends and symmetric launches, keeps
-a successful pair together through cleanup and reports the measured
-lengths. Remaining work includes joint layer changes, obstacle detours,
-length targets and electrical return-path analysis. Use
+two-pad nets. A pair connecting opposite outer faces can use one matched
+via transition. The router keeps a successful pair together through
+cleanup and reports lengths and via positions. Remaining work includes
+obstacle detours, multiple transitions, length targets and electrical
+return-path analysis. Use
 the [geometric ground coverage check](#ground-reference-coverage-and-targeted-stitching)
 as an earlier diagnostic. Numerical helpers
 can come from `pcb-toolkit` through a unit-checked boundary, with model name,

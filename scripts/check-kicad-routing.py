@@ -320,19 +320,34 @@ def check_pairs(pairs, saved):
         geometry = pair.get("coupled")
         if not geometry:
             continue
+        centers = geometry.get("via_centers_nm")
+        expected_layers = (
+            {geometry["layer"]} if centers is None else {"top_cu", "bot_cu"}
+        )
         lengths = []
-        for net in pair["nets"]:
-            require(
-                not any(v["net"] == net for v in saved["vias"]),
-                f"Unexpected via on coupled net {net}",
-            )
+        for index, net in enumerate(pair["nets"]):
+            holes = [v for v in saved["vias"] if v["net"] == net]
+            if centers is None:
+                require(not holes, f"Unexpected via on coupled net {net}")
+            else:
+                require(
+                    len(centers) == 2 and len(holes) == 1, f"Wrong via count on {net}"
+                )
+                point = position(holes[0])
+                center = centers[index]
+                require(
+                    (point.x, -point.y) == (center["x"], center["y"]),
+                    f"Via on {net} moved on reopen",
+                )
             length = 0
+            layers = set()
             for trace in saved["traces"]:
                 if trace["net"] != net:
                     continue
-                require(trace["layer"] == geometry["layer"], f"Wrong layer on {net}")
+                layers.add(trace["layer"])
                 a, b = position(trace["from"]), position(trace["to"])
                 length += math.isqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2)
+            require(layers == expected_layers, f"Wrong layers on {net}")
             lengths.append(length)
         require(
             len(lengths) == 2

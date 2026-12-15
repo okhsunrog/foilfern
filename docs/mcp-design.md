@@ -1653,7 +1653,7 @@ For `routing_compare`, use the top-level `automatic`, `orders` or `trials`
 and omit `options.order`.
 
 `pair_preferences` on `routing_prepare` or `routing_compare.options`
-can request a joint single-layer run, for example
+can request joint routing, for example
 `[{"nets":["USB_DP","USB_DM"],"gap":0.20}]`. Both net names or UUIDs
 must be selected, each at most once. The gap in mm applies to the
 parallel trunk between the launches. Normal clearances still apply
@@ -1662,14 +1662,18 @@ at the pads. Use the same priority tier for both nets.
 The router tries two-pad, equal-width pairs in the supplied order.
 It can balance the shorter lane with one 45-degree adjustment on a
 straight launch. It verifies both paths and their shared turns together
-before routing the other connections in that tier. If the geometry does not fit or
-the pair would need a layer change, the ordinary router can still
-connect each net separately. Inspect `routing.pair_results` or the
+before routing the other connections in that tier. For staggered rows
+on opposite faces, it can instead plan two through vias and widen the
+lanes locally at the transition. The via search uses pin order on
+both rows to distribute neighboring pairs. If neither pattern fits,
+the ordinary router can still connect each net separately. Inspect `routing.pair_results` or the
 retained comparison entry's `pair_results`. Each result includes
 `nets` and `gap_nm`. Only a successful pair has a `coupled` object with
 `layer`, `lengths_nm` (including launches), `skew_nm` (absolute length
-difference) and `trunk_nm`. Lengths sum whole nanometers per segment after
-truncation. Missing pairs count as unmet preferences
+difference) and `trunk_nm`. On a paired layer change, `layer` is the
+start face of the first net and `via_centers_nm` lists both centers
+in net order. Lengths sum whole nanometers per segment after truncation
+and exclude the via barrels. Missing pairs count as unmet preferences
 after connectivity checks in comparisons. Use the result as geometry
 evidence. The router does not infer impedance, delay or reference planes.
 

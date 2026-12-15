@@ -102,7 +102,11 @@ pub struct RoutingPairResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CoupledGeometry {
+    /// Start layer of the first lane. A transition uses both outer layers.
     pub layer: Layer,
+    /// Through via centers in the caller's net order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_centers_nm: Option<[Point; 2]>,
     pub lengths_nm: [i64; 2],
     pub skew_nm: u64,
     pub trunk_nm: i64,
@@ -578,6 +582,7 @@ impl Autoroute {
                     .find(|pair| pair.nets == nets)
                     .map(|pair| CoupledGeometry {
                         layer: pair.layer,
+                        via_centers_nm: pair.via_centers,
                         lengths_nm: pair.lengths_nm,
                         skew_nm: pair.lengths_nm[0].abs_diff(pair.lengths_nm[1]),
                         trunk_nm: pair.trunk_nm,
