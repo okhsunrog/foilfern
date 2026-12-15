@@ -4021,6 +4021,7 @@ fn automatic_comparison_respects_explicit_costs_switches_and_retention() {
     assert_eq!(result["automatic"]["stop_reason"], "exhausted");
     let attempts = result["automatic"]["attempts"].as_array().unwrap();
     assert_eq!(attempts.len(), 4);
+    assert!(attempts.iter().all(|a| a["order"] != "deferred_repair"));
     assert_eq!(attempts[0]["order"], "shortest_first");
     assert_eq!(attempts[1]["order"], "regional");
     assert_eq!(attempts[1]["effort"]["regional_paths"], 2);
@@ -4304,6 +4305,21 @@ fn negotiation_is_reviewable_and_automatic_only_on_a_bare_board() {
     assert_eq!(whole["request"]["negotiated"], true);
     assert_eq!(whole["request"]["via_cost"], 3_000_000);
     routing::routing_discard(&mut session, args(json!({"candidate":whole["candidate"]}))).unwrap();
+    for negotiated in [None, Some(false)] {
+        let reply = routing::routing_prepare(
+            &mut session,
+            args(json!({"order":"deferred_repair","negotiated":negotiated})),
+        )
+        .unwrap()
+        .result;
+        assert_eq!(reply["request"]["order"], "deferred_repair");
+        assert_eq!(
+            reply["request"]["negotiated"].as_bool().unwrap_or(false),
+            negotiated.unwrap_or(true)
+        );
+        routing::routing_discard(&mut session, args(json!({"candidate":reply["candidate"]})))
+            .unwrap();
+    }
     let whole = run(&mut session, json!({}));
     assert_eq!(whole["negotiated"], true);
     assert_eq!(whole["via_cost"], 3_000_000);

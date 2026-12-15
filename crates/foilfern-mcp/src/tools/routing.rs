@@ -38,7 +38,8 @@ pub use placement::{RoutingPlacementArgs, finish_placement, prepare_placement, r
 #[serde(deny_unknown_fields)]
 pub struct RoutingPrepareArgs {
     /// Optional strategy within priority tiers. "regional" plans channel
-    /// capacity across layers before detailed routing. Omit for routing_compare.
+    /// capacity across layers. "deferred_repair" reserves displacements
+    /// for negotiation. Omit for routing_compare.
     pub order: Option<RoutingOrderArg>,
     /// Extra checked searches on selected plane nets after refill (0–3, default 1 in automatic comparisons, 0 otherwise).
     /// Supported by routing_prepare and routing_compare, not staged batches.
@@ -155,6 +156,9 @@ pub enum RoutingOrderArg {
     ConstrainedFirst,
     /// Plan shared routing capacity before the detailed searches.
     Regional,
+    /// Start with short connections. Try displacement only once per
+    /// request in the first pass, leaving further moves for negotiation.
+    DeferredRepair,
 }
 
 impl From<RoutingOrderArg> for RoutingOrder {
@@ -164,6 +168,7 @@ impl From<RoutingOrderArg> for RoutingOrder {
             RoutingOrderArg::LongestFirst => Self::LongestFirst,
             RoutingOrderArg::ConstrainedFirst => Self::ConstrainedFirst,
             RoutingOrderArg::Regional => Self::Regional,
+            RoutingOrderArg::DeferredRepair => Self::DeferredRepair,
         }
     }
 }
@@ -177,7 +182,7 @@ pub struct RoutingCompareArgs {
     /// Select bounded strategies from the board and omitted options. Use {} for defaults.
     /// Omit orders, trials and options.order. Explicit settings stay fixed.
     pub automatic: Option<AutomaticArgs>,
-    /// Two or three distinct initial orders. Omit to compare all three in manual mode.
+    /// Two or three distinct strategies. Omit for the three standard orders in manual mode.
     pub orders: Option<Vec<RoutingOrderArg>>,
     /// Two or three distinct order and via-cost combinations, instead of orders.
     pub trials: Option<Vec<RoutingTrialArgs>>,
@@ -490,7 +495,10 @@ pub fn prepare_job(session: &Session, mut args: RoutingPrepareArgs) -> ToolResul
     let passes = args.refill_passes.unwrap_or(0);
     if args.negotiated.is_none()
         && args.nets.is_empty()
-        && matches!(args.order, None | Some(RoutingOrderArg::Regional))
+        && matches!(
+            args.order,
+            None | Some(RoutingOrderArg::Regional | RoutingOrderArg::DeferredRepair)
+        )
         && bare_board(open.project(), &args)?
     {
         args.negotiated = Some(true);

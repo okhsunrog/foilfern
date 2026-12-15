@@ -191,6 +191,9 @@ pub enum RoutingOrder {
     ConstrainedFirst,
     /// Plan shared routing capacity before the detailed searches.
     Regional,
+    /// Start with short connections. Try displacement only once per
+    /// request in the first pass, leaving further moves for negotiation.
+    DeferredRepair,
 }
 
 impl From<RoutingOrder> for foilfern_autoroute::RoutingOrder {
@@ -200,6 +203,7 @@ impl From<RoutingOrder> for foilfern_autoroute::RoutingOrder {
             RoutingOrder::LongestFirst => Self::LongestFirst,
             RoutingOrder::ConstrainedFirst => Self::ConstrainedFirst,
             RoutingOrder::Regional => Self::Regional,
+            RoutingOrder::DeferredRepair => Self::DeferredRepair,
         }
     }
 }

@@ -94,6 +94,27 @@ fn a_failed_or_cancelled_chain_restores_occupancy_and_original_copper() {
     }
 }
 
+#[test]
+fn deferring_repeated_displacements_avoids_a_ping_pong_on_blocked_wires() {
+    use crate::RoutingOrder;
+    let run = |order, limit| {
+        let mut p = crossing(false);
+        p.rules.max_rip_ups = limit;
+        p.rules.order = order;
+        let result = Router::new(&p)
+            .unwrap()
+            .run(&mut |_| ControlFlow::Continue(()), &|| false)
+            .unwrap();
+        assert_eq!(result.unrouted.len(), 1);
+        result.stats
+    };
+    let normal = run(RoutingOrder::ShortestFirst, 3);
+    let deferred = run(RoutingOrder::DeferredRepair, 3);
+    assert!(deferred.rip_ups < normal.rip_ups);
+    assert!(deferred.negotiation_trials > 0);
+    assert_eq!(run(RoutingOrder::DeferredRepair, 0).rip_ups, 0);
+}
+
 // Two horizontal barriers leave the same top-to-bottom demand blocked
 // on both layers. The cheaper top conflict cannot be restored. The other
 // barrier can cross the demand using a pair of vias on the bottom route.

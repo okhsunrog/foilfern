@@ -301,6 +301,9 @@ pub enum RoutingOrder {
     ConstrainedFirst,
     /// Plan shared routing capacity before the detailed searches.
     Regional,
+    /// Start with short connections. Try displacement only once per
+    /// request in the first pass, leaving further moves for negotiation.
+    DeferredRepair,
 }
 
 impl RoutingRules {

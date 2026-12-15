@@ -1525,7 +1525,8 @@ claim a connection through a bridge that no longer exists.
 **Negotiated routing (API 83).** `routing_prepare` and
 `routing_compare.options` accept `negotiated`. A bare board has no traces,
 vias or planes. `routing_prepare` enables negotiation on such a board for
-a whole-board request with no order override or with `order: "regional"`.
+a whole-board request with no order override or with `regional` or
+`deferred_repair`.
 Automatic comparison enables
 it on bare boards. Use `negotiated: false` to opt out. Explicit comparison
 trials and routing subsets keep the earlier manual default. A negotiated
@@ -1637,8 +1638,8 @@ in equivalent millimeters of trace, with a default of 2 mm. The same
 preference is available in comparisons, regional routing and post-edit
 continuation, and is shown in the rule provenance from `routing_diagnose`.
 
-Select `longest_first`, `shortest_first`, `constrained_first` or
-`regional` with `routing_prepare.order`. Omit it for automatic selection.
+Select `longest_first`, `shortest_first`, `constrained_first`, `regional`
+or `deferred_repair` with `routing_prepare.order`. Omit it for automatic selection.
 For `routing_compare`, use the top-level `automatic`, `orders` or `trials`
 and omit `options.order`.
 
@@ -1648,6 +1649,11 @@ with fewer usable access sites, including existing same-net copper.
 the requested endpoint order. This whole-board strategy allows up to
 eight displacements per connection. Explicit net selections keep the
 usual limit of three.
+
+`deferred_repair` starts with short connections. Each wire can attempt to
+displace neighbors only once in the initial queue. With negotiation
+enabled this leaves more of the original rip-up allowance for checked
+repairs, where the router can protect branches that failed to reroute.
 
 `regional` estimates available track lanes along shared region boundaries
 on every allowed layer and space for through vias in each region. It
@@ -2070,7 +2076,10 @@ and cost when gaps and budget remain. After a refined start the ordinary
 grid stays available as a fallback. The initial result stays in the
 ranking. Later trials can try three quarters of the automatic pitch, twice the
 default via cost and a bend cost of two grid steps. On boards with pours on
-allowed inner layers one variant doubles the travel cost there. An explicit
+allowed inner layers one variant doubles the travel cost there. When
+the original short-first search left gaps after at least two displacements,
+a negotiated whole-board comparison can try `deferred_repair` at the
+original pitch and cost before varying the bend penalty. An explicit
 layer-cost map suppresses that adjustment. Identical requests are skipped.
 Ranking uses the same checks, with selected open connections ahead of total
 opens and new warnings ahead of via count. Recommendation requires fewer

@@ -590,6 +590,20 @@ impl Search {
                 }
                 extend_requests(requests, routing.grid_pitch, &self.inner_planes);
             }
+            // With no repeated displacement, deferral would just replay
+            // the short-first queue. A missed trace preference by itself
+            // is not evidence that the repair schedule needs to change.
+            if requests
+                .get(count)
+                .is_some_and(|r| r.order == Some(RoutingOrder::DeferredRepair))
+                && !self.attempts.iter().any(|a| {
+                    a.order == RoutingOrder::ShortestFirst
+                        && a.selected_unrouted > 0
+                        && a.effort.rip_ups >= 2
+                })
+            {
+                requests.remove(count);
+            }
             None
         };
         !excessive_detour
@@ -661,6 +675,11 @@ fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<L
     }
     add(&fine, LongestFirst);
     add(&fine, ConstrainedFirst);
+    if seed.negotiated && seed.nets.is_none() {
+        // Try a different repair schedule on the original grid before
+        // spending another fine pass on the bend penalty.
+        add(&seed, RoutingOrder::DeferredRepair);
+    }
     add(&outer, LongestFirst);
     add(&seed, LongestFirst);
     add(&seed, ShortestFirst);
@@ -767,9 +786,34 @@ mod tests {
             requests[1],
             Autoroute {
                 order: Some(RoutingOrder::Regional),
-                ..seed
+                ..seed.clone()
             }
         );
+        assert_eq!(
+            requests[4],
+            Autoroute {
+                order: Some(RoutingOrder::DeferredRepair),
+                ..seed.clone()
+            }
+        );
+        for request in [
+            Autoroute {
+                negotiated: false,
+                ..seed.clone()
+            },
+            Autoroute {
+                nets: Some(vec!["VDD".into()]),
+                ..seed
+            },
+        ] {
+            let mut requests = vec![request];
+            extend_requests(&mut requests, 100_000, &BTreeSet::new());
+            assert!(
+                requests
+                    .iter()
+                    .all(|r| r.order != Some(RoutingOrder::DeferredRepair))
+            );
+        }
     }
 
     #[test]

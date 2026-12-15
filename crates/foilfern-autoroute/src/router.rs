@@ -2004,7 +2004,14 @@ impl<'p> Router<'p> {
             }
         }
         let mut soft_tries = vec![0u32; self.wires.len()];
-        let max = self.problem.rules.max_rip_ups;
+        // A newly displaced wire can immediately evict the same neighbor
+        // again. Keep the remaining attempts for transactional repair, where
+        // each restored connection stays pinned until its neighbors return.
+        let max = if policy == RoutingOrder::DeferredRepair {
+            self.problem.rules.max_rip_ups.min(1)
+        } else {
+            self.problem.rules.max_rip_ups
+        };
         let mut queue: VecDeque<usize> = order.iter().copied().collect();
         let mut failed = Vec::new();
         let mut cancelled = false;
