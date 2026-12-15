@@ -6,10 +6,6 @@ Only completed, validated and pushed changes count as delivered. Real-board
 measurements use release binaries and record source identity. Keep the existing
 preview/apply revision checks, undo and native LibrePCB interoperability.
 
-The [STM32F405 replay](benchmarks/stm32f405-dev/README.md) tracks the
-December feedback on part import, routing with pours, coordinate anchors
-and whole-board schematic composition.
-
 The later [F1–F10 follow-ups](roadmap.md#agent-trial-follow-ups-2026-11-15)
 record concrete remaining friction from the retained trials, in priority order.
 They refine the delivered scopes below. F1 now also delivers the primitive
@@ -190,9 +186,8 @@ primitives fail explicitly. Coordinates are not grid-snapped; native UUIDs are
 reproducible. Per-pad mask/paste expansions, native parts and original source JSON
 are retained. All four elements install in one transaction; existing directories
 are refused to protect manual edits. The supported initial primitive set is
-explicit in the adapter. The [STM32F405 replay](benchmarks/stm32f405-dev/README.md)
-adds stacked source units with distinct pin numbers and single-contour
-polygon copper. Non-cardinal pads and some mechanical primitives remain
+explicit in the adapter. It accepts stacked source units with distinct pin
+numbers and single-contour polygon copper. Non-cardinal pads and some mechanical primitives remain
 unsupported. 3D projection artwork is retained in
 provenance with warnings, not fabricated as copper. STEP attachment is next.
 

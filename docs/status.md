@@ -343,11 +343,14 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 ## Routing and measurements available now
 
-- The [STM32F405 replay](benchmarks/stm32f405-dev/README.md) closes all
-  60 initial gaps on a two-layer board with shared ground pours. Automatic
-  comparison can restore cut planes, protect dedicated inner layers and
-  report foreign trace length on plane layers. Direct package links and
-  coordinate-based via attachments are checked against real anchors.
+- STM32F405 automatic comparison with USB priorities on the fixed 33-device
+  placement, including the 25 ground vias. Foilfern and LibrePCB 2.1.1
+  agreed after reopening the results.
+
+  | Stack | Opens before → after | Vias | Trace length | DRC errors / warnings |
+  | --- | ---: | ---: | ---: | ---: |
+  | Two outer GND pours | 60 → 0 | 65 | 702 mm | 0 / 45 |
+  | Two outer signal layers, GND and 3.3 V inside | 67 → 0 | 68 | 751 mm | 0 / 45 |
 
 - `routing_prepare.order: "regional"` allocates shared channels across
   layers before detailed search. `routing_compare` can compare a
