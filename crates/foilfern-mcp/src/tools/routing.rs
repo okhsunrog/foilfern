@@ -175,6 +175,8 @@ pub enum RoutingOrderArg {
     /// Start with short connections. Try displacement only once per
     /// request in the first pass, leaving further moves for negotiation.
     DeferredRepair,
+    /// Assign neighboring pad exits together before general routing.
+    JointEscapes,
 }
 
 impl From<RoutingOrderArg> for RoutingOrder {
@@ -185,6 +187,7 @@ impl From<RoutingOrderArg> for RoutingOrder {
             RoutingOrderArg::ConstrainedFirst => Self::ConstrainedFirst,
             RoutingOrderArg::Regional => Self::Regional,
             RoutingOrderArg::DeferredRepair => Self::DeferredRepair,
+            RoutingOrderArg::JointEscapes => Self::JointEscapes,
         }
     }
 }
@@ -546,7 +549,11 @@ pub fn prepare_job(session: &Session, mut args: RoutingPrepareArgs) -> ToolResul
         && args.nets.is_empty()
         && matches!(
             args.order,
-            None | Some(RoutingOrderArg::Regional | RoutingOrderArg::DeferredRepair)
+            None | Some(
+                RoutingOrderArg::Regional
+                    | RoutingOrderArg::DeferredRepair
+                    | RoutingOrderArg::JointEscapes
+            )
         )
         && bare_board(open.project(), &args)?
     {

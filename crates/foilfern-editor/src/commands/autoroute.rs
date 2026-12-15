@@ -226,6 +226,8 @@ pub enum RoutingOrder {
     /// Start with short connections. Try displacement only once per
     /// request in the first pass, leaving further moves for negotiation.
     DeferredRepair,
+    /// Assign neighboring pad exits together before general routing.
+    JointEscapes,
 }
 
 impl From<RoutingOrder> for foilfern_autoroute::RoutingOrder {
@@ -236,6 +238,7 @@ impl From<RoutingOrder> for foilfern_autoroute::RoutingOrder {
             RoutingOrder::ConstrainedFirst => Self::ConstrainedFirst,
             RoutingOrder::Regional => Self::Regional,
             RoutingOrder::DeferredRepair => Self::DeferredRepair,
+            RoutingOrder::JointEscapes => Self::JointEscapes,
         }
     }
 }
@@ -317,6 +320,25 @@ impl UnroutedAirWire {
     }
 }
 
+/// Evidence from the initial joint escape stage. Later negotiated
+/// repairs may replace any of these complete connections.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RoutingEscape {
+    pub net: NetSignalId,
+    pub net_name: String,
+    pub pad: RoutingObject,
+    pub state: String,
+    pub sites: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_nm: Option<Point>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via_nm: Option<Point>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed_blockers: Vec<RoutingSearchBlocker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub competing_pads: Vec<RoutingObject>,
+}
+
 /// Result of [`Autoroute`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AutorouteResult {
@@ -328,6 +350,8 @@ pub struct AutorouteResult {
     /// One outcome per explicit pair, including independent fallback.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pair_results: Vec<RoutingPairResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub escape_plans: Vec<RoutingEscape>,
     /// Number of air wires given to the router.
     pub air_wires: usize,
     /// Number of routed connections.
@@ -415,6 +439,14 @@ fn trace_width_profile(
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RoutingEffort {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub escape_pads: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub escape_sites: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub escape_assignments: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub escape_connections: usize,
     pub searches: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub reversed_searches: usize,
@@ -597,6 +629,11 @@ impl Autoroute {
         Ok(AutorouteResult {
             board,
             pair_results,
+            escape_plans: result
+                .escape_plans
+                .iter()
+                .map(|plan| extracted.escape_evidence(p, plan))
+                .collect(),
             fitted_pad_spacings: extracted
                 .problem
                 .diagonal_pairs
@@ -610,6 +647,10 @@ impl Autoroute {
             vias,
             grid_pitch: result.stats.grid_pitch,
             effort: RoutingEffort {
+                escape_pads: result.stats.escape_pads,
+                escape_sites: result.stats.escape_sites,
+                escape_assignments: result.stats.escape_assignments,
+                escape_connections: result.stats.escape_connections,
                 searches: result.stats.searches,
                 reversed_searches: result.stats.reversed_searches,
                 edge_checks: result.stats.edge_checks,
@@ -937,21 +978,56 @@ pub struct ExtractedProblem {
 }
 
 impl ExtractedProblem {
+    fn access_object(&self, blocker: AccessBlocker) -> RoutingSearchBlocker {
+        let object = match blocker {
+            AccessBlocker::Obstacle(i) => self.obstacle_objects[i],
+            AccessBlocker::Hole(i) => self.hole_objects[i],
+            AccessBlocker::Terminal(t) => RoutingObject::from_anchor(self.terminal_anchors[t.0]),
+            AccessBlocker::BoardEdge => return RoutingSearchBlocker::BoardEdge,
+        };
+        RoutingSearchBlocker::Existing { object }
+    }
+
+    fn escape_evidence(
+        &self,
+        project: &Project,
+        plan: &foilfern_autoroute::EscapePlan,
+    ) -> RoutingEscape {
+        use foilfern_autoroute::EscapeState;
+        let net = NetSignalId(self.problem.terminals[plan.terminal.0].net);
+        let pad = |t: TerminalId| RoutingObject::from_anchor(self.terminal_anchors[t.0]);
+        RoutingEscape {
+            net,
+            net_name: resolve::net_name(project, Some(net)),
+            pad: pad(plan.terminal),
+            state: match plan.state {
+                EscapeState::NoSite => "no_sampled_site",
+                EscapeState::Contested => "contested",
+                EscapeState::Budget => "budget",
+                EscapeState::Assigned => "assigned",
+                EscapeState::Routed => "routed",
+            }
+            .to_owned(),
+            sites: plan.sites,
+            exit_nm: plan.exit,
+            via_nm: plan.via,
+            fixed_blockers: if matches!(plan.state, EscapeState::Routed) {
+                Vec::new()
+            } else {
+                plan.blockers
+                    .iter()
+                    .copied()
+                    .map(|b| self.access_object(b))
+                    .collect()
+            },
+            competing_pads: plan.competing.iter().copied().map(pad).collect(),
+        }
+    }
+
     fn search_sample(&self, sample: &FrontierSample) -> RoutingSearchSample {
         let blocker = sample.blocker.map(|blocker| match blocker {
             FrontierBlocker::RegionBoundary => RoutingSearchBlocker::RegionBoundary,
-            FrontierBlocker::Existing(AccessBlocker::BoardEdge) => RoutingSearchBlocker::BoardEdge,
-            FrontierBlocker::Existing(blocker) => {
-                let object = match blocker {
-                    AccessBlocker::Obstacle(i) => self.obstacle_objects[i],
-                    AccessBlocker::Hole(i) => self.hole_objects[i],
-                    AccessBlocker::Terminal(id) => {
-                        RoutingObject::from_anchor(self.terminal_anchors[id.0])
-                    }
-                    AccessBlocker::BoardEdge => return RoutingSearchBlocker::BoardEdge,
-                };
-                RoutingSearchBlocker::Existing { object }
-            }
+            FrontierBlocker::Existing(blocker) => self.access_object(blocker),
             FrontierBlocker::Generated { request, net } => RoutingSearchBlocker::Generated {
                 request,
                 net: NetSignalId(net),

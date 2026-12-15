@@ -143,16 +143,22 @@ Keep point-to-point repairs exact and count connectivity after reopening.
 - [x] Reconsider costly layer changes on independent branches. Keep the
   original candidate eligible until the replacement passes plane refill,
   connectivity and geometry checks.
-- [ ] Assign shared pad exits jointly. Distinguish an impossible physical
-  escape from a contested channel and show the limiting objects.
+- [x] Allocate compatible pad exits jointly. Report sampled obstructions,
+  assignment conflicts, incomplete searches and initial connections.
+  Keep a physical impossibility claim separate from bounded search failure.
 - [x] Test saved copper on fresh placements with the original KiCad rules
   and independent DRC. Retain the first results before fixing imports.
 - [x] Route explicit single-layer pairs jointly through launches and bends.
   Verify both lengths after reopening. Keep ordinary routing available.
 - [x] Coordinate through vias between staggered opposite-face pad rows.
-- [ ] Extend pairing around obstacles and across multiple layers. Compare routed
-  skew, close parallel length and ground coverage on fixed stackups with
-  their reference planes present.
+- [ ] Extend pairing around obstacles and across multiple layers. Check
+  lane spacing, skew and vias after applying and reopening.
+- [ ] Prefer continuous return paths using real reference fills and evaluate
+  layer transitions against nearby ground connections after refill.
+- [ ] Feed failed searches back to placement. Compare small permitted moves
+  against unchanged geometry with the same routing and DRC checks.
+- [ ] Freeze the changes before rerouting the ESP-PD-Sink board. Separate
+  the KiCad layout, historical native designs and fixed-placement comparisons.
 
 ### Independent board controls
 

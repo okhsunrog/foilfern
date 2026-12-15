@@ -493,6 +493,10 @@ impl Search {
             effort.regional_paths += trial.effort.regional_paths;
             effort.saturated_boundaries += trial.effort.saturated_boundaries;
             effort.detour_searches += trial.effort.detour_searches;
+            effort.escape_pads += trial.effort.escape_pads;
+            effort.escape_sites += trial.effort.escape_sites;
+            effort.escape_assignments += trial.effort.escape_assignments;
+            effort.escape_connections += trial.effort.escape_connections;
             effort.exit_probes += trial.effort.exit_probes;
             effort.exit_retries += trial.effort.exit_retries;
             effort.exit_recoveries += trial.effort.exit_recoveries;
@@ -611,6 +615,30 @@ impl Search {
                     });
                 }
                 extend_requests(requests, routing.grid_pitch, &self.inner_planes);
+            }
+            // If ordinary and regional routing both left opens, try a
+            // different assignment of the pad exits before making the grid
+            // finer. Leave the constrained and deferred slots intact.
+            if count == 2
+                && self.options.max_trials > count
+                && entry.order == RoutingOrder::Regional
+                && self
+                    .attempts
+                    .iter()
+                    .all(|trial| trial.selected_unrouted > 0)
+                && let Some(original) = requests.first()
+                && original.negotiated
+                && original.nets.is_none()
+                && requests
+                    .get(count)
+                    .is_some_and(|trial| trial.order == Some(RoutingOrder::LongestFirst))
+            {
+                let joint = Autoroute {
+                    order: Some(RoutingOrder::JointEscapes),
+                    ..original.clone()
+                };
+                let postponed = std::mem::replace(&mut requests[count], joint);
+                requests.insert((count + 3).min(requests.len()), postponed);
             }
             // With no repeated displacement, deferral would just replay
             // the short-first queue. A missed trace preference by itself

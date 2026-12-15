@@ -199,7 +199,7 @@ and intentional PCB-only omissions are distinguished from missing models.
 Use `tools/list` for the tool inventory and request schemas.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `84`, including regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `85`, including joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1525,8 +1525,8 @@ claim a connection through a bridge that no longer exists.
 **Negotiated routing (API 83).** `routing_prepare` and
 `routing_compare.options` accept `negotiated`. A bare board has no traces,
 vias or planes. `routing_prepare` enables negotiation on such a board for
-a whole-board request with no order override or with `regional` or
-`deferred_repair`.
+a whole-board request with no order override or with `regional`,
+`joint_escapes` or `deferred_repair`.
 Automatic comparison enables
 it on bare boards. Use `negotiated: false` to opt out. Explicit comparison
 trials and routing subsets keep the earlier manual default. A negotiated
@@ -1647,8 +1647,8 @@ in equivalent millimeters of trace, with a default of 2 mm. The same
 preference is available in comparisons, regional routing and post-edit
 continuation, and is shown in the rule provenance from `routing_diagnose`.
 
-Select `longest_first`, `shortest_first`, `constrained_first`, `regional`
-or `deferred_repair` with `routing_prepare.order`. Omit it for automatic selection.
+Select `longest_first`, `shortest_first`, `constrained_first`, `regional`,
+`joint_escapes` or `deferred_repair` with `routing_prepare.order`. Omit it for automatic selection.
 For `routing_compare`, use the top-level `automatic`, `orders` or `trials`
 and omit `options.order`.
 
@@ -1683,6 +1683,21 @@ with fewer usable access sites, including existing same-net copper.
 the requested endpoint order. This whole-board strategy allows up to
 eight displacements per connection. Explicit net selections keep the
 usual limit of three.
+
+`joint_escapes` samples checked leads and through-via sites for crowded
+single-face lands. It considers up to eight nearby pads together, including
+midpoints between lands outside the main grid. Temporary reservations
+expire at the end of each priority tier. Only complete routes survive.
+If ordinary and regional trials leave gaps on a negotiated whole board,
+automatic comparison can try this order in the third slot.
+
+See `routing.effort.escape_pads`, `escape_sites`, `escape_assignments` and
+`escape_connections`. With `search_evidence:true`, `routing.escape_plans`
+identifies the pads, selected positions and blockers during the initial
+assignment. `no_sampled_site` describes the bounded local probes.
+`contested` means clear options competed for space, `budget` marks an
+incomplete search. `assigned` records a reservation, `routed` a successful
+initial connection. Check final connectivity after negotiation and refill.
 
 `deferred_repair` starts with short connections. Each wire can attempt to
 displace neighbors only once in the initial queue. With negotiation

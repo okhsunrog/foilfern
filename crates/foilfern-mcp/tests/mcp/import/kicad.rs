@@ -479,6 +479,87 @@ fn pair_source(side: &str, y: i32) -> String {
 }
 
 #[test]
+fn shared_escape_trial_replays_an_off_grid_bga_exit_and_explains_a_blocked_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("escapes.kicad_pcb");
+    let mut pads = String::new();
+    for x in -1..=1 {
+        for y in -1..=1 {
+            let net = if x == 0 && y == 0 {
+                "LINK".to_owned()
+            } else {
+                format!("PAD_{}", x * 3 + y + 5)
+            };
+            pads.push_str(&format!(r#"
+                (pad "{}" smd circle (at {} {}) (size 0.3 0.3) (layers "F.Cu" "F.Mask") (net "{net}"))"#,x*3+y+5,x as f64*0.7,y as f64*0.7));
+        }
+    }
+    fs::write(&pcb,format!(r#"(kicad_pcb (version 20260206)
+        (general (thickness 1.6)) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+        (gr_rect (start 0 0) (end 10 10) (layer "Edge.Cuts"))
+        (footprint "Test:Grid" (layer "F.Cu") (at 5 5) (attr smd)
+            (property "Reference" "U1" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1)))){pads})
+        (footprint "Test:Port" (layer "B.Cu") (at 8.5 8.5) (attr smd)
+            (property "Reference" "J1" (at 0 2 0) (layer "B.SilkS") (effects (font (size 1 1))))
+            (pad "1" smd circle (at 0 0) (size 0.3 0.3) (layers "B.Cu" "B.Mask") (net "LINK"))))"#)).unwrap();
+    fs::write(pcb.with_extension("kicad_pro"),r#"{
+      "net_settings":{"classes":[{"name":"Default","clearance":0.13}]},
+      "board":{"design_settings":{"rules":{"min_clearance":0.13,"min_through_hole_diameter":0.2,"min_via_annular_width":0.1}}}
+    }"#).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "escapes",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    let options = json!({"grid_pitch":0.2,"trace_width":0.2,"via_size":0.4,"via_drill":0.2,"search_evidence":true});
+    let mut impossible = options.clone();
+    impossible["order"] = json!("joint_escapes");
+    impossible["via_size"] = json!(0.6);
+    let fail = routing::routing_prepare(&mut session, serde_json::from_value(impossible).unwrap())
+        .unwrap()
+        .result;
+    let blocked = &fail["routing"]["escape_plans"][0];
+    assert_eq!(blocked["state"], "no_sampled_site", "{fail}");
+    assert!(!blocked["fixed_blockers"].as_array().unwrap().is_empty());
+    assert_eq!(board(&session)["traces"], json!([]));
+    let comparison = routing::prepare_comparison_job(
+        &session,
+        serde_json::from_value(json!({"options":options,"automatic":{"max_trials":3}})).unwrap(),
+    )
+    .unwrap();
+    let trials = routing::run_comparison_job(comparison).unwrap();
+    let results = routing::finish_comparison(&mut session, trials)
+        .unwrap()
+        .result;
+    let attempts = results["automatic"]["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 3, "{results}");
+    assert_eq!(attempts[2]["order"], "joint_escapes");
+    assert_eq!(attempts[2]["effort"]["escape_assignments"], 1);
+    assert_eq!(attempts[2]["unrouted"], 0, "{results}");
+    let applied = routing::routing_apply(
+        &mut session,
+        serde_json::from_value(json!({"candidate":results["recommended"]})).unwrap(),
+    )
+    .unwrap()
+    .result;
+    let report = &applied["routing"]["escape_plans"][0];
+    assert_eq!(report["net_name"], "LINK");
+    assert_eq!(report["state"], "routed");
+    reopen(&mut session, path);
+    let b = board(&session);
+    assert_eq!(b["air_wires"], json!([]));
+    assert_eq!(b["vias"].as_array().unwrap().len(), 1);
+    assert!(violations(&mut session).is_empty());
+    for axis in ["x", "y"] {
+        assert_eq!(
+            report["via_nm"][axis],
+            (b["vias"][0]["position"][axis].as_f64().unwrap() * 1e6).round() as i64
+        );
+    }
+}
+
+#[test]
 fn paired_layer_changes_preserve_via_centers_in_net_order_on_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("paired-vias.kicad_pcb");
