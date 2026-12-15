@@ -69,6 +69,36 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn preset_checks_finished_plated_slot_length_separately_from_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("slots.kicad_pcb");
+    let source = r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 24 20) (layer "Edge.Cuts"))
+      (footprint "Test:Shield" (layer "F.Cu") (at 10 10) (attr through_hole)
+        (property "Reference" "J1" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" thru_hole oval (at 0 0) (size 1.2 2) (drill oval 0.6 1.2)
+          (layers "*.Cu" "*.Mask") (net "GND"))
+        (pad "2" thru_hole oval (at 4 0) (size 1.2 2) (drill oval 0.6 1.1)
+          (layers "*.Cu" "*.Mask") (net "GND"))))"#;
+    fs::write(&pcb, source).unwrap();
+    let (mut session, _) = create(dir.path(), "slots", json!({"kicad_board":pcb})).unwrap();
+    let out = foilfern_mcp::tools::design_rules::set(
+        &mut session,
+        serde_json::from_value(json!({"profile":"jlcpcb_2layer_standard"})).unwrap(),
+    )
+    .unwrap();
+    let report = &out.result["applied_profile"];
+    assert_eq!(report["plated_slots"], 2);
+    let list = report["slot_review"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["component"], "J1");
+    assert_eq!(list[0]["length_mm"], 1.1);
+    assert_eq!(list[0]["min_length_mm"], 1.2);
+}
+
+#[test]
 fn mixed_chamfer_and_rounding_retain_the_correct_corners_on_both_faces() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("corners.kicad_pcb");

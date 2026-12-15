@@ -4498,6 +4498,33 @@ async fn stdio_manufacturing_profile_preview_apply_and_reopen() {
     call_ok(&client, "project_open", json!({"path":project["path"]})).await;
     let reopened = call_ok(&client, "design_rules_get", json!({})).await;
     assert_eq!(reopened["profile"], applied["profile"]);
+    let mut preset = json!({"profile":"jlcpcb_2layer_standard","min_copper_clearance":0.16});
+    let preview = call_ok(&client, "design_rules_preview", preset.clone()).await;
+    assert_eq!(preview["profile"]["min_pth_slot_width"], 0.5);
+    assert_eq!(preview["profile"]["min_npth_slot_width"], 1.0);
+    assert_eq!(preview["profile"]["min_copper_width"], 0.1);
+    assert_eq!(preview["profile"]["min_copper_clearance"], 0.16);
+    assert_eq!(preview["profile"]["default_via_drill"], 0.31);
+    assert_eq!(preview["applied_profile"]["plated_slots"], 0);
+    assert_eq!(preview["applied_profile"]["slot_review"], json!([]));
+    let bad = call(
+        &client,
+        "design_rules_preview",
+        json!({"profile":"jlcpcb_2layer_standard","inner_layers":2}),
+    )
+    .await;
+    assert_eq!(
+        bad.structured_content.unwrap()["error"]["kind"],
+        "invalid_argument"
+    );
+    assert_eq!(
+        call_ok(&client, "design_rules_get", json!({})).await,
+        reopened
+    );
+    preset["expected_revision"] = preview["base_revision"].clone();
+    let applied = call_ok(&client, "design_rules_set", preset).await;
+    assert_eq!(applied["profile"], preview["profile"]);
+    assert_eq!(applied["applied_profile"], preview["applied_profile"]);
     client.cancel().await.unwrap();
 }
 

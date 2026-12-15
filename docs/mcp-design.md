@@ -1270,6 +1270,16 @@ resolved counts by finding kind. Check `drc.complete` before relying on
 the delta. Preview leaves the project revision, undo history and approved
 findings untouched.
 
+An optional `{"profile":"jlcpcb_2layer_standard"}` patch selects a subset
+of [JLCPCB two-layer FR-4 limits](https://jlcpcb.com/capabilities/Capabilities?type=1)
+for 1 oz copper. It sets 0.10 mm trace and gap, 0.20 mm plated drill
+(preferred), 0.50/1.00 mm plated/non-plated slots, and 0.15 mm silkscreen
+strokes with 1 mm text. Explicit fields override these values. The response
+lists short or non-straight plated slots under `applied_profile.slot_review`
+using the [finished length requirement](https://jlcpcb.com/help/article/instructions-for-ordering).
+Review the remaining settings separately, including drill spacing, pad
+annular rings and edge clearance. Only the numeric rules persist.
+
 Call `design_rules_set` with the same patch, the preview's `board` UUID
 and `expected_revision` set to its `base_revision`. Changes form a single
 undo step. Omitted fields are preserved. For profile reuse, pass the

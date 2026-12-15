@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foilfern_core::library::org::{AllowedSlots, LengthPair};
 use foilfern_core::project::board::{
-    BoardSettings,
+    Board, BoardSettings,
     drc::{DrcMessageKind, DrcResult},
 };
 use foilfern_core::project::{BoardId, Project};
@@ -102,6 +102,79 @@ impl From<SlotPolicy> for AllowedSlots {
     }
 }
 
+/// Opt-in process limits. The selected values are stored as ordinary native
+/// rules, allowing the rest of the profile to remain project-specific.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub enum ManufacturingProfile {
+    /// Two layers, FR-4, 1 oz, supported dimensions only.
+    #[serde(rename = "jlcpcb_2layer_standard")]
+    JlcpcbTwoLayerStandard,
+}
+
+impl ManufacturingProfile {
+    fn defaults(self, inner_layers: u32) -> ToolResult<DesignRulesSetArgs> {
+        match self {
+            Self::JlcpcbTwoLayerStandard => {
+                if inner_layers != 0 {
+                    return Err(ToolError::invalid(
+                        "jlcpcb_2layer_standard requires a two-layer board.",
+                    ));
+                }
+                Ok(DesignRulesSetArgs {
+                    min_copper_width: Some(0.10),
+                    min_copper_clearance: Some(0.10),
+                    // Preferred via drill, excluding smaller special options.
+                    min_drill_diameter: Some(0.20),
+                    min_pth_slot_width: Some(0.50),
+                    min_npth_slot_width: Some(1.0),
+                    min_silkscreen_width: Some(0.15),
+                    min_silkscreen_text_height: Some(1.0),
+                    ..Default::default()
+                })
+            }
+        }
+    }
+
+    /// The length/width ratio of a plated slot has no native board setting.
+    /// Report it separately without modifying DRC messages or approvals.
+    fn review(self, project: &Project, board: &Board) -> ToolResult<Value> {
+        let mut plated_slots = 0usize;
+        let mut review = Vec::new();
+        for device in board.devices().values() {
+            for pad in device.pads(project.library(), project.circuit())? {
+                for hole in pad.properties().holes().iter().filter(|h| h.is_slot()) {
+                    plated_slots += 1;
+                    let width = mm(hole.diameter());
+                    let length = match hole.path().vertices() {
+                        [a, b] if !hole.is_curved_slot() => {
+                            let span = (b.pos - a.pos).length();
+                            // The path connects the drill centers. Two half
+                            // diameters complete the finished slot.
+                            if *span >= *hole.diameter() {
+                                continue;
+                            }
+                            Some(width + mm(span))
+                        }
+                        _ => None,
+                    };
+                    review.push(json!({
+                        "component":resolve::designator(project,device.component()),
+                        "pad_uuid":pad.uuid(),"hole_uuid":hole.uuid(),
+                        "width_mm":width,"length_mm":length,"min_length_mm":2.0*width,
+                        "reason":if length.is_some() {"plated_slot_too_short"} else {"check_slot_shape"}
+                    }));
+                }
+            }
+        }
+        Ok(json!({
+            "name":self, "scope":"Two-layer FR-4, 1 oz. Selected limits only. Verify annular rings, hole spacing, board edges and process options separately.",
+            "sources":["https://jlcpcb.com/capabilities/Capabilities?type=1",
+                "https://jlcpcb.com/help/article/instructions-for-ordering"],
+            "plated_slots":plated_slots,"slot_review":review
+        }))
+    }
+}
+
 // Map scalar dimensions and booleans once for both read-back and updates.
 macro_rules! rule_fields {
     (
@@ -113,6 +186,8 @@ macro_rules! rule_fields {
         #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
         #[serde(deny_unknown_fields)]
         pub struct DesignRulesSetArgs {
+            /// Optional preset. Explicit fields override the preset. Unspecified rules stay unchanged.
+            pub profile: Option<ManufacturingProfile>,
             /// Board name, index or UUID (default: first board).
             pub board: Option<String>,
             /// Fail with stale_revision if the project revision differs.
@@ -341,6 +416,11 @@ fn profile_choices(s: &BoardSettings) -> BTreeMap<&'static str, Value> {
 impl DesignRulesSetArgs {
     fn patch(&self, current: &BoardSettings) -> ToolResult<BoardSettings> {
         let mut next = current.clone();
+        if let Some(preset) = self.profile {
+            preset
+                .defaults(self.inner_layers.unwrap_or(current.inner_layer_count))?
+                .apply_scalars(&mut next)?;
+        }
         self.apply_scalars(&mut next)?;
         if let Some(count) = self.inner_layers {
             if count as usize > Layer::INNER_COPPER_COUNT {
@@ -480,6 +560,7 @@ pub fn set(session: &mut Session, args: DesignRulesSetArgs) -> ToolResult<ToolOu
     let (_, id, board) = resolve::board(project, args.board.as_deref())?;
     let current = board.settings();
     let next = args.patch(current)?;
+    let preset = args.profile.map(|p| p.review(project, board)).transpose()?;
     let changed = next != *current;
     let done = write(session, "design_rules_set", args.expected_revision, |tx| {
         if changed {
@@ -496,6 +577,9 @@ pub fn set(session: &mut Session, args: DesignRulesSetArgs) -> ToolResult<ToolOu
     let escape = pad_escape::analyze(open.project(), board, board.settings());
     result["pad_escape"] = json!(escape);
     result["board"] = json!(id);
+    if let Some(review) = preset {
+        result["applied_profile"] = review;
+    }
     done.output(
         open,
         escape.summary("Read back board manufacturing settings after apply."),
@@ -504,6 +588,7 @@ pub fn set(session: &mut Session, args: DesignRulesSetArgs) -> ToolResult<ToolOu
 }
 
 pub(crate) struct PreviewJob {
+    preset: Option<ManufacturingProfile>,
     project: Project,
     board: BoardId,
     revision: u64,
@@ -528,6 +613,7 @@ pub(crate) fn prepare_preview(
     let (_, board, layout) = resolve::board(project, args.board.as_deref())?;
     let next = args.patch(layout.settings())?;
     Ok(PreviewJob {
+        preset: args.profile,
         project: project.snapshot()?,
         board,
         revision: project.revision(),
@@ -578,6 +664,7 @@ fn delta(source: &Findings, other: &Findings) -> BTreeMap<String, usize> {
 
 pub(crate) fn run_preview(job: PreviewJob) -> ToolResult<PreviewResult> {
     let PreviewJob {
+        preset,
         mut project,
         board,
         revision,
@@ -587,6 +674,7 @@ pub(crate) fn run_preview(job: PreviewJob) -> ToolResult<PreviewResult> {
     let layout = project
         .board(board)
         .ok_or_else(|| ToolError::not_found("Preview board was not found."))?;
+    let review = preset.map(|p| p.review(&project, layout)).transpose()?;
     let before = profile(layout.settings());
     let after = profile(&next);
     let escape_before = pad_escape::analyze(&project, layout, layout.settings());
@@ -632,6 +720,9 @@ pub(crate) fn run_preview(job: PreviewJob) -> ToolResult<PreviewResult> {
             },
         }),
     )?;
+    if let Some(review) = review {
+        report.result["applied_profile"] = review;
+    }
     if !checks_complete {
         report = report
             .partial()
