@@ -339,9 +339,11 @@ With KiCad 10's `pcbnew` available to Python and release `foilfern-mcp`,
 run `uv run scripts/check-kicad-routing.py board.kicad_pcb NEW_DIRECTORY`.
 The script pairs a disposable placement with its project rules, routes,
 reopens and replays the copper in KiCad. It compares DRC object IDs and
-reports new violations, opens, length and vias. Pass `--freerouting PATH`
-to compare a local executable on the same placement. Times include
-different stages and depend on machine load.
+reports new violations, opens, length and vias. With `--request FILE`,
+it checks paired lengths, skew and layer against the reopened tracks.
+Pass `--freerouting PATH` for the same placement. A Freerouting timeout
+retains the native results, reports `status: "timeout"` and exits with
+code 2. Times include different stages and depend on machine load.
 
 ## Review builtin routing before applying it
 

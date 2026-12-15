@@ -260,15 +260,23 @@ def freerouting(exe, cli, placed, baseline):
         env.get("JAVA_TOOL_OPTIONS", "") + " -Djava.awt.headless=true"
     )
     with (root / "freerouting.log").open("w") as log:
-        proc = subprocess.run(
-            [exe, "-de", dsn, "-do", ses, "-mp", "100", "-mt", "4"],
-            check=False,
-            timeout=1200,
-            cwd=root,
-            env=env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-        )
+        try:
+            proc = subprocess.run(
+                [exe, "-de", dsn, "-do", ses, "-mp", "100", "-mt", "4"],
+                check=False,
+                timeout=1200,
+                cwd=root,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        except subprocess.TimeoutExpired as exc:
+            return {
+                "binary": str(exe),
+                "status": "timeout",
+                "limit_s": exc.timeout,
+                "routing_s": round(time.monotonic() - start, 2),
+            }
     duration = time.monotonic() - start
     require(
         not proc.returncode and ses.exists(), "No session file. See freerouting.log"
@@ -304,6 +312,34 @@ def request_for(placement_path):
         },
         "automatic": {"max_time_ms": 300_000},
     }
+
+
+def check_pairs(pairs, saved):
+    """Check all paired length claims against the reopened point-to-point tracks."""
+    for pair in pairs:
+        geometry = pair.get("coupled")
+        if not geometry:
+            continue
+        lengths = []
+        for net in pair["nets"]:
+            require(
+                not any(v["net"] == net for v in saved["vias"]),
+                f"Unexpected via on coupled net {net}",
+            )
+            length = 0
+            for trace in saved["traces"]:
+                if trace["net"] != net:
+                    continue
+                require(trace["layer"] == geometry["layer"], f"Wrong layer on {net}")
+                a, b = position(trace["from"]), position(trace["to"])
+                length += math.isqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2)
+            lengths.append(length)
+        require(
+            len(lengths) == 2
+            and lengths == geometry["lengths_nm"]
+            and abs(lengths[0] - lengths[1]) == geometry["skew_nm"],
+            f"Paired lengths changed on reopen for {pair['nets']}",
+        )
 
 
 def route(exe, placement_path, request):
@@ -358,6 +394,15 @@ def route(exe, placement_path, request):
         "native_errors": checked["errors"],
         "native_new_errors": applied["result"]["validation"]["new_error_count"],
     }
+    if request.get("options", {}).get("pair_preferences"):
+        recommendation = compare["result"]["recommended"]
+        choice = next(
+            c
+            for c in compare["result"]["candidates"]
+            if c["candidate"] == recommendation
+        )
+        entry["pair_results"] = choice["pair_results"]
+        check_pairs(entry["pair_results"], saved)
     return saved, entry
 
 
@@ -416,6 +461,8 @@ def main():
             flags.freerouting.resolve(strict=True), cli, placed, before
         )
     print(json.dumps(report, indent=2))
+    if report.get("freerouting", {}).get("status") == "timeout":
+        return 2
     return int(
         bool(
             left
