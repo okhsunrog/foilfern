@@ -7,8 +7,6 @@ Run with uv and a Python that can import KiCad's pcbnew module. Input is
 a KiCad PCB with its sibling project. The tool never opens the original in
 a CAD editor. It copies it first, removes tracks, vias and copper pours,
 and retains the outline, footprints, rule areas and other fixed artwork.
-Exit status reflects new Foilfern errors and unresolved connections.
-Inherited issues and the optional external run are reported separately.
 """
 
 import argparse
@@ -146,6 +144,29 @@ def position(obj):
     return pcb.VECTOR2I(round(at["x"] * 1e6), -round(at["y"] * 1e6))
 
 
+def copper(items):
+    def xy(v):
+        return v.x, v.y
+
+    counts = Counter()
+    for item in items:
+        net = item.GetNetname()
+        if isinstance(item, pcb.PCB_VIA):
+            key = (
+                "via",
+                net,
+                xy(item.GetPosition()),
+                item.GetWidth(pcb.F_Cu),
+                item.GetWidth(pcb.B_Cu),
+                item.GetDrillValue(),
+            )
+        else:
+            ends = tuple(sorted([xy(item.GetStart()), xy(item.GetEnd())]))
+            key = ("trace", net, int(item.GetLayer()), ends, item.GetWidth())
+        counts[key] += 1
+    return counts
+
+
 def replay(source, target, saved):
     board = pcb.LoadBoard(str(source))
     require(not list(board.GetTracks()), "Source still contains tracks or vias")
@@ -187,16 +208,23 @@ def replay(source, target, saved):
         via.SetLayerPair(pcb.F_Cu, pcb.B_Cu)
         via.SetNetCode(codes[item["net"]])
         board.Add(via)
+    expected = copper(board.GetTracks())
     pcb.SaveBoard(str(target), board)
     copy_rules(source, target)
-    vias, actual = measure(target)
+    vias, actual = measure(target, expected)
     require(vias == len(saved["vias"]), "Via count changed on KiCad readback")
     require(abs(actual - length) < 0.01, "Track length changed on KiCad readback")
     return vias, round(actual, 3)
 
 
-def measure(path):
+def measure(path, expected=None):
     board = pcb.LoadBoard(str(path))
+    if expected is not None:
+        actual = copper(board.GetTracks())
+        require(
+            actual == expected,
+            f"Copper changed on KiCad readback, e.g. {next(iter(expected - actual), None)}",
+        )
     vias, actual = 0, 0.0
     for track in board.GetTracks():
         if isinstance(track, pcb.PCB_VIA):
