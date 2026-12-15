@@ -54,6 +54,15 @@ fn render_inspects_one_copper_layer_without_changing_visible_layers() {
         default.result["images"][0]["layer_selection"],
         "board_visible_layers"
     );
+    let mut with_values = request.clone();
+    with_values["show_values"] = json!(true);
+    let shown = render(with_values).unwrap();
+    assert_eq!(
+        shown.result["images"][0]["value_layers"],
+        json!(["top_values", "bot_values"])
+    );
+    assert!(render(json!({"target":"schematic","show_values":true})).is_err());
+    assert!(render(json!({"board":"checkVias","copper_layer":"top","show_values":true})).is_err());
     for (layer, canonical, has_ring) in [
         ("top", "top_cu", false),
         ("inner1", "in1_cu", true),
@@ -233,7 +242,8 @@ fn board_legend_addresses_instances_and_reports_transformed_ink_bounds() {
     for (name, side) in [("R1", "top"), ("R2", "bottom")] {
         schematic_edit::component_add(
             &mut session,
-            serde_json::from_value(json!({"part":"R-0805","designator":name})).unwrap(),
+            serde_json::from_value(json!({"part":"R-0805","designator":name,"value":"10k"}))
+                .unwrap(),
         )
         .unwrap();
         board_edit::device_place(
@@ -345,6 +355,87 @@ fn board_legend_addresses_instances_and_reports_transformed_ink_bounds() {
     assert_eq!(legacy.result["bbox"], second["bbox"]);
     assert_eq!(legacy.result["edit"]["changed"], false);
     assert_eq!(legacy.result["change_count"], 0);
+
+    board_edit::board_set_outline(
+        &mut session,
+        serde_json::from_value(json!({"width":60.0,"height":60.0})).unwrap(),
+    )
+    .unwrap();
+    let audit = |s: &Session| {
+        board_edit::board_legend_list(
+            s,
+            serde_json::from_value(json!({"include_values":true})).unwrap(),
+        )
+        .unwrap()
+        .result["texts"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert!(
+        list(&session)
+            .iter()
+            .all(|t| t["printed"] == true && t["outside_board"] == false)
+    );
+    let values = audit(&session);
+    let value = values.iter().find(|t| t["printed"] == false).unwrap();
+    assert!(matches!(
+        value["layer"].as_str(),
+        Some("top_values" | "bot_values")
+    ));
+    assert!(
+        !list(&session)
+            .iter()
+            .any(|t| t["target"] == value["target"])
+    );
+    let render = |show_values| {
+        output::render(
+            &session,
+            output::RenderArgs {
+                target: Some(output::RenderTarget::Board),
+                show_values,
+                width: Some(520),
+                height: Some(520),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let default = render(None);
+    assert_eq!(default.result["images"][0]["value_layers"], json!([]));
+    assert!(default.images == render(Some(false)).images);
+    assert!(default.images != render(Some(true)).images);
+    let off_board = board_edit::board_text_move(
+        &mut session,
+        serde_json::from_value(json!({"target": first["target"], "position":{"x":-4.0,"y":12.0}}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(off_board.result["outside_board"], true);
+    assert_eq!(off_board.result["printed"], true);
+    let outside = list(&session)
+        .into_iter()
+        .filter(|t| t["outside_board"] == true)
+        .map(|t| t["target"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(outside, vec![first["target"].clone()]);
+    let checked = output::drc_run(&mut session, Default::default()).unwrap();
+    assert_eq!(checked.result["legend_outside_board"], json!(outside));
+    assert!(
+        checked
+            .warnings
+            .iter()
+            .any(|s| s.contains("legend_outside_board"))
+    );
+    assert!(
+        !checked.result["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["kind"] == "legend_outside_board")
+    );
+    let same = output::drc_run(&mut session, Default::default()).unwrap();
+    assert_eq!(checked.result, same.result);
 }
 
 #[test]

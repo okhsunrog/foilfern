@@ -147,7 +147,7 @@ pub enum RenderTarget {
 #[serde(deny_unknown_fields)]
 pub struct RenderArgs {
     /// "schematic" or "board". Defaults to board when board, side or
-    /// copper_layer is present.
+    /// copper_layer or show_values is present.
     #[serde(default)]
     pub target: Option<RenderTarget>,
     /// Schematic page name, index or UUID (default: first page).
@@ -163,6 +163,9 @@ pub struct RenderArgs {
     /// its pads, vias and drills. The viewing side is independent of the
     /// selected layer. Incompatible with a schematic or side:both.
     pub copper_layer: Option<String>,
+    /// Show both component value layers. Defaults to hiding nonprinted
+    /// value layers. Only available in board views without copper_layer.
+    pub show_values: Option<bool>,
     /// Image width in pixels (default 1600, max 4096).
     #[serde(default)]
     pub width: Option<u32>,
@@ -555,13 +558,26 @@ pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
         ..RenderOptions::default()
     };
     let target = args.target.unwrap_or(
-        if args.board.is_some() || args.side.is_some() || args.copper_layer.is_some() {
+        if args.board.is_some()
+            || args.side.is_some()
+            || args.copper_layer.is_some()
+            || args.show_values.is_some()
+        {
             RenderTarget::Board
         } else {
             RenderTarget::Schematic
         },
     );
     let region = args.image_region.map(SchematicRegion::points).transpose()?;
+    if args.show_values.is_some()
+        && (target != RenderTarget::Board
+            || args.schematic.is_some()
+            || args.copper_layer.is_some())
+    {
+        return Err(ToolError::invalid(
+            "show_values requires a board view without copper_layer.",
+        ));
+    }
     if args.copper_layer.is_some()
         && (target != RenderTarget::Board
             || args.schematic.is_some()
@@ -625,6 +641,23 @@ pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
             image["copper_layer"] = json!(layer.id());
         } else {
             image["layer_selection"] = json!("board_visible_layers");
+            let mut shown = Vec::new();
+            for layer in [Layer::TOP_VALUES, Layer::BOT_VALUES] {
+                let printed = b.settings().silkscreen_layers_top.contains(&layer)
+                    || b.settings().silkscreen_layers_bot.contains(&layer);
+                let visible = args.show_values.unwrap_or_else(|| {
+                    printed
+                        && b.layers_visibility()
+                            .get(layer.id())
+                            .copied()
+                            .unwrap_or(true)
+                });
+                scene.set_layer_visible(layer, visible);
+                if visible {
+                    shown.push(layer.id());
+                }
+            }
+            image["value_layers"] = json!(shown);
         }
         let (frame, transform) = if let Some((min, max)) = region {
             foilfern_scene::render_board_region_with_transform(&scene, min, max, width, height)?
@@ -924,10 +957,36 @@ pub fn drc_run(session: &mut Session, args: DrcArgs) -> ToolResult<ToolOutput> {
         if lines.is_empty() { "" } else { "\n" },
         lines.join("\n")
     );
+    // Keep the upstream DRC messages, counts and approvals intact. This
+    // extra review considers only text layers actually printed on the board.
+    let mut legend_warning = None;
+    let outside =
+        p.board(board).and_then(|b| {
+            match foilfern_editor::legend_placement::outside_texts(p, b, false) {
+                Ok(keys) => keys.map(|keys| {
+                    keys.into_iter().map(|(component, uuid)| {
+                json!({"board":board, "component":component, "uuid":uuid})
+            }).collect::<Vec<_>>()
+                }),
+                Err(e) => {
+                    legend_warning = Some(format!("Could not check the silkscreen outline: {e}"));
+                    None
+                }
+            }
+        });
+    if let Some(keys) = &outside
+        && !keys.is_empty()
+    {
+        legend_warning = Some(format!(
+            "{} printed text(s) cross the board boundary. See legend_outside_board and board_legend_list.",
+            keys.len()
+        ));
+    }
     let out = ToolOutput::new(
         summary,
         json!({
             "ran": true,
+            "legend_outside_board":outside,
             "errors": errors,
             "warnings": warnings,
             "hints": hints,
@@ -935,7 +994,8 @@ pub fn drc_run(session: &mut Session, args: DrcArgs) -> ToolResult<ToolOutput> {
             "messages": list,
             "check_errors": result.errors,
         }),
-    )?;
+    )?
+    .warnings(legend_warning);
     Ok(if result.errors.is_empty() {
         out
     } else {

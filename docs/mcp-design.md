@@ -2417,7 +2417,14 @@ Device detail includes package `models` with UUID, name, STEP filename and an
 model IDs plus their native model_position in mm and model_rotation in degrees.
 Pad/signal mappings and footprint pad geometry are returned in the same response.
 
-`board_legend_list` returns each text's native `uuid` and a complete `target`
+By default `board_legend_list` lists only printed silkscreen text.
+`include_values:true` adds nonprinted component values. `printed` follows
+the board's silkscreen layer settings. `outside_board` checks the actual
+stroke area against the board and cutouts and is null without an outline.
+`drc_run.legend_outside_board` lists the affected printed targets separately
+from native DRC counts and approvals.
+
+Each entry includes the text's native `uuid` and a complete `target`
 (`board`, optional component-instance UUID, text `uuid`). Footprint text UUIDs
 identify templates and can repeat across instances; pass the whole `target` to
 `board_text_move`. Legacy `board`/`component`/`uuid` calls remain accepted, but
@@ -2531,7 +2538,9 @@ or set `side:"bottom"` for a mirrored view. A single layer conflicts with
 render, uses the current scene's plane fills and does not run DRC.
 
 `render.result.images` identifies each attachment and orientation. Board renders
-use the board's configured visible layers by default. `side:both` keeps one layer overlay
+respect saved layer visibility and hide nonprinted component values by
+default. Set `show_values:true` to see both value layers or false to hide
+them. `images[0].value_layers` lists those shown in an ordinary board view. `side:both` keeps one layer overlay
 viewed from top, with `view:layer_overlay` and `side:both`; it does not return two
 physical surface renders. Bottom views explicitly report mirroring. Acquired-part
 preview images show actual mapped pin numbers and package pad names, retain full

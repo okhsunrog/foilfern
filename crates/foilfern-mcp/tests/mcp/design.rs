@@ -506,6 +506,7 @@ fn design_rc_circuit_with_populated_library() {
                     board: None,
                     side: None,
                     copper_layer: None,
+                    show_values: None,
                     width: Some(1200),
                     height: Some(900),
                     image_region: None,

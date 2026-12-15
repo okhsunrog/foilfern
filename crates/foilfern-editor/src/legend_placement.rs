@@ -13,10 +13,10 @@ use foilfern_core::project::{BoardId, Project};
 use foilfern_core::types::{Layer, Length, UnsignedLength, Uuid};
 use foilfern_core::utils::rational_union::Region;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // Footprints can reuse the same local text UUID on different devices.
-type TextKey = (Option<Uuid>, Uuid);
+pub type TextKey = (Option<Uuid>, Uuid);
 
 /// Cached board obstacles for a single text search. Coordinates are board nm.
 pub struct LegendObstacles {
@@ -60,6 +60,101 @@ fn text_region(text: &DrcStrokeText, offset: Length) -> Result<Region> {
 
 fn add_area(geometry: &mut GeometryGenerator, path: &Path) -> Result<()> {
     geometry.add_polygon(path, UnsignedLength::ZERO, true, Length::ZERO)
+}
+
+fn board_area(data: &BoardDrcData) -> Result<Region> {
+    let mut body = generator();
+    let mut cutouts = generator();
+    let mut add_boundary = |layer, path: &Path| -> Result<()> {
+        if layer == Layer::BOARD_OUTLINES {
+            add_area(&mut body, path)?;
+        }
+        if matches!(layer, Layer::BOARD_CUTOUTS | Layer::BOARD_PLATED_CUTOUTS) {
+            add_area(&mut cutouts, path)?;
+        }
+        Ok(())
+    };
+    for polygon in &data.polygons {
+        add_boundary(polygon.layer, &polygon.path)?;
+    }
+    for d in data.devices.values() {
+        for polygon in &d.polygons {
+            add_boundary(
+                d.transform().map(&polygon.layer),
+                &d.transform().map(&polygon.path),
+            )?;
+        }
+        for circle in &d.circles {
+            add_boundary(
+                d.transform().map(&circle.layer),
+                &Path::circle(circle.diameter).translated(d.transform().map(&circle.center)),
+            )?;
+        }
+    }
+    Ok(body.take_region()?.difference(&cutouts.take_region()?)?)
+}
+
+/// Check a proposed text position even before applying a board mutation.
+pub fn text_outside(
+    project: &Project,
+    board: &Board,
+    text: &BoardStrokeTextData,
+    device: Option<&BoardDevice>,
+) -> Result<Option<bool>> {
+    let data = BoardDrcData::new(
+        project,
+        BoardId(board.uuid()),
+        &board.settings().drc_settings,
+        false,
+    )?;
+    let area = board_area(&data)?;
+    if area.is_empty() {
+        return Ok(None);
+    }
+    let ink = text_region(&stroke(project, board, text, device)?, Length::ZERO)?;
+    Ok(Some(!ink.difference(&area)?.is_empty()))
+}
+
+/// Scoped text keys whose physical ink crosses the board outline or a
+/// cutout. No outline means unknown. Unlike placement, this audit applies
+/// no additional clearance to the ink.
+pub fn outside_texts(
+    project: &Project,
+    board: &Board,
+    include_values: bool,
+) -> Result<Option<BTreeSet<TextKey>>> {
+    let data = BoardDrcData::new(
+        project,
+        BoardId(board.uuid()),
+        &board.settings().drc_settings,
+        false,
+    )?;
+    let area = board_area(&data)?;
+    if area.is_empty() {
+        return Ok(None);
+    }
+    let mut outside = BTreeSet::new();
+    let mut visit = |component: Option<Uuid>, text: &DrcStrokeText| -> Result<()> {
+        if (data.silkscreen_layers_top.contains(&text.layer)
+            || data.silkscreen_layers_bot.contains(&text.layer)
+            || (include_values && matches!(text.layer, Layer::TOP_VALUES | Layer::BOT_VALUES)))
+            && !text_region(text, Length::ZERO)?
+                .difference(&area)?
+                .is_empty()
+        {
+            outside.insert((component, text.uuid));
+        }
+        Ok(())
+    };
+    for text in &data.stroke_texts {
+        visit(None, text)?;
+    }
+    for device in data.devices.values() {
+        for text in &device.stroke_texts {
+            visit(Some(device.uuid), text)?;
+        }
+    }
+    Ok(Some(outside))
 }
 
 impl LegendObstacles {
@@ -114,35 +209,7 @@ impl LegendObstacles {
                 &data.silkscreen_layers_bot,
             )
         };
-        let mut body = generator();
-        let mut cutouts = generator();
-        let mut add_boundary = |layer, path: &Path| -> Result<()> {
-            if layer == Layer::BOARD_OUTLINES {
-                add_area(&mut body, path)?;
-            }
-            if matches!(layer, Layer::BOARD_CUTOUTS | Layer::BOARD_PLATED_CUTOUTS) {
-                add_area(&mut cutouts, path)?;
-            }
-            Ok(())
-        };
-        for polygon in &data.polygons {
-            add_boundary(polygon.layer, &polygon.path)?;
-        }
-        for d in data.devices.values() {
-            for polygon in &d.polygons {
-                add_boundary(
-                    d.transform().map(&polygon.layer),
-                    &d.transform().map(&polygon.path),
-                )?;
-            }
-            for circle in &d.circles {
-                add_boundary(
-                    d.transform().map(&circle.layer),
-                    &Path::circle(circle.diameter).translated(d.transform().map(&circle.center)),
-                )?;
-            }
-        }
-        let board_area = body.take_region()?.difference(&cutouts.take_region()?)?;
+        let board_area = board_area(&data)?;
         let mut mask = generator();
         mask.add_stop_mask_openings(&data, mask_layer, Length::ZERO)?;
         let mask = mask.take_region()?;

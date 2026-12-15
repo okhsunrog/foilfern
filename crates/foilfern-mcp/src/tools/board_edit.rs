@@ -314,6 +314,9 @@ pub fn board_polygon_add(
 #[serde(deny_unknown_fields)]
 pub struct BoardLegendArgs {
     pub board: Option<String>,
+    /// Also list nonprinted top_values and bot_values annotation text.
+    #[serde(default)]
+    pub include_values: bool,
 }
 
 /// Stable address of a board text, scoped to its component instance.
@@ -379,24 +382,36 @@ pub(crate) fn text_edit_json(before: &Value, after: &Value) -> Value {
 pub fn board_legend_list(session: &Session, args: BoardLegendArgs) -> ToolResult<ToolOutput> {
     let project = session.project()?.project();
     let (_, id, board) = resolve::board(project, args.board.as_deref())?;
-    let is_printed = |text: &&BoardStrokeTextData| {
+    let outside =
+        foilfern_editor::legend_placement::outside_texts(project, board, args.include_values)
+            .map_err(|e| ToolError::internal(format!("Cannot check legend outlines: {e}")))?;
+    let mut texts = Vec::new();
+    let mut visit = |text: &BoardStrokeTextData, device: Option<&BoardDevice>| -> ToolResult<()> {
         let settings = board.settings();
-        settings.silkscreen_layers_top.contains(&text.layer())
-            || settings.silkscreen_layers_bot.contains(&text.layer())
+        let printed = settings.silkscreen_layers_top.contains(&text.layer())
+            || settings.silkscreen_layers_bot.contains(&text.layer());
+        if printed
+            || (args.include_values
+                && matches!(text.layer(), Layer::TOP_VALUES | Layer::BOT_VALUES))
+        {
+            let mut item = legend_json(project, board, text, device)?;
+            let key = (device.map(|d| d.component().0), text.uuid());
+            item["printed"] = json!(printed);
+            item["outside_board"] = json!(outside.as_ref().map(|keys| keys.contains(&key)));
+            texts.push(item);
+        }
+        Ok(())
     };
-    let mut texts: Vec<_> = board
-        .stroke_texts()
-        .values()
-        .filter(is_printed)
-        .map(|text| legend_json(project, board, text, None))
-        .collect::<ToolResult<_>>()?;
+    for text in board.stroke_texts().values() {
+        visit(text, None)?;
+    }
     for device in board.devices().values() {
-        for text in device.stroke_texts().values().filter(is_printed) {
-            texts.push(legend_json(project, board, text, Some(device))?);
+        for text in device.stroke_texts().values() {
+            visit(text, Some(device))?;
         }
     }
     ToolOutput::new(
-        "Board and footprint silkscreen text.",
+        "Board and footprint text with silkscreen membership.",
         json!({"board":id,"texts":texts}),
     )
 }
@@ -470,6 +485,20 @@ pub fn board_text_move(session: &mut Session, args: BoardTextMoveArgs) -> ToolRe
     let mut result = legend_json(project, board, &text, device.as_ref())?;
     let changed = before != result;
     result["edit"] = text_edit_json(&before, &result);
+    result["printed"] = json!(
+        board
+            .settings()
+            .silkscreen_layers_top
+            .contains(&text.layer())
+            || board
+                .settings()
+                .silkscreen_layers_bot
+                .contains(&text.layer())
+    );
+    result["outside_board"] = json!(
+        foilfern_editor::legend_placement::text_outside(project, board, &text, device.as_ref())
+            .map_err(|e| ToolError::internal(format!("Cannot check text boundary: {e}")))?
+    );
     let mutation = match device.as_mut() {
         Some(device) => {
             device.insert_stroke_text(text);
