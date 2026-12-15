@@ -681,6 +681,23 @@ async fn batch_acquisition_deduplicates_and_keeps_failures_visible() {
     assert_eq!(result["parts"][5]["outcome"], "failed");
     assert_eq!(result["parts"][2]["add_component"]["value"], "1k");
     assert_eq!(result["parts"][0]["device"], result["parts"][3]["device"]);
+    let brief = &result["warning_summary"]["incomplete_pin_roles"];
+    assert_eq!(brief["rows"], json!([0, 2]), "{result}");
+    let detailed = invoke(
+        &runner,
+        "parts_acquire",
+        json!({"cache":"offline","warning_details":true,
+        "parts":[{"lcsc":"C123"},{"lcsc":"C123"}]}),
+    )
+    .await;
+    assert!(detailed["result"].get("warning_summary").is_none());
+    assert!(
+        detailed["result"]["parts"][0]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("metadata is incomplete"))
+    );
     let additions = &result["add_components"];
     assert_eq!(additions.as_object().unwrap().len(), 3);
     assert_eq!(additions["R1"]["part"], additions["R4"]["part"]);

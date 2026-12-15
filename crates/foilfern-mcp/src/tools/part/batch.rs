@@ -22,6 +22,9 @@ use crate::{Session, ToolError, ToolOutput, ToolResult};
 pub struct BatchArgs {
     /// 1–64 entries. Choose exactly one source per entry.
     pub parts: Vec<Request>,
+    /// Retain individual pin, projection and import coverage notes in every row.
+    #[serde(default)]
+    pub warning_details: bool,
     /// Cache policy for all external sources.
     #[serde(default)]
     pub cache: PartCache,
@@ -321,12 +324,19 @@ impl Batch {
             rows.push(row);
         }
         let total = rows.len();
-        let out = ToolOutput::new(
-            format!(
-                "{ready}/{total} ready for placement. Inspect parts[].warnings and orderable_part before use."
-            ),
-            json!({"parts":rows,"ready":ready,"unique":self.results.len(),"add_components":additions}),
-        )?;
+        let grouped = if self.args.warning_details {
+            BTreeMap::new()
+        } else {
+            summarize_warnings(&mut rows)
+        };
+        let mut result = json!({"parts":rows,"ready":ready,"unique":self.results.len(),"add_components":additions});
+        let mut summary =
+            format!("{ready}/{total} ready for placement. Check warnings and orderable_part.");
+        if !grouped.is_empty() {
+            result["warning_summary"] = json!(grouped);
+            summary.push_str(" See warning_summary for import evidence. Use warning_details:true for full notes.");
+        }
+        let out = ToolOutput::new(summary, result)?;
         let mut out = if partial {
             out.partial().warn("Some rows failed or need review. Inspect each outcome; successful installations were retained.")
         } else {
@@ -447,6 +457,48 @@ async fn prepare(
             Ok(Prepared::Supplier(Box::new(acquired)))
         }
     }
+}
+
+#[derive(Default, serde::Serialize)]
+struct WarningSummary {
+    occurrences: usize,
+    rows: BTreeSet<usize>,
+}
+
+// Collapse only routine notes from the importer. Preserve supplier
+// failures, missing models, ambiguous identities and unknown diagnostics.
+fn summarize_warnings(rows: &mut [Value]) -> BTreeMap<&'static str, WarningSummary> {
+    let mut groups = BTreeMap::<_, WarningSummary>::new();
+    for (index, row) in rows.iter_mut().enumerate() {
+        let Some(warnings) = row.get_mut("warnings").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        warnings.retain(|value| {
+            let Some(text) = value.as_str() else {
+                return true;
+            };
+            let kind = if text.starts_with("Source hides the name ") {
+                "hidden_pin_names"
+            } else if text.starts_with("Retained ")
+                && text.contains("source body/lead projection primitives")
+            {
+                "projection_artwork"
+            } else if text.starts_with("Electrical source metadata is incomplete:")
+                || text.starts_with(
+                    "The installed component has incomplete electrical import metadata.",
+                )
+            {
+                "incomplete_pin_roles"
+            } else {
+                return true;
+            };
+            let summary = groups.entry(kind).or_default();
+            summary.occurrences += 1;
+            summary.rows.insert(index);
+            false
+        });
+    }
+    groups
 }
 
 fn compact(

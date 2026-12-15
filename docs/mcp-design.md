@@ -3289,6 +3289,8 @@ Uncached supplier calls are paced within the batch. HTTP 429 or a 403
 with `Retry-After` allows one short retry. A deferred row reports
 `error.kind: "rate_limited"` and `error.retry_after_seconds`. Two consecutive
 plain 403 denials pause that service locally. Offline hits remain usable.
+`warning_summary` groups source notes by affected row. Set
+`warning_details: true` for individual warnings.
 
 ```json
 {"parts":[
