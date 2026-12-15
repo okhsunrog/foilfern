@@ -1533,10 +1533,11 @@ trials and routing subsets keep the earlier manual default. A negotiated
 search charges 3 mm per via by default. An explicit `via_cost`, including
 zero, wins. This cost does not change via dimensions.
 
-Filled board stop-mask polygons touching connected pad lands of one net
-on that face keep other nets' new tracks and vias out. They provide no
-connectivity. This guard covers the filled interior, not stroke expansion,
-unassigned artwork or openings shared by several nets. Check the saved
+Filled board stop-mask polygons touching copper of one net on that face
+keep other nets' new tracks and vias out. Empty openings follow the
+first net to use them, including rollback and rip-up. They provide no
+connectivity. The guard covers the filled interior. Stroke expansion and
+openings already shared by several nets remain outside its scope. Check the saved
 board in its original tool as well.
 
 An ordinary launch checks the current board first. In a negotiated attempt

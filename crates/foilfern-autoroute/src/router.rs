@@ -134,6 +134,7 @@ pub(crate) struct Router<'p> {
     bend_cost: Option<u32>,
     factors: Vec<DirFactors>,
     items: Items,
+    vacant_masks: Vec<Item>,
     trace_maps: BTreeMap<(i64, Length), Layered>,
     edge_count: usize,
     exact_edges: bool,
@@ -357,13 +358,14 @@ impl<'p> Router<'p> {
             }
         }
         let edge_count = items.len();
+        let mut vacant_masks = Vec::new();
         for (index, o) in problem.obstacles.iter().enumerate() {
             let (core, radius) = core_of(&o.shape);
             if problem.mask_openings.contains(&index) {
                 // A shared mask aperture can expose a solder bridge. Keep
                 // foreign copper one nm beyond contact. The pads under the
                 // mask retain all their own clearance and drill checks.
-                items.push(Item {
+                let mut mask = Item {
                     core,
                     net: o.net.as_ref().map_or(NO_NET, net_index),
                     layers: bits_of(&o.layers),
@@ -373,7 +375,14 @@ impl<'p> Router<'p> {
                     via_keep_other: Some(radius + 1.0 + rules.via_radius),
                     via_keep_own: None,
                     route: None,
-                });
+                };
+                if o.net.is_none() {
+                    vacant_masks.push(mask.clone());
+                    // Preserve obstacle indices without blocking the first net.
+                    mask.trace_keep = None;
+                    mask.via_keep_other = None;
+                }
+                items.push(mask);
                 continue;
             }
             let cl = nm(r.guarded(
@@ -581,6 +590,7 @@ impl<'p> Router<'p> {
             bend_cost,
             factors,
             items,
+            vacant_masks,
             trace_maps: BTreeMap::new(),
             edge_count,
             exact_edges: false,
@@ -1747,6 +1757,15 @@ impl<'p> Router<'p> {
                 via_keep_own: Some(drill_keep),
                 route: Some(id),
             });
+        }
+        for window in &self.vacant_masks {
+            if self.exposes(window, runs, vias) {
+                new_items.push(Item {
+                    net,
+                    route: Some(id),
+                    ..window.clone()
+                });
+            }
         }
         new_items
     }

@@ -387,8 +387,8 @@ pub struct RoutingProblem {
     /// The same envelope guarantee for pads represented by obstacle
     /// indices, in particular unconnected pads beside fine-pitch signals.
     pub exact_pad_obstacles: BTreeSet<usize>,
-    /// Indices of mask apertures owned by one pad net. Foreign copper
-    /// cannot touch the opening, but copper clearance belongs to the pads.
+    /// Mask aperture obstacle indices. A net owns each aperture while
+    /// its copper touches it. Empty apertures are available to any one net.
     pub mask_openings: BTreeSet<usize>,
     /// Static bridge obstacles keyed by index. Only the listed pad sites
     /// may launch across their own side of the bridge.

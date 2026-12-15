@@ -246,8 +246,13 @@ fn imported_board_mask_window_preserves_pad_ownership_after_reopen() {
         source.problem.obstacles.len()
     );
     let windows = &source.problem.mask_openings;
-    assert_eq!(windows.len(), 1);
-    let window = &source.problem.obstacles[*windows.first().unwrap()];
+    assert_eq!(windows.len(), 2);
+    let mut owned = windows
+        .iter()
+        .map(|&i| &source.problem.obstacles[i])
+        .filter(|w| w.net.is_some());
+    let window = owned.next().unwrap();
+    assert!(owned.next().is_none());
     assert_eq!(
         window.net,
         Some(p.circuit().net_signal_by_name("LEFT").unwrap().0.0)
