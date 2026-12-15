@@ -44,7 +44,7 @@ use foilfern_core::types::{Layer, Length, MaskConfig, Point, PositiveLength, Uui
 use foilfern_core::utils::transform::Transform;
 use foilfern_i18n::tr;
 
-use super::board::{AddTrace, TraceEndpoint, add_via_connected, centered_smt_diameter};
+use super::board::{AddTrace, CenteredLand, TraceEndpoint, add_via_connected};
 use super::{ComponentRef, NetRef, resolve};
 use crate::editor::{Command, Transaction};
 use crate::error::{Error, Result};
@@ -598,20 +598,11 @@ impl Autoroute {
             };
             let mut groups = BTreeMap::<_, Vec<_>>::new();
             for pad in device.pads(project.library(), project.circuit())? {
-                let (Some(net), Some(diameter)) = (pad.net(), centered_smt_diameter(&pad)) else {
+                let (Some(net), Some(land)) = (pad.net(), CenteredLand::from_pad(&pad)) else {
                     continue;
                 };
-                let layer = pad.solder_layer();
                 let width = rules.trace_width_of(&net.0);
-                if width > diameter
-                    || rules
-                        .allowed_layers
-                        .as_ref()
-                        .is_some_and(|layers| !layers.contains(&layer))
-                    || rules
-                        .net_layers
-                        .get(&net.0)
-                        .is_some_and(|layers| !layers.contains(&layer))
+                if width > land.diameter
                     || extracted.problem.region.is_some_and(|region| {
                         let w = width.to_nm();
                         !region.contains(pad.position(), Length::new(w / 2 + w % 2))
@@ -619,20 +610,42 @@ impl Autoroute {
                 {
                     continue;
                 }
-                groups
-                    .entry((net, layer, pad.position()))
-                    .or_default()
-                    .push(pad.uuid());
+                for layer in [Layer::TOP_COPPER, Layer::BOT_COPPER] {
+                    if pad.is_on_layer(layer)
+                        && rules
+                            .allowed_layers
+                            .as_ref()
+                            .is_none_or(|ls| ls.contains(&layer))
+                        && rules
+                            .net_layers
+                            .get(&net.0)
+                            .is_none_or(|ls| ls.contains(&layer))
+                    {
+                        groups
+                            .entry((net, layer, pad.position()))
+                            .or_default()
+                            .push((pad.uuid(), land));
+                    }
+                }
             }
             for ((net, layer, _), pads) in groups {
-                if pads.len() < 2 {
+                if pads.len() < 2 || !pads.iter().any(|(id, _)| open_pads.contains(id)) {
                     continue;
                 }
-                let Some(&anchor) = pads.iter().find(|&&pad| open_pads.contains(&pad)) else {
+                // A thermal pad may share its center with one plated pin.
+                // Root the connection at the widest surface land to reach
+                // the annulus. Prefer an open anchor for equal sizes.
+                let Some(&(anchor, base)) = pads
+                    .iter()
+                    .filter(|(_, p)| p.drill.is_none())
+                    .max_by_key(|(id, p)| (p.diameter, open_pads.contains(id)))
+                else {
                     continue;
                 };
-                for pad in pads.into_iter().filter(|&pad| pad != anchor) {
-                    links.push((component, anchor, pad, net, layer));
+                for (id, land) in pads {
+                    if id != anchor && base.overlaps(land) {
+                        links.push((component, anchor, id, net, layer));
+                    }
                 }
             }
         }

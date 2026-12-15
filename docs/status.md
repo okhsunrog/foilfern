@@ -345,12 +345,14 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 - STM32F405 automatic comparison with USB priorities on the fixed 33-device
   placement, including the 25 ground vias. Foilfern and LibrePCB 2.1.1
-  agreed after reopening the results.
+  agreed after reopening the results. The release build of
+  `target/release/foilfern-mcp` at `b37280c` removed 2 and 7 transitions
+  from the two completed solutions with automatic via optimization.
 
   | Stack | Opens before → after | Vias | Trace length | DRC errors / warnings |
   | --- | ---: | ---: | ---: | ---: |
-  | Two outer GND pours | 60 → 0 | 65 | 702 mm | 0 / 45 |
-  | Two outer signal layers, GND and 3.3 V inside | 67 → 0 | 68 | 751 mm | 0 / 45 |
+  | Two outer GND pours | 60 → 0 | 63 | 695 mm | 0 / 45 |
+  | Two outer signal layers, GND and 3.3 V inside | 67 → 0 | 61 | 755 mm | 0 / 45 |
 
 - `routing_prepare.order: "regional"` allocates shared channels across
   layers before detailed search. `routing_compare` can compare a

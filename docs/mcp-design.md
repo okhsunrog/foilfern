@@ -1589,8 +1589,10 @@ Legal links take priority within their existing priority tier. Blocked
 links retain ordinary search. `effort.package_links` counts these direct
 connections including repeated work during rerouting.
 
-The builtin router connects coincident same-net round-rect SMT pads of a
-single footprint before grid routing. It uses the pad's copper layer and a
+The builtin router connects coincident same-net round-rect pads of a
+single footprint before grid routing. At least one pad must be SMT. A
+plated pad needs a single centered circular hole and the SMT copper must
+extend beyond the drill. It uses the shared outer copper layer and a
 native trace between the two pad UUIDs when the trace width fits within both
 pads. The saved trace preserves connectivity in LibrePCB. `trace_add` accepts
 the same connection when given both pad anchors. It also accepts a centered

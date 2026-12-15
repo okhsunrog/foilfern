@@ -69,6 +69,70 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn thermal_land_and_its_plated_pin_share_one_native_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("thermal.kicad_pcb");
+    let source = r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 24 20) (layer "Edge.Cuts"))
+      (footprint "Test:Thermal" (layer "F.Cu") (at 10 10) (attr smd)
+        (property "Reference" "U3" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "57" smd rect (at 0 0) (size 3.2 3.2) (layers "F.Cu" "F.Mask") (net "GND"))
+        (pad "57" thru_hole circle (at 0 0) (size 0.6 0.6) (drill 0.35)
+          (layers "*.Cu" "*.Mask") (net "GND"))))"#;
+    for (name, side, layer, alias) in [
+        ("front", "F.", "top_cu", "top"),
+        ("back", "B.", "bot_cu", "bottom"),
+    ] {
+        let (prefix, footprint) = source.split_once("(footprint").unwrap();
+        fs::write(
+            &pcb,
+            format!("{prefix}(footprint{}", footprint.replace("F.", side)),
+        )
+        .unwrap();
+        let (mut session, path) = create(
+            dir.path(),
+            name,
+            json!({"kicad_board":pcb, "kicad_routing":"placement"}),
+        )
+        .unwrap();
+        let before = board(&session);
+        assert_eq!(before["air_wires"].as_array().unwrap().len(), 1);
+        let prepare = |s: &mut Session, layer: &str| {
+            routing::routing_prepare(
+                s,
+                serde_json::from_value(json!({"nets":["GND"],"trace_width":0.2,"layers":[layer]}))
+                    .unwrap(),
+            )
+            .unwrap()
+            .result
+        };
+        let other = if alias == "top" { "bottom" } else { "top" };
+        let denied = prepare(&mut session, other);
+        assert_eq!(denied["validation"]["after"]["unrouted"], 1);
+        let plan = prepare(&mut session, alias);
+        assert_eq!(plan["validation"]["after"]["unrouted"], 0, "{plan}");
+        assert_eq!(plan["validation"]["acceptable"], true);
+        assert_eq!(board(&session), before);
+        routing::routing_apply(
+            &mut session,
+            serde_json::from_value(json!({"candidate":plan["candidate"]})).unwrap(),
+        )
+        .unwrap();
+        reopen(&mut session, path);
+        let b = board(&session);
+        assert_eq!(b["air_wires"], json!([]));
+        assert_eq!(b["vias"], json!([]));
+        let links = b["traces"].as_array().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0]["layer"], layer);
+        assert_eq!(links[0]["from"]["position"], links[0]["to"]["position"]);
+        assert_ne!(links[0]["from"]["pad_uuid"], links[0]["to"]["pad_uuid"]);
+    }
+}
+
+#[test]
 fn mirrored_pad_primitives_reach_the_correct_neighbour_after_reopening() {
     // Triangle points east in the KiCad board. The challenge pad touches
     // the tip only if the asymmetric pad was reflected exactly once.

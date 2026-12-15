@@ -320,13 +320,47 @@ impl Command for RemoveBoardItems {
     }
 }
 
-/// A centered round-rect SMT pad contains a copper disk of this diameter,
-/// even after rotation. This is sufficient to represent a common center
-/// with a native trace whose two distinct anchors have equal positions.
-pub(super) fn centered_smt_diameter(pad: &FootprintPadView<'_>) -> Option<PositiveLength> {
-    let properties = pad.properties();
-    (!properties.is_tht() && properties.shape() == PadShape::RoundedRect)
-        .then(|| properties.width().min(properties.height()))
+/// A round-rect land always contains this disk before drilling, even
+/// when rotated. Only a single, centered circular plated hole is eligible
+/// for an implicit connection to an overlapping surface pad.
+#[derive(Clone, Copy)]
+pub(super) struct CenteredLand {
+    pub diameter: PositiveLength,
+    pub drill: Option<PositiveLength>,
+}
+
+impl CenteredLand {
+    pub fn from_pad(pad: &FootprintPadView<'_>) -> Option<Self> {
+        let properties = pad.properties();
+        if properties.shape() != PadShape::RoundedRect {
+            return None;
+        }
+        let diameter = properties.width().min(properties.height());
+        let mut holes = properties.holes().iter();
+        let drill = if let Some(hole) = holes.next() {
+            if holes.next().is_some()
+                || hole.is_slot()
+                || hole.path().vertices().first()?.pos != Point::default()
+                || hole.diameter() >= diameter
+            {
+                return None;
+            }
+            Some(hole.diameter())
+        } else {
+            None
+        };
+        Some(Self { diameter, drill })
+    }
+
+    /// The SMT land must reach beyond the drill to the plated annulus.
+    pub fn overlaps(self, other: Self) -> bool {
+        match (self.drill, other.drill) {
+            (None, None) => true,
+            (Some(d), None) => d < other.diameter,
+            (None, Some(d)) => d < self.diameter,
+            (Some(_), Some(_)) => false,
+        }
+    }
 }
 
 /// An end of a trace.
@@ -804,16 +838,15 @@ impl AddTrace {
         if positions.len() == 1 {
             // A native zero-length trace joins two different anchors. Its disk
             // must fit both copper outlines, including inherited via sizes.
-            let contains_pad = |device, id| -> Result<bool> {
+            let land = |device, id| -> Result<Option<CenteredLand>> {
                 let device = b_ref
                     .device(ComponentInstanceId(device))
                     .ok_or_else(|| Error::not_found("Device", device))?;
                 Ok(device
                     .pad(&id, p.library(), p.circuit())?
-                    .is_some_and(|pad| {
-                        pad.solder_layer() == layer
-                            && centered_smt_diameter(&pad).is_some_and(|diameter| width <= diameter)
-                    }))
+                    .filter(|pad| pad.is_on_layer(layer))
+                    .and_then(|pad| CenteredLand::from_pad(&pad))
+                    .filter(|land| width <= land.diameter))
             };
             let (start, end) = if matches!(a.anchor, Some(TraceAnchor::Via(_))) {
                 (b, a)
@@ -827,9 +860,9 @@ impl AddTrace {
                         device: second_device,
                         pad: second,
                     }),
-                ) if device == second_device => {
-                    contains_pad(device, first)? && contains_pad(device, second)?
-                }
+                ) if device == second_device => land(device, first)?
+                    .zip(land(device, second)?)
+                    .is_some_and(|(a, b)| a.overlaps(b)),
                 (Some(TraceAnchor::FootprintPad { device, pad }), Some(TraceAnchor::Via(id))) => {
                     let via = end
                         .segment
@@ -837,7 +870,7 @@ impl AddTrace {
                         .and_then(|segment| segment.vias().get(&id))
                         .ok_or_else(|| Error::not_found("Via", id))?;
                     via.is_on_layer(layer)
-                        && contains_pad(device, pad)?
+                        && land(device, pad)?.is_some_and(|p| p.drill.is_none())
                         && width <= ViaView::new(via, b_ref, net, p.circuit())?.size()
                 }
                 _ => false,
@@ -845,7 +878,7 @@ impl AddTrace {
             if !valid {
                 return Err(Error::InvalidArgument(tr!(
                     "librepcb::editor::BoardEditorState_DrawTrace",
-                    "Coincident endpoints require two SMT pads of one footprint or an SMT pad and a via. Both must contain the trace on the selected layer."
+                    "Coincident endpoints require an SMT pad and an overlapping pad of the same footprint or a via. Both must contain the trace on the selected layer."
                 )));
             }
             // Preserve both anchors in the native net segment.
