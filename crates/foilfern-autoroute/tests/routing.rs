@@ -693,6 +693,57 @@ fn single_layer_crossing_is_unroutable() {
 }
 
 #[test]
+fn narrow_launch_preserves_the_requested_pads_and_layer_order() {
+    use foilfern_autoroute::Endpoint;
+    for reverse in [true, false] {
+        let mut p = RoutingProblem::new(
+            rect_outline(16., 10.),
+            two_layers(),
+            RoutingRules {
+                order: RoutingOrder::ConstrainedFirst,
+                negotiated: true,
+                grid_pitch: Some(pos(0.1)),
+                ..Default::default()
+            },
+        );
+        let wide = smd(&mut p, net(0), 3., 5., 2., 2.);
+        let narrow = smd(&mut p, net(0), 12., 5., 0.4, 0.6);
+        p.terminals[narrow.0].layers = LayerScope::single(Layer::BOT_COPPER);
+        p.pad_terminals.extend([wide, narrow]);
+        let (a, b) = if reverse {
+            (wide, narrow)
+        } else {
+            (narrow, wide)
+        };
+        p.connect(a, b);
+        let r = route(&p).unwrap();
+        assert_clean(&p, &r);
+        assert!(r.is_complete());
+        assert_eq!(r.stats.reversed_searches, usize::from(reverse));
+        let routed = &r.routes[0];
+        assert_eq!(routed.start, Endpoint::Terminal(a));
+        assert_eq!(routed.end, Endpoint::Terminal(b));
+        assert_eq!(
+            routed.segments.first().unwrap().start,
+            p.terminals[a.0].position
+        );
+        assert_eq!(
+            routed.segments.last().unwrap().end,
+            p.terminals[b.0].position
+        );
+        assert_eq!(
+            routed.segments[0].layer,
+            if reverse {
+                Layer::TOP_COPPER
+            } else {
+                Layer::BOT_COPPER
+            }
+        );
+        assert_eq!(routed.vias.len(), 1);
+    }
+}
+
+#[test]
 fn constrained_pad_escape_routes_before_a_shorter_crossing() {
     let rules = RoutingRules {
         allowed_layers: Some(vec![Layer::TOP_COPPER]),

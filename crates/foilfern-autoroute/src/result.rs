@@ -148,6 +148,8 @@ pub struct RoutingStats {
     pub air_wires: usize,
     /// Number of path searches.
     pub searches: usize,
+    /// Searches launched from the target because it had fewer access sites.
+    pub reversed_searches: usize,
     /// Exact tests on the boundary of the conservative grid.
     pub edge_checks: usize,
     /// Previously tested edges reused within a search.

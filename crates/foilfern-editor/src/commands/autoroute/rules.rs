@@ -385,6 +385,16 @@ impl<'a> Inputs<'a> {
             pad_escape: self.options.pad_escape,
             congestion_history: self.options.congestion_history,
             negotiated: self.options.negotiated,
+            // Reserve deeper conflict resolution for the whole-board
+            // constrained pass. Explicitly scoped repairs stay bounded as before.
+            max_rip_ups: if self.options.negotiated
+                && self.options.nets.is_none()
+                && self.options.order == Some(super::RoutingOrder::ConstrainedFirst)
+            {
+                8
+            } else {
+                default.max_rip_ups
+            },
             optimize_vias: self.options.optimize_vias.unwrap_or(false),
             order: self.options.order.map(Into::into).unwrap_or_default(),
             ..default

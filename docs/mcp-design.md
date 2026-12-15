@@ -1626,6 +1626,13 @@ Select `longest_first`, `shortest_first`, `constrained_first` or
 For `routing_compare`, use the top-level `automatic`, `orders` or `trials`
 and omit `options.order`.
 
+`constrained_first` with negotiation starts each search from the end
+with fewer usable access sites, including existing same-net copper.
+`effort.reversed_searches` counts target-side starts. Routes retain
+the requested endpoint order. This whole-board strategy allows up to
+eight displacements per connection. Explicit net selections keep the
+usual limit of three.
+
 `regional` estimates available track lanes along shared region boundaries
 on every allowed layer and space for through vias in each region. It
 allocates corridors first to critical nets, then by decreasing distance

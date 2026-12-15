@@ -1245,9 +1245,21 @@ impl<'p> Router<'p> {
         if sources.is_empty() || targets.is_empty() {
             return (Err(UnroutedReason::NoAccess), Vec::new());
         }
-        let mut source_list: Vec<(u32, u32)> = sources.iter().map(|(n, (c, _))| (*n, *c)).collect();
+        // The smaller frontier can be a single pad in a crowded row.
+        // Launch there before a large tree fills the search budget trying
+        // to enter that pad. Count live anchors after every displacement.
+        let reverse = negotiated
+            && self.problem.rules.order == RoutingOrder::ConstrainedFirst
+            && targets.len() < sources.len();
+        let (origin, destination) = if reverse {
+            (&targets, &sources)
+        } else {
+            (&sources, &targets)
+        };
+        let mut source_list: Vec<(u32, u32)> = origin.iter().map(|(n, (c, _))| (*n, *c)).collect();
         source_list.sort_unstable();
-        let target_costs: HashMap<u32, u32> = targets.iter().map(|(n, (c, _))| (*n, *c)).collect();
+        let target_costs: HashMap<u32, u32> =
+            destination.iter().map(|(n, (c, _))| (*n, *c)).collect();
         // Removing the only via requires a common layer. Ignore starts
         // on other layers instead of searching them up to the budget.
         if previous_vias == 1 {
@@ -1352,6 +1364,7 @@ impl<'p> Router<'p> {
             targets: &target_costs,
         };
         self.stats.searches += 1;
+        self.stats.reversed_searches += usize::from(reverse);
         let collect = self.problem.rules.search_evidence && !soft && !optimize;
         let result = if optimize {
             self.search.optimize(&query, cancelled)
@@ -1374,7 +1387,7 @@ impl<'p> Router<'p> {
             self.stats.edge_checks += checked;
             self.stats.edge_cache_hits += reused;
         }
-        let found = match result {
+        let mut found = match result {
             Ok(path) => path,
             Err(failure) => {
                 if collect && failure != SearchFailure::Cancelled {
@@ -1390,6 +1403,11 @@ impl<'p> Router<'p> {
             }
         };
 
+        // All subsequent operations, including attachment checks and neck
+        // widths at each end, use the caller's original terminal order.
+        if reverse {
+            found.nodes.reverse();
+        }
         // Path to runs.
         let cells = self.grid.cells() as u32;
         let (Some(&first), Some(&last)) = (found.nodes.first(), found.nodes.last()) else {
