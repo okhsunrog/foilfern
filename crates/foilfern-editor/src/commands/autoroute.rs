@@ -1434,6 +1434,7 @@ fn extract_with_branches(
             );
         }
         for polygon in &dev.polygons {
+            let first = builder.problem.obstacles.len();
             builder.add_copper_polygon(
                 &transform.map(&polygon.path),
                 *polygon.line_width,
@@ -1441,6 +1442,30 @@ fn extract_with_branches(
                 transform.map(&polygon.layer),
                 RoutingObject::new(Kind::Polygon, polygon.uuid, device),
             );
+            if let Some(tie) = data
+                .net_ties
+                .iter()
+                .find(|tie| tie.component.0 == *device_uuid && tie.polygon == Some(polygon.uuid))
+            {
+                let members: Vec<_> = tie
+                    .pads
+                    .keys()
+                    .filter_map(|id| {
+                        builder
+                            .terminals_by_anchor
+                            .get(&TraceAnchor::FootprintPad {
+                                device: *device_uuid,
+                                pad: *id,
+                            })
+                            .copied()
+                    })
+                    .collect();
+                if members.len() == tie.pads.len() {
+                    for obstacle in first..builder.problem.obstacles.len() {
+                        builder.problem.tie_pads.insert(obstacle, members.clone());
+                    }
+                }
+            }
         }
         for circle in &dev.circles {
             let layer = transform.map(&circle.layer);

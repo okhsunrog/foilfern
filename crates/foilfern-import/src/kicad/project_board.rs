@@ -1,4 +1,4 @@
-//! Board setup for rerouting a KiCad project from its original placement.
+//! Native board import from a placed or routed KiCad project.
 //! Format reference: <https://dev-docs.kicad.org/en/file-formats/sexpr-pcb/>.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +18,8 @@ use foilfern_core::project::{
 };
 use foilfern_core::serialization::{FromSExpression, SExpression};
 use foilfern_core::types::{
-    Angle, ElementName, Layer, Length, Point, PositiveLength, UnsignedLength, Uuid,
+    Angle, CircuitIdentifier, ElementName, Layer, Length, Point, PositiveLength, UnsignedLength,
+    Uuid,
 };
 use foilfern_core::utils::message_logger::MessageLogger;
 use serde_json::Value;
@@ -27,6 +28,10 @@ use super::project_import::{ImportedSymbol, Instance, angle, invalid, point, pro
 use super::types::{KiCadFootprint, KiCadLayer, KiCadPadShape};
 use super::{Error, KiCadLibraryConverter, KiCadTypeConverter, Result};
 
+mod copper;
+mod legacy;
+mod standalone;
+
 pub(super) type PadNets = BTreeMap<(String, String), String>;
 
 pub(super) struct BoardSource {
@@ -34,11 +39,13 @@ pub(super) struct BoardSource {
     root: SExpression,
     codes: BTreeMap<String, String>,
     rules: Value,
+    pub(super) routing: super::BoardRouting,
 }
 
 impl BoardSource {
     pub fn open(path: FilePath) -> Result<Self> {
-        let root = read_root(&path, "kicad_pcb")?;
+        let mut root = read_root(&path, "kicad_pcb")?;
+        legacy::normalize(&mut root)?;
         let rules_path = path.as_path().with_extension("kicad_pro");
         let rules = if rules_path.is_file() {
             let rules_path = FilePath::new(rules_path)
@@ -46,7 +53,7 @@ impl BoardSource {
             serde_json::from_slice(&file_utils::read_file(&rules_path)?)
                 .map_err(|error| invalid(format!("Invalid KiCad project settings: {error}")))?
         } else {
-            Value::Null
+            legacy::rules(&root, &path)?
         };
         let mut codes = BTreeMap::new();
         for net in root.children_named("net") {
@@ -60,6 +67,7 @@ impl BoardSource {
             root,
             codes,
             rules,
+            routing: super::BoardRouting::Reroute,
         })
     }
 
@@ -118,16 +126,35 @@ impl BoardSource {
                 let Some(name) = entry["name"].as_str() else {
                     continue;
                 };
-                if name == "Default" {
-                    continue;
-                }
-                let mut class = NetClass::new(Uuid::new_random(), ElementName::new(name)?);
+                // KiCad's board-wide copper floor can be zero while
+                // the default net class carries the actual clearance.
+                let existing = if name == "Default" {
+                    project
+                        .circuit()
+                        .net_class_by_name("default")
+                        .or_else(|| project.circuit().net_class_by_name("Default"))
+                } else {
+                    None
+                };
+                let mut class = if let Some((_, class)) = existing {
+                    class.clone()
+                } else {
+                    NetClass::new(Uuid::new_random(), ElementName::new(name)?)
+                };
                 class.set_default_trace_width(optional_length(entry, "track_width")?);
                 class.set_default_via_drill(optional_length(entry, "via_drill")?);
                 if let Some(clearance) = entry["clearance"].as_f64() {
                     class.set_min_copper_copper_clearance(unsigned(clearance)?);
                 }
-                classes.insert(name.to_owned(), project.add_net_class(class)?);
+                let id = if let Some((id, _)) = existing {
+                    project.apply(Mutation::UpdateNetClass(class))?;
+                    id
+                } else {
+                    project.add_net_class(class)?
+                };
+                if classes.insert(name.to_owned(), id).is_some() {
+                    return Err(invalid(format!("Duplicate KiCad net class '{name}'.")));
+                }
             }
         }
         let mut by_net = BTreeMap::new();
@@ -179,17 +206,137 @@ impl BoardSource {
         for node in self.root.children_named("footprint") {
             let reference = property(node, "Reference")
                 .ok_or_else(|| invalid("KiCad footprint has no reference."))?;
-            let part = instances.get(reference).ok_or_else(|| {
-                invalid(format!(
-                    "Footprint {reference} is missing from the schematic."
-                ))
-            })?;
-            let symbol = library
-                .get(&part.library_id)
-                .ok_or(Error::Logic("component source symbol missing"))?;
-            self.add_footprint(project, converter, board, node, part, symbol, log)?;
+            if let Some(part) = instances.get(reference) {
+                let symbol = library
+                    .get(&part.library_id)
+                    .ok_or(Error::Logic("component source symbol missing"))?;
+                self.add_footprint(project, converter, board, node, part, symbol, log)?;
+            } else {
+                if !instances.is_empty()
+                    && !node.children_named("attr").any(|attr| {
+                        attr.children()
+                            .iter()
+                            .any(|v| v.value() == Ok("board_only"))
+                    })
+                {
+                    for pad in node.children_named("pad") {
+                        if self.net_name(pad)?.is_some() {
+                            return Err(invalid(format!(
+                                "Footprint {reference} is missing from the schematic."
+                            )));
+                        }
+                    }
+                }
+                let (part, symbol) =
+                    self.create_board_component(project, converter, node, reference, log)?;
+                self.add_footprint(project, converter, board, node, &part, &symbol, log)?;
+            }
         }
+        self.add_net_ties(project, board, log)?;
         self.add_zones(project, board, log)?;
+        if self.routing == super::BoardRouting::Preserve {
+            self.import_copper(project, board, log)?;
+        } else if ["via", "segment", "arc"]
+            .iter()
+            .any(|k| self.root.child(k).is_some())
+        {
+            log.warning("KiCad tracks and vias omitted for rerouting.");
+        }
+        Ok(())
+    }
+
+    fn add_net_ties(
+        &self,
+        project: &mut Project,
+        board: BoardId,
+        log: &MessageLogger<'_>,
+    ) -> Result<()> {
+        use foilfern_core::project::board::net_tie::NetTieGroup;
+        let model = project
+            .board(board)
+            .ok_or(Error::Logic("missing imported board"))?;
+        let mut groups = Vec::new();
+        for fp in self
+            .root
+            .children_named("footprint")
+            .filter(|n| n.child("net_tie_pad_groups").is_some())
+        {
+            let reference = property(fp, "Reference").ok_or(Error::Logic("missing reference"))?;
+            let (component, _) = project
+                .circuit()
+                .component_instances()
+                .iter()
+                .find(|(_, c)| c.name().as_str() == CircuitIdentifier::clean(reference))
+                .ok_or(Error::Logic("no net tie component"))?;
+            let dev = model
+                .devices()
+                .get(component)
+                .ok_or(Error::Logic("no net tie device"))?;
+            let footprint = dev.footprint(project.library())?;
+            let pads = dev.pads(project.library(), project.circuit())?;
+            let mut used = BTreeSet::new();
+            for raw in fp
+                .required_child("net_tie_pad_groups")?
+                .children()
+                .iter()
+                .filter(|v| !v.is_line_break())
+            {
+                let mut members = BTreeSet::new();
+                let mut count = 0;
+                for name in net_tie_names(raw.value()?)? {
+                    if !used.insert(name.clone()) {
+                        return Err(invalid(format!(
+                            "Repeated net-tie pad '{reference}.{name}'."
+                        )));
+                    }
+                    let native = KiCadTypeConverter::convert_circuit_identifier(&name);
+                    let old = members.len();
+                    members.extend(
+                        pads.iter()
+                            .filter(|p| {
+                                p.package_pad()
+                                    .is_some_and(|pkg| pkg.name().as_str() == native.as_str())
+                            })
+                            .map(|p| p.uuid()),
+                    );
+                    if old == members.len() {
+                        return Err(invalid(format!(
+                            "Unknown net-tie pad '{reference}.{name}'."
+                        )));
+                    }
+                    count += 1;
+                }
+                if count < 2 {
+                    return Err(invalid(format!(
+                        "Net tie {reference} needs two different pad numbers."
+                    )));
+                }
+                let mut group = NetTieGroup {
+                    component: *component,
+                    footprint: dev.lib_footprint(),
+                    pads: members,
+                    polygons: footprint
+                        .polygons()
+                        .iter()
+                        .filter(|p| p.layer().is_copper())
+                        .map(|p| p.uuid())
+                        .collect(),
+                };
+                let bridges = group.bridges(project, model)?;
+                group.polygons = bridges.iter().filter_map(|b| b.polygon).collect();
+                if bridges.is_empty() {
+                    log.warning(&format!(
+                        "Net tie {reference} has no verified bridge. Its copper stays blocked."
+                    ));
+                }
+                groups.push(group);
+            }
+        }
+        if !groups.is_empty() {
+            let data = serde_json::to_vec(&groups)
+                .map_err(|e| invalid(format!("Net tie serialization failed: {e}")))?;
+            project.replace_asset(&NetTieGroup::asset_path(model), Some(&data))?;
+        }
         Ok(())
     }
 
@@ -252,7 +399,7 @@ impl BoardSource {
         let package =
             converter.create_package(&self.path, &footprint, &key, &BTreeMap::new(), &log)?;
         let gates: Vec<_> = symbol.gates.iter().map(|(gate, _)| gate.clone()).collect();
-        let device = converter.create_device(
+        let mut device = converter.create_device(
             &self.path,
             &symbol.definition,
             &gates,
@@ -261,6 +408,9 @@ impl BoardSource {
             &key,
             &log,
         )?;
+        if symbol.gates.is_empty() {
+            standalone::map_device(project, part.id, &package, &mut device)?;
+        }
         let device_uuid = device.metadata().uuid();
         let fp_id = package
             .footprints()
@@ -353,9 +503,30 @@ impl BoardSource {
             n.child("layer/@0")
                 .is_some_and(|l| l.value() == Ok("Edge.Cuts"))
         }) {
+            let kind = node.name()?;
+            if matches!(kind, "gr_rect" | "gr_circle" | "gr_poly") {
+                let path = match kind {
+                    "gr_rect" => Path::rect(point(node, "start")?, point(node, "end")?),
+                    "gr_circle" => {
+                        let center = point(node, "center")?;
+                        let radius = (point(node, "end")? - center).length().get();
+                        Path::circle(PositiveLength::new(radius * 2)?).translated(center)
+                    }
+                    _ => closed_polygon(node)?,
+                };
+                for pair in path.vertices().windows(2) {
+                    edges.push((pair[0].pos, pair[1].pos, pair[0].angle));
+                }
+                continue;
+            }
             let a = point(node, "start")?;
             let b = point(node, "end")?;
-            let angle = match node.name()? {
+            if kind == "gr_arc" && node.child("mid").is_none() {
+                let turn = -angle(node, "angle/@0")?;
+                edges.push((b, b.rotated(turn, a), turn));
+                continue;
+            }
+            let angle = match kind {
                 "gr_line" => Angle::DEG0,
                 "gr_arc" => KiCadTypeConverter::convert_arc(a, point(node, "mid")?, b),
                 other => {
@@ -409,18 +580,32 @@ impl BoardSource {
     ) -> Result<()> {
         let mut mixed_relief = false;
         for node in self.root.children_named("zone") {
-            let positions = node
-                .required_child("polygon/pts")?
-                .children_named("xy")
-                .map(|p| {
-                    Ok(Vertex::at(Point::from_mm(
-                        p.child_value("@0")?,
-                        -p.child_value::<f64>("@1")?,
-                    )?))
-                })
-                .collect::<Result<_>>()?;
-            let mut outline = Path::new(positions);
-            outline.close();
+            if let Some(layer) = node.child("layer/@0").and_then(|v| v.value().ok())
+                && matches!(layer, "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste")
+            {
+                let layer = match layer {
+                    "F.Mask" => Layer::TOP_STOP_MASK,
+                    "B.Mask" => Layer::BOT_STOP_MASK,
+                    "F.Paste" => Layer::TOP_SOLDER_PASTE,
+                    _ => Layer::BOT_SOLDER_PASTE,
+                };
+                for path in zone_outlines(node)? {
+                    project.add_board_item(
+                        board,
+                        BoardItem::Polygon(BoardPolygonData::new(
+                            Uuid::new_random(),
+                            layer,
+                            UnsignedLength::ZERO,
+                            path,
+                            true,
+                            false,
+                            false,
+                        )),
+                    )?;
+                }
+                continue;
+            }
+            let outlines = zone_outlines(node)?;
             let mut layers = BTreeSet::new();
             if let Some(layer) = node.child("layer/@0") {
                 layers.insert(copper_layer(layer.value()?)?);
@@ -449,49 +634,63 @@ impl BoardSource {
                 );
                 rules.set(ZoneRules::NO_PLANES, prohibited("copperpour/@0"));
                 rules.set(ZoneRules::NO_DEVICES, prohibited("footprints/@0"));
-                let zone = BoardZoneData::new(Uuid::new_random(), layers, rules, outline, false)?;
-                project.add_board_item(board, BoardItem::Zone(zone))?;
+                for outline in outlines {
+                    let zone = BoardZoneData::new(
+                        Uuid::new_random(),
+                        layers.clone(),
+                        rules,
+                        outline,
+                        false,
+                    )?;
+                    project.add_board_item(board, BoardItem::Zone(zone))?;
+                }
+                continue;
+            }
+            if self.routing == super::BoardRouting::Placement {
                 continue;
             }
             let net = self
                 .net_name(node)?
                 .map(|name| find_net(project, name))
                 .transpose()?;
-            for layer in layers {
-                let mut plane = BoardPlane::new(Uuid::new_random(), layer, net, outline.clone());
-                let style = match node.child("connect_pads/@0").and_then(|n| n.value().ok()) {
-                    Some("yes") => PlaneConnectStyle::Solid,
-                    Some("no") => PlaneConnectStyle::None,
-                    Some("thru_hole_only") => {
-                        mixed_relief = true;
-                        PlaneConnectStyle::Solid
+            for outline in outlines {
+                for &layer in &layers {
+                    let mut plane =
+                        BoardPlane::new(Uuid::new_random(), layer, net, outline.clone());
+                    let style = match node.child("connect_pads/@0").and_then(|n| n.value().ok()) {
+                        Some("yes") => PlaneConnectStyle::Solid,
+                        Some("no") => PlaneConnectStyle::None,
+                        Some("thru_hole_only") => {
+                            mixed_relief = true;
+                            PlaneConnectStyle::Solid
+                        }
+                        _ => PlaneConnectStyle::ThermalRelief,
+                    };
+                    plane.set_connect_style(style);
+                    if let Some(value) = node.child("connect_pads/clearance/@0") {
+                        plane.set_min_clearance_to_copper(unsigned(f64::from_sexpression(value)?)?);
                     }
-                    _ => PlaneConnectStyle::ThermalRelief,
-                };
-                plane.set_connect_style(style);
-                if let Some(value) = node.child("connect_pads/clearance/@0") {
-                    plane.set_min_clearance_to_copper(unsigned(f64::from_sexpression(value)?)?);
+                    if let Some(value) = node.child("min_thickness/@0") {
+                        plane.set_min_width(unsigned(f64::from_sexpression(value)?)?);
+                    }
+                    if let Some(value) = node.child("priority/@0") {
+                        plane.set_priority(i32::from_sexpression(value)?);
+                    }
+                    if let Some(value) = node.child("fill/thermal_gap/@0") {
+                        plane.set_thermal_gap(positive(f64::from_sexpression(value)?)?);
+                    }
+                    if let Some(value) = node.child("fill/thermal_bridge_width/@0") {
+                        plane.set_thermal_spoke_width(positive(f64::from_sexpression(value)?)?);
+                    }
+                    let drc = &project
+                        .board(board)
+                        .ok_or(Error::Logic("board missing"))?
+                        .settings()
+                        .drc_settings;
+                    plane.set_min_clearance_to_board(drc.min_copper_board_clearance());
+                    plane.set_min_clearance_to_npth(drc.min_copper_npth_clearance());
+                    project.add_board_plane(board, plane)?;
                 }
-                if let Some(value) = node.child("min_thickness/@0") {
-                    plane.set_min_width(unsigned(f64::from_sexpression(value)?)?);
-                }
-                if let Some(value) = node.child("priority/@0") {
-                    plane.set_priority(i32::from_sexpression(value)?);
-                }
-                if let Some(value) = node.child("fill/thermal_gap/@0") {
-                    plane.set_thermal_gap(positive(f64::from_sexpression(value)?)?);
-                }
-                if let Some(value) = node.child("fill/thermal_bridge_width/@0") {
-                    plane.set_thermal_spoke_width(positive(f64::from_sexpression(value)?)?);
-                }
-                let drc = &project
-                    .board(board)
-                    .ok_or(Error::Logic("board missing"))?
-                    .settings()
-                    .drc_settings;
-                plane.set_min_clearance_to_board(drc.min_copper_board_clearance());
-                plane.set_min_clearance_to_npth(drc.min_copper_npth_clearance());
-                project.add_board_plane(board, plane)?;
             }
         }
         if mixed_relief {
@@ -499,6 +698,82 @@ impl BoardSource {
         }
         Ok(())
     }
+}
+
+// KiCad FOOTPRINT::ParseNetTiePadGroup escapes commas and
+// backslashes in pad numbers. Reject incomplete or duplicate members.
+fn net_tie_names(raw: &str) -> Result<Vec<String>> {
+    let mut names = vec![];
+    let mut name = String::new();
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => name.push(
+                chars
+                    .next()
+                    .ok_or_else(|| invalid("Invalid net-tie pad escape."))?,
+            ),
+            ',' => {
+                names.push(name.trim().to_owned());
+                name.clear();
+            }
+            _ => name.push(c),
+        }
+    }
+    names.push(name.trim().to_owned());
+    if names.iter().any(String::is_empty) {
+        return Err(invalid("Empty net-tie pad number."));
+    }
+    Ok(names)
+}
+
+fn closed_polygon(node: &SExpression) -> Result<Path> {
+    let mut points = vec![];
+    for child in node
+        .required_child("pts")?
+        .children()
+        .iter()
+        .filter(|n| !n.is_line_break())
+    {
+        if child.name()? != "xy" {
+            return Err(invalid("Unsupported curved KiCad polygon edge."));
+        }
+        points.push(Vertex::at(Point::from_mm(
+            child.child_value("@0")?,
+            -child.child_value::<f64>("@1")?,
+        )?));
+    }
+    if points.len() < 3 {
+        return Err(invalid("Incomplete KiCad polygon."));
+    }
+    let mut path = Path::new(points);
+    path.close();
+    Ok(path)
+}
+
+// Subsequent contours in a KiCad zone are voids. Native planes accept
+// one path, so use the same zero-width cut-ins as native plane fragments.
+fn zone_outlines(node: &SExpression) -> Result<Vec<Path>> {
+    use clipper::PolyFillType::NonZero;
+    use foilfern_core::utils::clipper_helpers as ch;
+    let mut contours = node.children_named("polygon").map(closed_polygon);
+    let Some(outer) = contours.next() else {
+        return Err(invalid("KiCad zone without an outline."));
+    };
+    let outer = outer?;
+    let voids = contours.collect::<Result<Vec<_>>>()?;
+    if voids.is_empty() {
+        return Ok(vec![outer]);
+    }
+    let tolerance = foilfern_core::project::board::BoardPhysicalGeometry::arc_tolerance();
+    let tree = ch::subtract_to_tree(
+        &[ch::path_to_clipper(&outer, tolerance)],
+        &ch::paths_to_clipper(&voids, tolerance),
+        NonZero,
+        NonZero,
+        true,
+    )?;
+    Ok(ch::paths_from_clipper(&ch::flatten_tree(tree.root())?))
 }
 
 fn optional_length(obj: &Value, key: &str) -> Result<Option<PositiveLength>> {

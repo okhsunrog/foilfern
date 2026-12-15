@@ -64,6 +64,7 @@ pub struct ProjectCreateRequest {
     pub kicad_schematic: Option<String>,
     /// KiCad board setup to import for rerouting.
     pub kicad_board: Option<String>,
+    pub kicad_routing: Option<crate::tools::project::KiCadRouting>,
 }
 
 /// The host application embedding the MCP server. All methods have

@@ -1020,10 +1020,11 @@ impl Builder<'_> {
                 .unwrap_or_default();
             for (uuid, label) in segment.labels() {
                 let object = SchematicObject::NetLabel(id, *uuid);
+                let name = self.appearance.label_caption(*uuid, segment.net().0, &name);
                 if let Some(style) = self.appearance.global_labels.get(uuid) {
-                    let (path, position, rotation, align) = style.geometry(label, &name);
+                    let (path, position, rotation, align) = style.geometry(label, name);
                     let rendered = self.text.text(
-                        &name,
+                        name,
                         position,
                         TextStyle {
                             height: style.height.to_mm(),
@@ -1049,12 +1050,9 @@ impl Builder<'_> {
                     self.insert_text(layer, z::NET_LABELS, rendered, object);
                     continue;
                 }
-                let rendered = self.text.net_label(
-                    &name,
-                    label.position(),
-                    label.rotation(),
-                    label.mirrored(),
-                );
+                let rendered =
+                    self.text
+                        .net_label(name, label.position(), label.rotation(), label.mirrored());
                 self.insert_text(layer, z::NET_LABELS, rendered, object);
             }
         }

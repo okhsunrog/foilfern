@@ -65,12 +65,15 @@ pub struct PadReplacements {
     pub hole: Option<Hole>,
     /// Polygons (pads without copper, e.g. solder paste apertures).
     pub polygons: Vec<Polygon>,
+    /// Project-specific clearance around non-plated holes.
+    pub zones: Vec<Zone>,
 }
 
 /// Converter of KiCad types into LibrePCB types.
 #[derive(Debug, Clone, Default)]
 pub struct KiCadTypeConverter {
     uuids: UuidGenerator,
+    pub(super) project: bool,
 }
 
 fn max_arc_tolerance() -> PositiveLength {
@@ -98,7 +101,10 @@ fn keep_upright(rotation: Angle) -> Angle {
 impl KiCadTypeConverter {
     /// Creates a converter creating UUIDs with `uuids`.
     pub fn new(uuids: UuidGenerator) -> Self {
-        Self { uuids }
+        Self {
+            uuids,
+            project: false,
+        }
     }
 
     fn uuid(&self) -> foilfern_core::types::Uuid {
@@ -1131,7 +1137,26 @@ impl KiCadTypeConverter {
                 log.critical("NPTH with copper on top and/or bottom side is not supported.");
             }
             if (*copper_clearance > Length::ZERO) && copper {
-                log.critical("Copper clearance on NPTH is not supported and will be ignored.");
+                if self.project {
+                    // A native hole has no individual clearance field.
+                    // Footprint keepouts move with the imported hole.
+                    let width = PositiveLength::new(diameter.get() + copper_clearance.get() * 2)?;
+                    let center = Self::convert_footprint_point(p.position)?;
+                    for area in path
+                        .rotated(rotation, Point::ORIGIN)
+                        .translated(center)
+                        .to_outline_strokes(width)
+                    {
+                        result.zones.push(Zone::new(
+                            self.uuid(),
+                            ZoneLayers::all(),
+                            ZoneRules::NO_COPPER | ZoneRules::NO_PLANES,
+                            area,
+                        ));
+                    }
+                } else {
+                    log.critical("Copper clearance on NPTH is not supported and will be ignored.");
+                }
             }
             handled.extend([Layer::TOP_COPPER, Layer::BOT_COPPER]);
         }
@@ -1157,6 +1182,23 @@ impl KiCadTypeConverter {
                     log.critical(&format!(
                         "SMD aperture with unsupported layer {}.",
                         p.layers.first().map_or(0, |l| l.index())
+                    ));
+                }
+            }
+        }
+
+        // Old board files can explicitly put a plated pad on silk, too.
+        // Keep the aperture visible to the native silkscreen checks.
+        if self.project && result.fpt_pad.is_some() {
+            for layer in [Layer::TOP_LEGEND, Layer::BOT_LEGEND] {
+                if has(layer) && handled.insert(layer) {
+                    result.polygons.push(Polygon::new(
+                        self.uuid(),
+                        layer,
+                        UnsignedLength::ZERO,
+                        true,
+                        false,
+                        actual_shape_outline.clone(),
                     ));
                 }
             }

@@ -3334,6 +3334,7 @@ dependencies = [
  "kurbo 0.13.1",
  "libm",
  "log",
+ "petgraph",
  "roxmltree 0.21.1",
  "serde",
  "serde_json",

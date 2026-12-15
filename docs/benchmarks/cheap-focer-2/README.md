@@ -88,9 +88,8 @@ No controller files or firmware are distributed here.
 
 ## Adapter boundaries
 
-The source has a legacy hierarchical schematic. Foilfern's current
-KiCad project import requires a supported flat schematic. This control
-therefore used a local board geometry adapter to the release
+The original control predates support for the legacy hierarchical
+schematic and standalone PCB. It used a local geometry adapter to the release
 [`RoutingProblem`](../../../crates/foilfern-autoroute/src/problem.rs)
 and [`route()`](../../../crates/foilfern-autoroute/src/lib.rs) entry
 point. Its input includes both board faces, plated connections, round
@@ -124,5 +123,60 @@ The same solver then reached 383/395 with 279 vias, 3685 mm of trace,
 zero drill contacts and zero new errors or warnings. All six net-tie
 connections closed, but one new gap appeared on `/MCU/ADC_TEMP`.
 This explains a source-model limitation. It is a follow-up adapter
-experiment, separate from the frozen score. General net-tie semantics
-and a native board-only import remain open work.
+experiment, separate from the frozen score.
+
+## Native project replay
+
+The workflow below takes the unmodified KiCad 5 files at the revision
+above. Keep all referenced sheets and the matching
+`Cheap FOCer 2 60mm-cache.lib` with the root schematic. Run from the
+Foilfern checkout with a new output directory.
+
+```sh
+cargo build --locked --release -p foilfern-mcp --bin foilfern-mcp
+uv run scripts/check-cheap-focer-2.py /path/to/Cheap-FOCer-2/source /path/to/new-result
+```
+
+The [replay](../../../scripts/check-cheap-focer-2.py) opens each saved
+project in a new process. It compares a schematic-only import, a PCB-only
+import, and two combined imports. It retains `original/Cheap_FOCer_2.lpp`,
+`placement/Cheap_FOCer_2.lpp` and `report.json`. The placement keeps the
+net ties and drops copper pours, tracks and vias.
+
+The native check found 8 pages, 294 symbol instances, 193 placed devices,
+131 nets, 539 net-assigned copper sites and three unassigned fiducials.
+The independent schematic pin partition agrees when counting 11
+unconnected pins as singletons. The PCB-only and combined imports agree
+on assignments and positions. The six local ties keep separate nets.
+The original retains 727 vias, 32 native planes and 2874 traces. Runs are
+split at junctions and contacts inside existing copper become explicit
+anchor links. A separate planar comparison of the source and converted
+tracks and vias, including pad copper, found less than 0.000001 mm²
+symmetric difference per net and layer on the 209 occupied combinations.
+This check excludes plane fills.
+
+Rebuilding the original gives zero opens, zero copper-to-copper violations
+and zero ERC errors. Review the 22 ERC warnings on the singletons.
+Native DRC still reports 30 errors (18 copper-to-edge, 11 drill-to-edge,
+one drill-to-drill) and 874 warnings under the imported and inherited
+rules. The board is a routing control without manufacturing sign-off.
+
+### Rerouting from the native placement
+
+Measure on a single saved placement. Independent imports assign new
+UUIDs, which can break geometric ties differently. Use the migrated
+profile above for comparison with the earlier results. Request 0.1778 mm
+traces, 0.60/0.30 mm vias, `negotiated: true` and `via_cost: 3`.
+The native empty board has **408** air wires. KiCad starts at **395**
+because 13 same-net pad contacts already touch. Quote the KiCad DRC
+count after returning the generated tracks and vias to the empty KiCad
+board. Never compare the two raw numerators.
+
+The first native replay (release `target/release/foilfern-mcp`,
+`3f56ffd` plus the import changes, SHA-256
+`01dcdff52c82ade4e8268f5b5cc821e13b2bfaf1340ddbdcaba13318a405e4b0`)
+closed 399/408 native and **386/395** in KiCad. It used 312 vias and
+3939.90 mm of tracks. The 9 residual connections matched after reopening
+and after KiCad 10.0.8 DRC. No new errors, warnings or drill contacts
+were found. All six ties and `/MCU/ADC_TEMP` connected. The original
+378/395 trial remains the blind score.

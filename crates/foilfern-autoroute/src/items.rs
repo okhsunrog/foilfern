@@ -136,6 +136,7 @@ pub(crate) struct Items {
     clearances: Vec<f64>,
     board_clearance: f64,
     outline: Vec<Vec<P>>,
+    tie_pads: std::collections::BTreeMap<usize, Vec<(u32, P)>>,
 }
 
 impl Items {
@@ -158,11 +159,37 @@ impl Items {
             alive: vec![true; static_items.len()],
             items: static_items,
             tree: RTree::bulk_load(entries),
+            tie_pads: Default::default(),
             max_keep,
             clearances,
             board_clearance,
             outline,
         }
+    }
+
+    pub fn register_tie(&mut self, index: usize, pads: Vec<(u32, P)>) {
+        self.tie_pads.insert(index, pads);
+    }
+
+    /// The bridge remains blocked on the search grid, including for vias.
+    /// Only an exact lead to a declared member may touch it.
+    fn tie_lead(&self, index: usize, net: u32, a: P, b: P) -> bool {
+        let Some(pads) = self.tie_pads.get(&index) else {
+            return false;
+        };
+        pads.iter().any(|&(owner, start)| {
+            if net != owner || (a != start && b != start) {
+                return false;
+            }
+            let end = if start == a { b } else { a };
+            foilfern_core::project::board::net_tie::on_pad_side(
+                start.to_point(),
+                end.to_point(),
+                pads.iter()
+                    .filter(|(n, _)| *n != net)
+                    .map(|(_, p)| p.to_point()),
+            )
+        })
     }
 
     pub fn clearance(&self, net: u32) -> f64 {
@@ -262,7 +289,7 @@ impl Items {
             let Some(keep) = item.trace_keep(clearance) else {
                 continue;
             };
-            if !item.trace_clear(a, b, keep + half_width) {
+            if !item.trace_clear(a, b, keep + half_width) && !self.tie_lead(index, net, a, b) {
                 match item.route {
                     None => return Err(Violation::Static(Some(index))),
                     Some(route) => {

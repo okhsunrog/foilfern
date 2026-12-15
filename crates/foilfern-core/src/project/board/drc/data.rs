@@ -393,6 +393,8 @@ pub struct BoardDrcData {
     pub devices: BTreeMap<Uuid, DrcDevice>,
     /// Air wires.
     pub air_wires: Vec<DrcAirWire>,
+    /// Explicit, instance-local net tie bridges verified against this snapshot.
+    pub net_ties: Vec<crate::project::board::net_tie::Bridge>,
     /// Components without device (and not schematic-only), UUID and name.
     pub unplaced_components: BTreeMap<Uuid, String>,
 }
@@ -597,7 +599,12 @@ impl<'a> Extractor<'a> {
             })
             .map(|(id, cmp)| (id.0, cmp.name().to_string()))
             .collect();
+        let mut net_ties = Vec::new();
+        for group in crate::project::board::net_tie::NetTieGroup::read(self.project, self.board)? {
+            net_ties.extend(group.bridges(self.project, self.board)?);
+        }
         Ok(BoardDrcData {
+            net_ties,
             snapshot: super::job::DrcSnapshot::new(self.project, self.board.id()),
             settings: settings.clone(),
             quick,

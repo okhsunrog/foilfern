@@ -471,6 +471,19 @@ differ between platforms/implementations:
 
 ## project/schematic
 
+- PCB-only KiCad imports represent physical components as ordinary native
+  components with no placed schematic symbols. The copper, footprint
+  polygons and separate nets are native. Foilfern stores the declared
+  net-tie pad and bridge UUIDs in `boards/<directory>/net-ties.json`.
+  It verifies contact again against the current footprint and layer
+  before allowing a local DRC exception. Upstream LibrePCB ignores that
+  asset and can flag the intentional contacts. Deleting the asset restores
+  the ordinary clearance check.
+- KiCad sheet instances become peer native pages sharing circuit nets.
+  The imported sheet frames are drawing elements. The appearance asset
+  retains short port captions while a label is attached to its original
+  signal and the net name is unchanged.
+
 - KiCad project import stores source-specific pin legends, sizes and placement,
   global label outlines and DNP/NC markers in
   `schematics/<sheet>/import-appearance.json`.
@@ -1389,6 +1402,17 @@ upstream `librepcb-cli` 2.1.1 except for:
   can differ from OpenCascade.
 
 # Part 2: Not ported yet / known gaps
+
+## KiCad project import
+
+- Legacy Eeschema needs a project symbol cache. Sheet frames have no
+  native hierarchical navigation. Buses and alternate symbol body styles
+  are rejected. Standalone physical components have no inferred ERC roles.
+- Board import requires one closed outer contour. Curved tracks become
+  straight segments. Plane outlines are filled with the native algorithm.
+  Verify thermal relief, clearance exceptions and any conversion warnings.
+  Import does not certify fabrication equivalence or recover KiCad's
+  complete design-rule language.
 
 ## export
 

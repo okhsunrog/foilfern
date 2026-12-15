@@ -134,6 +134,12 @@ impl<'a> KiCadLibraryConverter<'a> {
         }
     }
 
+    pub(super) fn for_project(lookup: &'a dyn ImportedElementLookup) -> Self {
+        let mut converter = Self::new(lookup, Default::default());
+        converter.tc.project = true;
+        converter
+    }
+
     fn metadata(&self, name: ElementName, description: String, keywords: String) -> BaseMetadata {
         let s = &self.settings;
         BaseMetadata::new(
@@ -297,7 +303,7 @@ impl<'a> KiCadLibraryConverter<'a> {
         // Pads.
         let mut pad_map = BTreeMap::new();
         for obj in &ki_fpt.pads {
-            try_or_log(log, || {
+            let mut add_pad = || -> Result<()> {
                 let res = tc.convert_pad(
                     obj,
                     ki_fpt.solder_mask_margin,
@@ -329,8 +335,18 @@ impl<'a> KiCadLibraryConverter<'a> {
                 for polygon in res.polygons {
                     footprint.polygons_mut().push(polygon);
                 }
+                for zone in res.zones {
+                    footprint.zones_mut().push(zone);
+                }
                 Ok(())
-            });
+            };
+            // A skipped pad in an imported circuit would silently change
+            // the set of connections the router must honour.
+            if tc.project {
+                add_pad()?;
+            } else {
+                try_or_log(log, add_pad);
+            }
         }
 
         // 3D models.

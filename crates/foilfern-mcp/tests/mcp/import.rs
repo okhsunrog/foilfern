@@ -1,6 +1,7 @@
 //! Tests of `library_import` and the EAGLE project import of
 //! `project_create` (upstream test data).
 
+mod kicad;
 use std::path::Path;
 
 use foilfern_mcp::tools::import::{self, ImportFormat, LibraryImportArgs};
@@ -269,6 +270,7 @@ fn eagle_project_import() {
             eagle_board: Some(data("eagleimport/testproject/testproject.brd")),
             kicad_schematic: None,
             kicad_board: None,
+            kicad_routing: None,
         },
     )
     .unwrap();

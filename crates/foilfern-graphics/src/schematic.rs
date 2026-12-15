@@ -446,8 +446,9 @@ fn build_schematic_drawing(
             .ok_or_else(|| Error::Model("Missing net signal".into()))?
             .name();
         for label in segment.labels().values() {
+            let name = appearance.label_caption(label.uuid(), segment.net().0, name.as_str());
             if let Some(style) = appearance.global_labels.get(&label.uuid()) {
-                let (path, position, rotation, alignment) = style.geometry(label, name.as_str());
+                let (path, position, rotation, alignment) = style.geometry(label, name);
                 let color = settings.color("schematic_outlines");
                 drawing.path(
                     foilfern_canvas::convert::path(&path),
@@ -461,7 +462,7 @@ fn build_schematic_drawing(
                     rotation,
                     style.height.to_mm(),
                     alignment,
-                    name.as_str(),
+                    name,
                     color,
                     false,
                     false,
@@ -481,7 +482,7 @@ fn build_schematic_drawing(
                     },
                     VAlign::Bottom,
                 ),
-                name.as_str(),
+                name,
                 settings.color("schematic_net_labels"),
                 true,
                 false,

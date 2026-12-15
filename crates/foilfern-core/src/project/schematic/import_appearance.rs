@@ -16,6 +16,8 @@ use crate::utils::transform::Transform;
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ImportAppearance {
     pub global_labels: BTreeMap<Uuid, GlobalLabel>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    label_captions: BTreeMap<Uuid, LabelCaption>,
     pub pin_numbers: BTreeMap<Uuid, BTreeMap<Uuid, String>>,
     #[serde(default)]
     pub pin_names: BTreeMap<Uuid, BTreeMap<Uuid, String>>,
@@ -29,7 +31,38 @@ pub struct ImportAppearance {
     extra: BTreeMap<String, serde_json::Value>,
 }
 
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LabelCaption {
+    net: Uuid,
+    name: String,
+    caption: String,
+}
+
 impl ImportAppearance {
+    pub fn set_label_caption(&mut self, label: Uuid, net: Uuid, name: &str, caption: String) {
+        if caption != name {
+            self.label_captions.insert(
+                label,
+                LabelCaption {
+                    net,
+                    name: name.into(),
+                    caption,
+                },
+            );
+        } else {
+            self.label_captions.remove(&label);
+        }
+    }
+
+    /// Sheet ports retain their local spelling on a flattened schematic.
+    /// A native rename or reassignment takes precedence immediately.
+    pub fn label_caption<'a>(&'a self, label: Uuid, net: Uuid, name: &'a str) -> &'a str {
+        self.label_captions
+            .get(&label)
+            .filter(|c| c.net == net && c.name == name)
+            .map_or(name, |c| c.caption.as_str())
+    }
+
     pub fn asset_path(schematic: &Schematic) -> String {
         format!(
             "schematics/{}/import-appearance.json",

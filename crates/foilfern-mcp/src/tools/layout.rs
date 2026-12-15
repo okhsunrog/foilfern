@@ -900,6 +900,24 @@ pub fn board_get(session: &Session, args: BoardGetArgs) -> ToolResult<ToolOutput
         }
     }
 
+    let mut net_ties = Vec::new();
+    for tie in foilfern_core::project::board::net_tie::NetTieGroup::read(p, b)? {
+        let bridges = tie.bridges(p, b)?;
+        let mut names = Vec::new();
+        if let Some(dev) = b.devices().get(&tie.component)
+            && dev.lib_footprint() == tie.footprint
+        {
+            for pad in dev
+                .pads(p.library(), p.circuit())?
+                .into_iter()
+                .filter(|pad| tie.pads.contains(&pad.uuid()))
+            {
+                names.push(json!({"pad":pad.name_or_uuid(),"uuid":pad.uuid(),"net":pad.net().map(|n|resolve::net_name(p,n))}));
+            }
+        }
+        net_ties.push(json!({"device":tie.component,"designator":resolve::designator(p,tie.component),"pads":names,
+            "bridges":bridges.iter().map(|g|json!({"polygon":g.polygon,"layer":g.layer.id()})).collect::<Vec<_>>(),"active":!bridges.is_empty()}));
+    }
     let mut devices = Vec::new();
     for d in b.devices().values() {
         devices.push(device_json(p, b, d, include_pads)?);
@@ -1000,6 +1018,7 @@ pub fn board_get(session: &Session, args: BoardGetArgs) -> ToolResult<ToolOutput
             "polygons": polygons,
             "devices": devices,
             "standalone_pads": include_pads.then_some(standalone_pads),
+            "net_ties": net_ties,
             "courtyard_review":courtyard_review(p,b,None),
             "traces": traces,
             "vias": vias,

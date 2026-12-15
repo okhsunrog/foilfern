@@ -536,6 +536,84 @@ struct CopperItem<'a> {
     clearance_area: Region,
 }
 
+/// A declaration never makes two nets equivalent. Only a verified
+/// physical bridge and its local electrodes participate. A third piece
+/// of copper must meet the correct electrode on this layer (or its clearance
+/// for a spacing-only conflict) and keep its
+/// entire centreline on that side. The other pad is still checked.
+fn intentional_bridge(
+    data: &BoardDrcData,
+    items: &[CopperItem<'_>],
+    a: &CopperItem<'_>,
+    b: &CopperItem<'_>,
+) -> Result<bool> {
+    use crate::project::board::net_tie::on_pad_side;
+    use CopperObject::{FootprintPad, Polygon};
+    let (polygon, device, bridge, other) = match (a.object, b.object) {
+        (Polygon(p, Some(d)), _) => (p, d, a, b),
+        (_, Polygon(p, Some(d))) => (p, d, b, a),
+        (FootprintPad(pa, da), FootprintPad(pb, db)) if da.uuid == db.uuid => {
+            return Ok(data.net_ties.iter().any(|tie| {
+                tie.component.0 == da.uuid
+                    && tie.polygon.is_none()
+                    && tie.layer == a.start_layer
+                    && tie.pads.contains_key(&pa.uuid)
+                    && tie.pads.contains_key(&pb.uuid)
+            }));
+        }
+        _ => return Ok(false),
+    };
+    let Some(net) = other.net else {
+        return Ok(false);
+    };
+    for tie in data
+        .net_ties
+        .iter()
+        .filter(|t| t.component.0 == device.uuid && t.polygon == Some(polygon.uuid))
+    {
+        if let FootprintPad(pad, owner) = other.object
+            && owner.uuid == device.uuid
+            && tie.pads.contains_key(&pad.uuid)
+        {
+            return Ok(true);
+        }
+        for (&pad, &(owner, start)) in &tie.pads {
+            if owner != net {
+                continue;
+            }
+            let local = |p| {
+                on_pad_side(
+                    start,
+                    p,
+                    tie.pads
+                        .values()
+                        .filter(|(n, _)| *n != net)
+                        .map(|(_, q)| *q),
+                )
+            };
+            let allowed = match other.object {
+                CopperObject::Trace(t, _) => local(t.p1) && local(t.p2),
+                CopperObject::Via(v, _) => local(v.position),
+                FootprintPad(p, _) | CopperObject::Pad(p, _) => local(p.position),
+                _ => false,
+            };
+            if allowed && let Some(electrode) = items.iter().find(|c| {
+                c.start_layer == tie.layer
+                    && matches!(c.object,FootprintPad(p,d) if p.uuid==pad && d.uuid==device.uuid)
+            })
+                && (!electrode.copper_area.intersection(&other.copper_area)?.is_empty()
+                    // A clearance-only conflict can lie on the adjacent
+                    // electrode without the object's copper touching it.
+                    || (bridge.copper_area.intersection(&other.copper_area)?.is_empty()
+                        && !electrode.copper_area.intersection(&other.clearance_area)?.is_empty()))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Broad-phase bounds covering both directions of a clearance check.
 fn copper_envelope(copper: &Region, clearance: &Region) -> Result<Option<AABB<[i128; 2]>>> {
     let a = copper.envelope()?;
@@ -991,6 +1069,11 @@ impl Checker<'_> {
 
         // Emit messages.
         for v in violations {
+            if !data.net_ties.is_empty()
+                && intentional_bridge(data, &items, &items[v.obj1], &items[v.obj2])?
+            {
+                continue;
+            }
             messages.push(DrcMessage::copper_copper_clearance_violation(
                 &items[v.obj1].object,
                 &items[v.obj2].object,

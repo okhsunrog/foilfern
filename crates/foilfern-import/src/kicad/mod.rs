@@ -27,7 +27,7 @@ pub use library_import::{
     ImportState, ImportSymbol, KiCadLibraryImport, NAME_PREFIX, Package3dLibrary, ScanResult,
     SymbolLibrary, merge_symbol_gates,
 };
-pub use project_import::KiCadProjectImport;
+pub use project_import::{BoardRouting, KiCadProjectImport};
 pub use type_converter::{KiCadTypeConverter, Line, LineGroup, PadReplacements};
 
 /// Lookup of elements imported before, identified by their "generated_by"

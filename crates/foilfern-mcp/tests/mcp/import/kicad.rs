@@ -1,0 +1,384 @@
+//! Native board and multi-sheet imports, using intentionally small
+//! KiCad records to isolate electrical and geometric failure modes.
+
+use std::{fs, path::Path};
+
+use foilfern_mcp::Session;
+use foilfern_mcp::tools::{circuit, layout, output, project, routing};
+use serde_json::{Value, json};
+
+fn create(folder: &Path, name: &str, mut options: Value) -> Result<(Session, Value), String> {
+    let mut session = Session::new();
+    options["name"] = json!(name);
+    options["directory"] = json!(folder.join(name));
+    options["create_board"] = json!(false);
+    let response = project::project_create(&mut session, serde_json::from_value(options).unwrap())
+        .map_err(|e| e.to_string())?;
+    Ok((session, response.result["path"].clone()))
+}
+
+fn reopen(session: &mut Session, path: Value) {
+    project::project_save(session, serde_json::from_value(json!({})).unwrap()).unwrap();
+    project::project_close(session, serde_json::from_value(json!({})).unwrap()).unwrap();
+    project::project_open(
+        session,
+        serde_json::from_value(json!({"path":path})).unwrap(),
+    )
+    .unwrap();
+}
+
+fn board(session: &Session) -> Value {
+    layout::board_get(session, Default::default())
+        .unwrap()
+        .result
+}
+
+fn violations(session: &mut Session) -> Vec<String> {
+    let messages = output::drc_run(session, Default::default()).unwrap().result;
+    messages["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["kind"] == "CopperCopperClearanceViolation")
+        .map(|v| v["message"].to_string())
+        .collect()
+}
+
+const PCB: &str = r#"(kicad_pcb (version 20260206)
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+  (gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))
+  (footprint "Test:Tie" (layer "F.Cu") (at 20 10) (attr smd)
+    (property "Reference" "NT1" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+    (net_tie_pad_groups "1, 2")
+    (fp_poly (pts (xy -1 -0.2) (xy 1 -0.2) (xy 1 0.2) (xy -1 0.2))
+      (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu"))
+    (pad "1" smd circle (at -1 0) (size 0.8 0.8) (layers "F.Cu" "F.Mask") (net "LEFT"))
+    (pad "2" smd circle (at 1 0) (size 0.8 0.8) (layers "F.Cu" "F.Mask") (net "RIGHT")))
+  (footprint "Test:Port" (layer "F.Cu") (at 20 10) (attr smd)
+    (property "Reference" "J1" (at 0 3 0) (layer "F.SilkS") (effects (font (size 1 1))))
+    (pad "A" smd rect (at -10 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "LEFT"))
+    (pad "B" smd rect (at 10 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "RIGHT")))
+  (segment (start 10.2 10.1) (end 15 10.1) (width 0.25) (layer "F.Cu") (net "LEFT"))
+  (segment (start 15 10.1) (end 19 10) (width 0.25) (layer "F.Cu") (net "LEFT"))
+  (segment (start 21 10) (end 30 10) (width 0.25) (layer "F.Cu") (net "RIGHT"))
+  (via (at 25 10) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "RIGHT"))
+  (zone (net "RIGHT") (layer "B.Cu")
+    (connect_pads yes (clearance 0.3)) (min_thickness 0.2)
+    (polygon (pts (xy 22 5) (xy 34 5) (xy 34 15) (xy 22 15)))
+    (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
+
+#[test]
+fn standalone_copper_and_verified_net_tie_survive_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("input.kicad_pcb");
+    fs::write(&pcb, PCB).unwrap();
+    let (mut session, path) = create(dir.path(), "preserve", json!({"kicad_board":pcb})).unwrap();
+    reopen(&mut session, path);
+    let b = board(&session);
+    assert_eq!(b["devices"].as_array().unwrap().len(), 2);
+    assert_eq!(b["net_ties"][0]["active"], true);
+    assert_eq!(b["net_ties"][0]["pads"].as_array().unwrap().len(), 2);
+    assert_eq!(b["traces"].as_array().unwrap().len(), 5);
+    assert_eq!(b["vias"].as_array().unwrap().len(), 1);
+    assert_eq!(b["planes"].as_array().unwrap().len(), 1);
+    assert_eq!(b["air_wires"], json!([]));
+    let n = circuit::netlist(&session).unwrap().result;
+    assert_eq!(n["nets"]["LEFT"].as_array().unwrap().len(), 2);
+    assert_eq!(n["nets"]["RIGHT"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        project::project_summary(&session).unwrap().result["schematics"],
+        json!([])
+    );
+    assert_eq!(violations(&mut session), Vec::<String>::new());
+    let (reroute, _) = create(
+        dir.path(),
+        "reroute",
+        json!({"kicad_board":pcb,"kicad_routing":"reroute"}),
+    )
+    .unwrap();
+    let b = board(&reroute);
+    assert_eq!(b["vias"], json!([]));
+    assert_eq!(b["traces"], json!([]));
+    assert_eq!(b["planes"].as_array().unwrap().len(), 1);
+
+    let (mut empty, _) = create(
+        dir.path(),
+        "placement",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    let b = board(&empty);
+    assert_eq!(b["planes"], json!([]));
+    assert_eq!(b["traces"], json!([]));
+    assert_eq!(b["air_wires"].as_array().unwrap().len(), 2);
+    assert_eq!(b["net_ties"][0]["active"], true);
+    let plan = routing::routing_prepare(
+        &mut empty,
+        serde_json::from_value(json!({"nets":["LEFT","RIGHT"],"layers":["top"]})).unwrap(),
+    )
+    .unwrap()
+    .result;
+    assert_eq!(plan["validation"]["after"]["unrouted"], 0, "{plan}");
+    assert_eq!(plan["validation"]["acceptable"], true, "{plan}");
+}
+
+#[test]
+fn tie_permission_is_confined_to_declared_electrodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("input.kicad_pcb");
+    let load = |name, content: String| {
+        fs::write(&pcb, content).unwrap();
+        create(
+            dir.path(),
+            name,
+            json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+        )
+    };
+    let (mut plain, _) = load("plain", PCB.replace("(net_tie_pad_groups \"1, 2\")", "")).unwrap();
+    assert_eq!(board(&plain)["net_ties"], json!([]));
+    assert_eq!(violations(&mut plain).len(), 2);
+    for (name, net) in [("third", "GUEST"), ("same", "LEFT")] {
+        let text=PCB.replace("(pad \"B\"", &format!("(pad \"X\" smd circle (at 0 0) (size 0.3 0.3) (layers \"F.Cu\") (net \"{net}\")) (pad \"B\""));
+        let (mut session, _) = load(name, text).unwrap();
+        assert_eq!(violations(&mut session).len(), 1);
+    }
+    assert!(load("missing", PCB.replace("1, 2", "1, 99")).is_err());
+    assert!(load("repeated", PCB.replace("1, 2", "1,2\" \"2,1")).is_err());
+    assert!(load("one", PCB.replace("1, 2", "2")).is_err());
+
+    // Overlap of two explicitly grouped electrodes is another KiCad
+    // bridge representation. A stale/non-contacting polygon grants nothing.
+    let direct = PCB
+        .replace("(at -1 0)", "(at -0.3 0)")
+        .replace("(at 1 0)", "(at 0.3 0)")
+        .replace(
+            "(fill yes) (layer \"F.Cu\")",
+            "(fill yes) (layer \"F.SilkS\")",
+        );
+    let (mut paired, _) = load("paired", direct).unwrap();
+    let b = board(&paired);
+    assert_eq!(b["net_ties"][0]["active"], true);
+    assert!(b["net_ties"][0]["bridges"][0]["polygon"].is_null());
+    assert!(violations(&mut paired).is_empty());
+}
+
+fn legacy(folder: &Path) {
+    fs::write(
+        folder.join("main-cache.lib"),
+        r#"EESchema-LIBRARY Version 2.4
+#encoding utf-8
+DEF Demo_R R 0 0 N Y 1 F N
+F0 "R" 0 100 50 H V C CNN
+F1 "R" 0 -100 50 H V C CNN
+DRAW
+S -50 50 50 -50 0 1 6 N
+X ~ 1 -100 0 50 R 40 40 1 1 P
+X ~ 2 100 0 50 L 40 40 1 1 P
+ENDDRAW
+ENDDEF
+#End Library
+"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("main.sch"),
+        r#"EESchema Schematic File Version 4
+$Sheet
+S 1200 1000 500 500
+U A001
+F0 "First" 50
+F1 "part.sch" 50
+F2 "IN" I L 1200 1200 50
+$EndSheet
+$Sheet
+S 1200 2000 500 500
+U A002
+F0 "Second" 50
+F1 "part.sch" 50
+F2 "IN" I L 1200 2200 50
+$EndSheet
+Text GLabel 1200 1200 0 50 Input ~ 0
+BUS_A
+Text GLabel 1200 2200 0 50 Input ~ 0
+BUS_B
+$EndSCHEMATC
+"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("part.sch"),
+        r#"EESchema Schematic File Version 4
+$Comp
+L Demo:R R?
+U 1 1 B001
+P 1000 1000
+AR Path="/A001/B001" Ref="R1" Part="1"
+AR Path="/A002/B001" Ref="R2" Part="1"
+F 0 "R?" H 1000 900 50 0000 C CNN
+F 1 "10k" H 1000 1100 50 0000 C CNN
+ 1 1000 1000
+ 1 0 0 -1
+$EndComp
+Text HLabel 800 1000 0 50 Input ~ 0
+IN
+Wire Wire Line
+ 800 1000 900 1000
+Text Label 1100 1000 0 50 ~ 0
+LOCAL
+$EndSCHEMATC
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn legacy_sheets_resolve_instances_ports_and_local_scopes() {
+    let dir = tempfile::tempdir().unwrap();
+    legacy(dir.path());
+    let sch = dir.path().join("main.sch");
+    let (mut session, path) =
+        create(dir.path(), "hierarchy", json!({"kicad_schematic":sch})).unwrap();
+    reopen(&mut session, path);
+    let summary = project::project_summary(&session).unwrap().result;
+    assert_eq!(summary["schematics"].as_array().unwrap().len(), 3);
+    let n = circuit::netlist(&session).unwrap().result;
+    assert_eq!(n["nets"]["BUS_A"], json!(["R1.1"]), "{n}");
+    assert_eq!(n["nets"]["BUS_B"], json!(["R2.1"]), "{n}");
+    assert_eq!(n["nets"]["/First/LOCAL"], json!(["R1.2"]), "{n}");
+    assert_eq!(n["nets"]["/Second/LOCAL"], json!(["R2.2"]), "{n}");
+    fs::write(
+        dir.path().join("part.sch"),
+        fs::read_to_string(&sch).unwrap(),
+    )
+    .unwrap();
+    let err = create(dir.path(), "cycle", json!({"kicad_schematic":sch}))
+        .err()
+        .unwrap();
+    assert!(err.contains("Cyclic"), "{err}");
+    fs::remove_file(dir.path().join("main-cache.lib")).unwrap();
+    assert!(create(dir.path(), "missing", json!({"kicad_schematic":sch})).is_err());
+}
+#[test]
+fn a_plane_may_reach_only_the_edge_of_a_via() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("input.kicad_pcb");
+    let place = |name, x: f64| {
+        fs::write(
+            &pcb,
+            PCB.replace(
+                "(zone (net",
+                &format!(
+                    r#"
+            (via (at {x} 8) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "RIGHT"))
+            (zone (net"#
+                ),
+            ),
+        )
+        .unwrap();
+        let (mut session, path) = create(dir.path(), name, json!({"kicad_board":pcb})).unwrap();
+        reopen(&mut session, path);
+        board(&session)
+    };
+    let touching = place("touching", 21.95);
+    let detached = place("gap", 21.4);
+    assert_eq!(touching["air_wires"], json!([]));
+    assert_eq!(detached["air_wires"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        touching["traces"].as_array().unwrap().len(),
+        detached["traces"].as_array().unwrap().len() + 1
+    );
+}
+
+#[test]
+fn board_rules_and_mechanical_keepouts_survive_a_standalone_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("input.kicad_pcb");
+    fs::write(
+        &pcb,
+        PCB.replace(
+            "(pad \"B\"",
+            r#"
+      (pad "" np_thru_hole circle (at 0 7) (size 2 2) (drill 2)
+        (layers "*.Cu" "*.Mask") (clearance 1.2))
+      (pad "B""#,
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("input.kicad_pro"),
+        r#"{
+      "net_settings":{"classes":[{"name":"Default","clearance":0.127}]},
+      "board":{"design_settings":{"rules":{"min_clearance":0}}}
+    }"#,
+    )
+    .unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "rules",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    reopen(&mut session, path);
+    let p = session.project().unwrap().project();
+    let class = p.circuit().net_class_by_name("default").unwrap().1;
+    assert_eq!(class.min_copper_copper_clearance().to_nm(), 127_000);
+    let footprints = p.boards()[0]
+        .devices()
+        .values()
+        .map(|d| d.footprint(p.library()).unwrap());
+    assert_eq!(footprints.map(|f| f.zones().len()).sum::<usize>(), 1);
+}
+
+#[test]
+fn modern_instance_paths_separate_local_labels_and_preserve_port_captions() {
+    use foilfern_core::project::schematic::import_appearance::ImportAppearance;
+    let dir = tempfile::tempdir().unwrap();
+    let sch = dir.path().join("control.kicad_sch");
+    fs::write(
+        &sch,
+        r#"(kicad_sch (version 20260101) (uuid "root") (lib_symbols)
+        (sheet (at 12 10) (size 15 10) (uuid "A")
+          (property "Sheetname" "Left") (property "Sheetfile" "part.kicad_sch")
+          (pin "IN" input (at 12 12 180)))
+        (sheet (at 12 22) (size 15 10) (uuid "B")
+          (property "Sheetname" "Right") (property "Sheetfile" "part.kicad_sch")
+          (pin "IN" input (at 12 25 180)))
+        (global_label "INPUT_A" (shape input) (at 12 12 180))
+        (global_label "INPUT_B" (shape input) (at 12 25 180)))"#,
+    )
+    .unwrap();
+    fs::write(dir.path().join("part.kicad_sch"),r#"(kicad_sch (version 20260101) (uuid "branch")
+      (lib_symbols (symbol "Test:R" (property "Reference" "R" (at 0 5 0) (effects (font (size 1 1))))
+        (symbol "R_1_1"
+          (pin passive line (at -1 0 0) (length 1)
+            (name "~" (effects (font (size 1 1)))) (number "1" (effects (font (size 1 1)))))
+          (pin passive line (at 1 0 180) (length 1)
+            (name "~" (effects (font (size 1 1)))) (number "2" (effects (font (size 1 1))))))))
+      (symbol (lib_id "Test:R") (at 10 10 0) (unit 1)
+        (property "Reference" "R?" (at 10 5 0) (effects (font (size 1 1))))
+        (instances (project "control"
+          (path "/root/A" (reference "R1") (unit 1))
+          (path "/root/B" (reference "R2") (unit 1)))))
+      (hierarchical_label "IN" (shape input) (at 9 10 180))
+      (label "LOCAL" (at 11 10 0)))"#).unwrap();
+    let (mut session, path) = create(dir.path(), "modern", json!({"kicad_schematic":sch})).unwrap();
+    reopen(&mut session, path);
+    let n = circuit::netlist(&session).unwrap().result;
+    assert_eq!(n["nets"]["INPUT_A"], json!(["R1.1"]), "{n}");
+    assert_eq!(n["nets"]["INPUT_B"], json!(["R2.1"]), "{n}");
+    assert_eq!(n["nets"]["/Left/LOCAL"], json!(["R1.2"]), "{n}");
+    assert_eq!(n["nets"]["/Right/LOCAL"], json!(["R2.2"]), "{n}");
+    let p = session.project().unwrap().project();
+    let child = &p.schematics()[1];
+    let appearance = ImportAppearance::read(p, child).unwrap();
+    let (net, _) = p.circuit().net_signal_by_name("INPUT_A").unwrap();
+    let segment = child
+        .net_segments()
+        .values()
+        .find(|s| s.net() == net)
+        .unwrap();
+    let label = *segment.labels().keys().next().unwrap();
+    assert_eq!(appearance.label_caption(label, net.0, "INPUT_A"), "IN");
+    assert_eq!(appearance.label_caption(label, net.0, "RENAMED"), "RENAMED");
+}

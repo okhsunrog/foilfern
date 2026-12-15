@@ -34,21 +34,45 @@ measures the fields, places the group and draws its local connections before
 returning the image and annotation findings. The `rc-lowpass` example shows
 this creation workflow.
 
-For a flat KiCad schematic, call `project_create` with
-`kicad_schematic` pointing to the `.kicad_sch` file. The new project uses
-the schematic's embedded symbols, placements, wires, labels, texts,
-rectangles and images. Power symbols connect matching named nets. Local
-unnamed nets receive LibrePCB names. Set `create_board: false` to import
-just the schematic. Hierarchical sheets, buses and alternate symbol body
-styles are rejected. Check the imported netlist and run ERC.
+Use `project_create` with `kicad_schematic`, `kicad_board`, or both. Write
+to a fresh directory. Source files are read only.
 
-Add `kicad_board` with the matching `.kicad_pcb` to start a new routing run
-from its original placement. This imports embedded footprints on both
-sides, the outline, copper layer count and total board thickness, plane
-outlines and keepouts. A sibling `.kicad_pro` supplies supported board
-rules and exact net-class assignments. Existing traces and vias stay in
-the KiCad source. The import checks the numbered pad net assignments
-against the schematic and reports conversions that need review.
+- A PCB alone supplies its physical components, pad-to-signal mapping,
+  placement and nets. No schematic is synthesized. The default retains
+  the routed board.
+- A schematic alone uses the embedded symbols of a `.kicad_sch`, or the
+  matching `<root>-cache.lib` next to a KiCad 4/5 `.sch`. Keep referenced
+  sheets at their relative paths. Each instance becomes its own page.
+  Sheet pins and hierarchical labels connect parent and child. Local labels
+  keep their sheet scope. Global labels and power symbols span pages.
+  Set `create_board: false` for just the schematic.
+- With both files the importer checks physical pin assignments against
+  the schematic. It rejects disagreements and ambiguous assignments.
+  The default starts a fresh routing run from placement and pours.
+
+| `kicad_routing` | Kept from the board |
+| --- | --- |
+| `preserve` | Placement, tracks, vias and copper zone outlines |
+| `reroute` | Placement and copper zone outlines |
+| `placement` | Placement only, including footprint copper |
+
+All three keep the board outline, supported keepouts, mask and paste
+polygons, layer count, thickness and supported rules. A sibling
+`.kicad_pro` supplies rules and exact net-class assignments. Older files
+can supply setup and net classes directly. Verify the resulting rules,
+especially annular rings inferred from the legacy minimum via and drill
+diameters. Use `planes_rebuild` before measuring connectivity after reopening.
+Native plane fills can differ from KiCad. Curved tracks are segmented.
+A KiCad run crossing a pad can require a split and an internal anchor link
+to represent the same connection in LibrePCB.
+
+Inspect `board_get.net_ties` for each declared group, participating pad
+UUIDs, nets and verified physical contacts. A local connection leaves
+the circuit nets separate. A missing bridge keeps its copper blocked.
+Review warnings, `netlist`, `erc_run` and `drc_run` before routing. Buses,
+alternate schematic bodies and multiple outer board contours are unsupported.
+See the [Cheap FOCer 2 check](benchmarks/cheap-focer-2/README.md)
+for a complete input example.
 
 1. Use `library_list`, then `library_install` for missing official libraries
    (for example `{"libraries":["LibrePCB Base"]}`), or `library_rescan`

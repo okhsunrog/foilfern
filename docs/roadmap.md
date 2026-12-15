@@ -132,15 +132,20 @@ Keep point-to-point repairs exact and count connectivity after reopening.
   geometry. [Cheap FOCer 2](benchmarks/cheap-focer-2/README.md) closed
   378/395 with zero new errors, warnings or drill-to-land overlaps. The
   independent trial measured engines and required a board-only adapter.
-- [ ] Import KiCad placement and connectivity from the PCB alone when
+- [x] Import KiCad placement and connectivity from the PCB alone when
   schematic import is unavailable. Validate both faces, plated slots,
   existing copper groups, and pad-level net-tie permissions. Keep
   unrelated copper and vias outside net ties. Never merge entire nets
   to model a local bridge.
-- [ ] Retain the six recovered net-tie connections without losing the
+- [x] Import the original eight legacy sheets with repeated sheet instance
+  resolution, local port names and multi-unit components. Match the
+  independently imported circuit against all 539 assigned sites. Preserve
+  the original routes in a separate control before measuring rerouting.
+- [x] Retain the six recovered net-tie connections without losing the
   temperature signal seen in the adapter diagnostic. Keep the initial
-  result as the independent baseline. Use another unseen design for a
-  future paired agent comparison.
+  result as the independent baseline. The first native replay leaves
+  nine opens, including no net-tie or temperature connections.
+- [ ] Use another unseen design for a future paired agent comparison.
 
 ## Schematic composition follow-ups
 

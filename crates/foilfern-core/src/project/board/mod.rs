@@ -46,6 +46,7 @@ pub(crate) mod keyed_map;
 mod model_coverage;
 mod net_segment;
 mod net_segment_splitter;
+pub mod net_tie;
 mod pad_data;
 mod physical_geometry;
 mod pick_place_generator;

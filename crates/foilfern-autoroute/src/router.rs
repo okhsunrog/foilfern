@@ -408,7 +408,30 @@ impl<'p> Router<'p> {
             .iter()
             .map(|net| nm(r.guarded(r.clearance_of(net))))
             .collect();
-        let items = Items::new(outline, items, clearances, nm(r.guarded(r.clearance)));
+        let mut items = Items::new(outline, items, clearances, nm(r.guarded(r.clearance)));
+        for (&index, members) in &problem.tie_pads {
+            let Some(o) = problem.obstacles.get(index) else {
+                continue;
+            };
+            if o.net.is_some() || members.len() < 2 {
+                continue;
+            }
+            let (core, radius) = core_of(&o.shape);
+            let sites: Vec<_> = members
+                .iter()
+                .filter_map(|id| {
+                    let t = problem.terminals.get(id.0)?;
+                    let point = P::from(t.position);
+                    (problem.pad_terminals.contains(id)
+                        && bits_of(&t.layers) & bits_of(&o.layers) != 0
+                        && core.distance_to_segment(point, point) <= radius)
+                        .then_some((net_index(&t.net), point))
+                })
+                .collect();
+            if sites.len() == members.len() && sites.iter().any(|p| p.0 != sites[0].0) {
+                items.register_tie(edge_count + index, sites);
+            }
+        }
 
         // Air wires.
         let mut wires = Vec::new();

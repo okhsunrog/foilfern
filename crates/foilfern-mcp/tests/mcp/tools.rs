@@ -876,6 +876,7 @@ fn workspace_library_tools() {
             eagle_board: None,
             kicad_schematic: None,
             kicad_board: None,
+            kicad_routing: None,
         },
     )
     .unwrap();
@@ -921,6 +922,7 @@ fn workspace_library_tools() {
             eagle_board: None,
             kicad_schematic: None,
             kicad_board: None,
+            kicad_routing: None,
         },
     )
     .unwrap_err();

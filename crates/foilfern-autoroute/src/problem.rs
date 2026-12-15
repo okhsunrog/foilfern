@@ -360,6 +360,9 @@ pub struct RoutingProblem {
     /// The same envelope guarantee for pads represented by obstacle
     /// indices, in particular unconnected pads beside fine-pitch signals.
     pub exact_pad_obstacles: BTreeSet<usize>,
+    /// Static bridge obstacles keyed by index. Only the listed pad sites
+    /// may launch across their own side of the bridge.
+    pub tie_pads: BTreeMap<usize, Vec<TerminalId>>,
     /// Pairs joined by fixed, already routed copper. Either end can be used
     /// when attaching to that connected component. Callers must also supply
     /// the copper geometry as obstacles. These links survive every rip-up.

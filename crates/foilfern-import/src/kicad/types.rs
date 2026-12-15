@@ -1611,8 +1611,8 @@ impl KiCadFootprint {
                 "zone" => obj.zones.push(KiCadZone::parse(child, log)?),
                 "pad" => obj.pads.push(KiCadFootprintPad::parse(child, log)?),
                 "group" => {}
-                "uuid" | "tstamp" | "at" | "path" | "sheetname" | "sheetfile" | "units"
-                | "locked" => {}
+                "uuid" | "tstamp" | "tedit" | "at" | "path" | "sheetname" | "sheetfile"
+                | "units" | "locked" => {}
                 "duplicate_pad_numbers_are_jumpers" if opt_value(child, "@0")? == Some("no") => {}
                 "embedded_fonts" => {} // New in KiCad v9, ignoring for now.
                 "model" => {

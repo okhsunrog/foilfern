@@ -31,6 +31,11 @@ use super::project_board::{BoardSource, PadNets};
 use super::types::{KiCadProperty, KiCadSymbol, KiCadSymbolGate, text_alignment};
 use super::{Error, KiCadLibraryConverter, KiCadTypeConverter, NoImportedElements, Result};
 
+mod connectivity;
+mod hierarchy;
+mod legacy;
+use connectivity::Name;
+
 pub(super) fn invalid(message: impl Into<String>) -> Error {
     Error::ProjectImport(message.into())
 }
@@ -56,11 +61,21 @@ pub(super) fn point(node: &SExpression, path: &str) -> Result<Point> {
 }
 
 pub(super) fn property<'a>(node: &'a SExpression, key: &str) -> Option<&'a str> {
-    node.children_named("property").find_map(|property| {
-        (property.child("@0")?.value().ok()? == key)
-            .then(|| property.child("@1")?.value().ok())
-            .flatten()
-    })
+    node.children_named("property")
+        .find_map(|property| {
+            (property.child("@0")?.value().ok()? == key)
+                .then(|| property.child("@1")?.value().ok())
+                .flatten()
+        })
+        .or_else(|| {
+            node.children_named("fp_text").find_map(|field| {
+                if field.child("@0")?.value().ok()?.eq_ignore_ascii_case(key) {
+                    field.child("@1")?.value().ok()
+                } else {
+                    None
+                }
+            })
+        })
 }
 
 pub(super) fn angle(node: &SExpression, path: &str) -> Result<Angle> {
@@ -74,27 +89,37 @@ pub(super) fn angle(node: &SExpression, path: &str) -> Result<Angle> {
     )?)
 }
 
+/// Copper retained when creating a native board from KiCad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardRouting {
+    /// Keep tracks, vias and zone definitions.
+    Preserve,
+    /// Keep the pours but reroute the board.
+    Reroute,
+    /// Keep footprint copper, mask/paste and keepouts only.
+    Placement,
+}
+
 /// Parsed KiCad schematic ready for native project creation.
 pub struct KiCadProjectImport {
-    path: FilePath,
-    schematic: SExpression,
+    pages: Vec<hierarchy::Page>,
     board: Option<BoardSource>,
 }
 
 impl KiCadProjectImport {
     pub fn open(schematic: FilePath) -> Result<Self> {
-        let root = read_root(&schematic, "kicad_sch")?;
-        for item in ["sheet", "bus", "bus_entry", "hierarchical_label"] {
-            if root.child(item).is_some() {
-                return Err(invalid(format!(
-                    "KiCad schematic '{item}' is unsupported in this import."
-                )));
-            }
-        }
+        let pages = hierarchy::open(&schematic)?;
+        Ok(Self { pages, board: None })
+    }
+
+    /// Import a board as physical components and native nets. No schematic
+    /// symbols or invented electrical pin types are needed.
+    pub fn open_board(path: FilePath) -> Result<Self> {
+        let mut board = BoardSource::open(path)?;
+        board.routing = BoardRouting::Preserve;
         Ok(Self {
-            path: schematic,
-            schematic: root,
-            board: None,
+            pages: vec![],
+            board: Some(board),
         })
     }
 
@@ -104,119 +129,176 @@ impl KiCadProjectImport {
         Ok(self)
     }
 
+    pub fn with_routing(mut self, routing: BoardRouting) -> Result<Self> {
+        self.board
+            .as_mut()
+            .ok_or_else(|| invalid("A copper selection requires a KiCad board."))?
+            .routing = routing;
+        Ok(self)
+    }
+
     pub fn has_board(&self) -> bool {
         self.board.is_some()
     }
 
-    /// Imports the schematic, including its embedded symbols, as one sheet.
+    /// Import each sheet instance as a native page in a shared circuit.
     pub fn import(&self, project: &mut Project, log: &MessageLogger<'_>) -> Result<()> {
-        let mut converter = KiCadLibraryConverter::new(&NoImportedElements, Default::default());
-        let name = ElementName::new(ElementName::clean(self.path.basename()))?;
-        let sheet =
-            project.add_schematic(Schematic::new(Uuid::new_random(), name, "main"), None)?;
+        let mut converter = KiCadLibraryConverter::for_project(&NoImportedElements);
+        if self.pages.is_empty() {
+            let board = self
+                .board
+                .as_ref()
+                .ok_or(Error::Logic("missing board input"))?;
+            board.import_nets(project, log)?;
+            return board.import(
+                project,
+                &mut converter,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                log,
+            );
+        };
         let mut library = BTreeMap::new();
-        for node in self
-            .schematic
-            .required_child("lib_symbols")?
-            .children_named("symbol")
-        {
-            let original = node.required_child("@0")?.value()?.to_owned();
-            let mut symbol = KiCadSymbol::parse(node, log)?;
-            if node.child("power").is_some()
-                || property(node, "Reference").is_some_and(|name| name.starts_with('#'))
-            {
-                symbol.on_board = false;
-            }
-            symbol.name = original.rsplit(':').next().unwrap_or(&original).to_owned();
-            let gates = merge_symbol_gates(&symbol.gates, &symbol.name);
-            let keys: Vec<_> = gates
-                .iter()
-                .map(|gate| format!("KiCadProject::{original}::{}", gate.index))
-                .collect();
-            let mut lib_symbols = Vec::new();
-            for (gate, key) in gates.iter().zip(&keys) {
-                let lib = converter.create_symbol(&self.path, &symbol, gate, key, log)?;
-                lib_symbols.push(lib.metadata().uuid());
-                project.add_library_symbol(lib)?;
-            }
-            let key = format!("KiCadProject::{original}");
-            let component =
-                converter.create_component(&self.path, &symbol, &gates, &key, &keys, log)?;
-            let imported = ImportedSymbol {
-                uuid: component.metadata().uuid(),
-                power: node.child("power").is_some() && original != "power:PWR_FLAG",
-                gates: gates.into_iter().zip(lib_symbols).collect(),
-                definition: symbol,
-                key,
-            };
-            project.add_library_component(component)?;
-            library.insert(original, imported);
-        }
-        let mut graph = WireGraph::default();
+        let mut graphs = Vec::new();
         let mut instances = BTreeMap::new();
-        for node in self.schematic.children_named("symbol") {
-            let id = node.required_child("lib_id/@0")?.value()?;
-            let lib = library
-                .get(id)
-                .ok_or_else(|| invalid(format!("Missing embedded KiCad symbol {id}.")))?;
-            import_instance(project, sheet, node, lib, &mut instances, &mut graph, log)?;
+        for (page_index, page) in self.pages.iter().enumerate() {
+            let root = &page.root;
+            let name = ElementName::new(ElementName::clean(&page.name))?;
+            let dir = if page_index == 0 {
+                "main".to_owned()
+            } else {
+                format!("sheet-{}", page_index + 1)
+            };
+            let sheet =
+                project.add_schematic(Schematic::new(Uuid::new_random(), name, &dir), None)?;
+            for node in root.required_child("lib_symbols")?.children_named("symbol") {
+                let original = node.required_child("@0")?.value()?.to_owned();
+                if library.contains_key(&original) {
+                    continue;
+                }
+                let mut symbol = KiCadSymbol::parse(node, log)?;
+                if node.child("power").is_some()
+                    || property(node, "Reference").is_some_and(|name| name.starts_with('#'))
+                {
+                    symbol.on_board = false;
+                }
+                symbol.name = original.rsplit(':').next().unwrap_or(&original).to_owned();
+                let mut gates = merge_symbol_gates(&symbol.gates, &symbol.name);
+                unique_unit_signals(&mut gates);
+                let keys: Vec<_> = gates
+                    .iter()
+                    .map(|gate| format!("KiCadProject::{original}::{}", gate.index))
+                    .collect();
+                let mut lib_symbols = Vec::new();
+                for (gate, key) in gates.iter().zip(&keys) {
+                    let lib = converter.create_symbol(&page.path, &symbol, gate, key, log)?;
+                    lib_symbols.push(lib.metadata().uuid());
+                    project.add_library_symbol(lib)?;
+                }
+                let key = format!("KiCadProject::{original}");
+                let component =
+                    converter.create_component(&page.path, &symbol, &gates, &key, &keys, log)?;
+                let imported = ImportedSymbol {
+                    uuid: component.metadata().uuid(),
+                    legacy_power: page.legacy,
+                    power: node.child("power").is_some()
+                        && original.rsplit(':').next() != Some("PWR_FLAG"),
+                    gates: gates.into_iter().zip(lib_symbols).collect(),
+                    definition: symbol,
+                    key,
+                };
+                project.add_library_component(component)?;
+                library.insert(original, imported);
+            }
+            let mut graph = WireGraph::default();
+            for node in root.children_named("symbol") {
+                let id = node.required_child("lib_id/@0")?.value()?;
+                let lib = library
+                    .get(id)
+                    .ok_or_else(|| invalid(format!("Missing embedded KiCad symbol {id}.")))?;
+                import_instance(project, sheet, node, lib, &mut instances, &mut graph, log)?;
+            }
+            graph.read_wires(root, page_index, &page.children)?;
+            import_sheet_artwork(project, sheet, root)?;
+            for node in root.children_named("rectangle") {
+                let width = node
+                    .child("stroke/width/@0")
+                    .map_or(Ok(0.0), f64::from_sexpression)?;
+                let polygon = Polygon::new(
+                    Uuid::new_random(),
+                    Layer::SCHEMATIC_DOCUMENTATION,
+                    UnsignedLength::new(Length::from_mm(if width == 0.0 {
+                        0.1524
+                    } else {
+                        width
+                    })?)?,
+                    node.child("fill/type/@0")
+                        .is_some_and(|value| value.value() == Ok("color")),
+                    false,
+                    Path::rect(point(node, "start")?, point(node, "end")?),
+                );
+                project.apply(Mutation::Schematic(SchematicMutation::AddPolygon {
+                    schematic: sheet,
+                    polygon,
+                }))?;
+            }
+            for (index, node) in root.children_named("image").enumerate() {
+                let image = import_image(project, &dir, node, index)?;
+                project.apply(Mutation::Schematic(SchematicMutation::AddImage {
+                    schematic: sheet,
+                    image,
+                }))?;
+            }
+            for node in root.children_named("text") {
+                let value = node.required_child("@0")?.value()?;
+                let size = node
+                    .child("effects/font/size/@1")
+                    .map_or(Ok(1.27), f64::from_sexpression)?;
+                let text = Text::new(
+                    Uuid::new_random(),
+                    Layer::SCHEMATIC_DOCUMENTATION,
+                    value,
+                    point(node, "at")?,
+                    angle(node, "at/@2")?,
+                    project_text_height(size)?,
+                    text_alignment(node),
+                    false,
+                );
+                project.apply(Mutation::Schematic(SchematicMutation::AddText {
+                    schematic: sheet,
+                    text,
+                }))?;
+            }
+            graphs.push((sheet, graph));
         }
-        graph.read_wires(&self.schematic)?;
         let (pad_nets, net_classes) = match &self.board {
             Some(board) => (board.pad_nets()?, board.net_classes(project, log)?),
             None => (BTreeMap::new(), BTreeMap::new()),
         };
-        graph.import(project, sheet, &pad_nets, &net_classes)?;
-        let schematic = project
-            .schematic(sheet)
-            .ok_or(Error::Logic("imported sheet missing"))?;
-        let appearance = serde_json::to_vec(&graph.appearance)
-            .map_err(|err| invalid(format!("Cannot store imported sheet appearance: {err}")))?;
-        project.replace_asset(&ImportAppearance::asset_path(schematic), Some(&appearance))?;
-        for node in self.schematic.children_named("rectangle") {
-            let width = node
-                .child("stroke/width/@0")
-                .map_or(Ok(0.0), f64::from_sexpression)?;
-            let polygon = Polygon::new(
-                Uuid::new_random(),
-                Layer::SCHEMATIC_DOCUMENTATION,
-                UnsignedLength::new(Length::from_mm(if width == 0.0 { 0.1524 } else { width })?)?,
-                node.child("fill/type/@0")
-                    .is_some_and(|value| value.value() == Ok("color")),
-                false,
-                Path::rect(point(node, "start")?, point(node, "end")?),
-            );
-            project.apply(Mutation::Schematic(SchematicMutation::AddPolygon {
-                schematic: sheet,
-                polygon,
-            }))?;
-        }
-        for (index, node) in self.schematic.children_named("image").enumerate() {
-            let image = import_image(project, node, index)?;
-            project.apply(Mutation::Schematic(SchematicMutation::AddImage {
-                schematic: sheet,
-                image,
-            }))?;
-        }
-        for node in self.schematic.children_named("text") {
-            let value = node.required_child("@0")?.value()?;
-            let size = node
-                .child("effects/font/size/@1")
-                .map_or(Ok(1.27), f64::from_sexpression)?;
-            let text = Text::new(
-                Uuid::new_random(),
-                Layer::SCHEMATIC_DOCUMENTATION,
-                value,
-                point(node, "at")?,
-                angle(node, "at/@2")?,
-                project_text_height(size)?,
-                text_alignment(node),
-                false,
-            );
-            project.apply(Mutation::Schematic(SchematicMutation::AddText {
-                schematic: sheet,
-                text,
-            }))?;
+        connectivity::connect(project, &self.pages, &graphs, &pad_nets, &net_classes)?;
+        for (sheet, mut graph) in graphs {
+            let schematic = project
+                .schematic(sheet)
+                .ok_or(Error::Logic("imported sheet missing"))?;
+            for segment in schematic.net_segments().values() {
+                let net = project
+                    .circuit()
+                    .net_signal(segment.net())
+                    .ok_or(Error::Logic("imported net missing"))?;
+                for label in segment.labels().keys() {
+                    if let Some(caption) = graph.captions.remove(label) {
+                        graph.appearance.set_label_caption(
+                            *label,
+                            segment.net().0,
+                            net.name().as_str(),
+                            caption,
+                        );
+                    }
+                }
+            }
+            let appearance = serde_json::to_vec(&graph.appearance)
+                .map_err(|err| invalid(format!("Cannot store imported sheet appearance: {err}")))?;
+            project.replace_asset(&ImportAppearance::asset_path(schematic), Some(&appearance))?;
         }
         if let Some(board) = &self.board {
             board.import(project, &mut converter, &library, &instances, log)?;
@@ -225,7 +307,90 @@ impl KiCadProjectImport {
     }
 }
 
-fn import_image(project: &Project, node: &SExpression, index: usize) -> Result<Image> {
+// Two units may have pins named "+" and "-" with different pad
+// numbers. The component signal table is shared across all units.
+fn unique_unit_signals(gates: &mut [KiCadSymbolGate]) {
+    if gates.len() < 2 {
+        return;
+    }
+    let mut previous = BTreeSet::new();
+    for gate in gates {
+        let names = KiCadTypeConverter::convert_symbol_pin_names(&gate.pins);
+        for (pin, (name, _)) in gate.pins.iter_mut().zip(names) {
+            if !name.is_empty() && previous.contains(&name) {
+                pin.name = format!("{}_{}", name, pin.number);
+            }
+        }
+        previous.extend(
+            KiCadTypeConverter::convert_symbol_pin_names(&gate.pins)
+                .into_iter()
+                .map(|(name, _)| name),
+        );
+    }
+}
+
+fn import_sheet_artwork(
+    project: &mut Project,
+    sheet: SchematicId,
+    root: &SExpression,
+) -> Result<()> {
+    for node in root
+        .children_named("sheet")
+        .chain(root.children_named("polyline"))
+    {
+        let path = if node.name()? == "sheet" {
+            let from = point(node, "at")?;
+            if let Some(name) = property(node, "Sheetname").or_else(|| property(node, "Sheet name"))
+            {
+                let text = Text::new(
+                    Uuid::new_random(),
+                    Layer::SCHEMATIC_DOCUMENTATION,
+                    name,
+                    from + Point::from_nm(0, 1_000_000),
+                    Angle::DEG0,
+                    project_text_height(1.27)?,
+                    text_alignment(node),
+                    false,
+                );
+                project.apply(Mutation::Schematic(SchematicMutation::AddText {
+                    schematic: sheet,
+                    text,
+                }))?;
+            }
+            Path::rect(from, from + point(node, "size")?)
+        } else {
+            Path::new(
+                node.required_child("pts")?
+                    .children_named("xy")
+                    .map(|xy| {
+                        Ok(foilfern_core::geometry::Vertex::at(Point::from_mm(
+                            xy.child_value("@0")?,
+                            -xy.child_value::<f64>("@1")?,
+                        )?))
+                    })
+                    .collect::<Result<_>>()?,
+            )
+        };
+        let width = node
+            .child("stroke/width/@0")
+            .map_or(Ok(0.1524), f64::from_sexpression)?;
+        let polygon = Polygon::new(
+            Uuid::new_random(),
+            Layer::SCHEMATIC_DOCUMENTATION,
+            UnsignedLength::new(Length::from_mm(width)?)?,
+            false,
+            false,
+            path,
+        );
+        project.apply(Mutation::Schematic(SchematicMutation::AddPolygon {
+            schematic: sheet,
+            polygon,
+        }))?;
+    }
+    Ok(())
+}
+
+fn import_image(project: &Project, dir: &str, node: &SExpression, index: usize) -> Result<Image> {
     let encoded: String = node
         .required_child("data")?
         .children()
@@ -259,13 +424,14 @@ fn import_image(project: &Project, node: &SExpression, index: usize) -> Result<I
     let file = FileProofName::new(format!("image_{}.{extension}", index + 1))?;
     let root = project.directory();
     let mut directory = TransactionalDirectory::new(root.file_system().clone(), root.path());
-    directory.write(&format!("schematics/main/{}", file.as_str()), &bytes)?;
+    directory.write(&format!("schematics/{dir}/{}", file.as_str()), &bytes)?;
     Ok(Image::new(uuid, file, pos, rotation, width, height, None))
 }
 
 pub(super) struct ImportedSymbol {
-    uuid: Uuid,
-    power: bool,
+    pub uuid: Uuid,
+    pub power: bool,
+    pub legacy_power: bool,
     pub gates: Vec<(KiCadSymbolGate, Uuid)>,
     pub definition: KiCadSymbol,
     pub key: String,
@@ -484,11 +650,22 @@ fn import_instance(
         && !value.is_empty()
         && let Some(position) = power_pin
     {
+        // Before KiCad 8 the electrical name of a power symbol was
+        // its hidden pin, including when a rescue renamed the part.
+        let value = if lib.legacy_power {
+            gate.pins
+                .first()
+                .map(|p| p.name.as_str())
+                .filter(|s| !matches!(*s, "" | "~"))
+                .unwrap_or(value)
+        } else {
+            value
+        };
         graph
             .names
             .entry(position)
             .or_default()
-            .insert(value.to_owned());
+            .insert(Name::Global(value.to_owned()));
     }
     project.add_symbol(sheet, symbol)?;
     Ok(())
@@ -546,24 +723,65 @@ struct BoundPin {
 struct WireGraph {
     edges: BTreeMap<Point, BTreeSet<Point>>,
     pins: BTreeMap<Point, Vec<BoundPin>>,
-    names: BTreeMap<Point, BTreeSet<String>>,
+    names: BTreeMap<Point, BTreeSet<Name>>,
     labels: BTreeMap<Point, Vec<NetLabel>>,
+    captions: BTreeMap<Uuid, String>,
     no_connects: BTreeSet<Point>,
     appearance: ImportAppearance,
 }
 
 impl WireGraph {
-    fn read_wires(&mut self, sheet: &SExpression) -> Result<()> {
+    fn read_wires(&mut self, sheet: &SExpression, page: usize, children: &[usize]) -> Result<()> {
         let mut points: BTreeSet<_> = self.pins.keys().chain(self.names.keys()).copied().collect();
-        for tag in ["label", "global_label"] {
-            for label in sheet.children_named(tag) {
-                let pos = point(label, "at")?;
+        for (child, source) in children.iter().zip(sheet.children_named("sheet")) {
+            for pin in source.children_named("pin") {
+                let pos = point(pin, "at")?;
+                let name = pin.required_child("@0")?.value()?.to_owned();
                 self.names
                     .entry(pos)
                     .or_default()
-                    .insert(label.required_child("@0")?.value()?.to_owned());
+                    .insert(Name::Port(*child, name.clone()));
+                points.insert(pos);
+                // The text of a sheet port faces into its own frame.
+                let label = NetLabel::new(
+                    Uuid::new_random(),
+                    pos,
+                    angle(pin, "at/@2")? + Angle::DEG180,
+                    false,
+                );
+                let height = pin
+                    .child("effects/font/size/@1")
+                    .map_or(Ok(1.27), f64::from_sexpression)?;
+                let shape = pin.child("@1").and_then(|v| v.value().ok());
+                self.appearance.global_labels.insert(
+                    label.uuid(),
+                    GlobalLabel {
+                        input: matches!(shape, Some("input" | "bidirectional" | "tri_state")),
+                        output: matches!(shape, Some("output" | "bidirectional" | "tri_state")),
+                        height: Length::from_mm(height * 1.25)?,
+                    },
+                );
+                self.captions.insert(label.uuid(), name);
+                self.labels.entry(pos).or_default().push(label);
+            }
+        }
+        for tag in ["label", "global_label", "hierarchical_label"] {
+            for label in sheet.children_named(tag) {
+                let pos = point(label, "at")?;
+                let names = self.names.entry(pos).or_default();
+                let text = label.required_child("@0")?.value()?.to_owned();
+                names.insert(Name::Local(page, text.clone()));
+                match tag {
+                    "global_label" => {
+                        names.insert(Name::Global(text.clone()));
+                    }
+                    "hierarchical_label" => {
+                        names.insert(Name::Port(page, text.clone()));
+                    }
+                    _ => {}
+                }
                 let rotation = angle(label, "at/@2")?;
-                let style = if tag == "global_label" {
+                let style = if tag != "label" {
                     let shape = label.child("shape/@0").and_then(|n| n.value().ok());
                     let size = label
                         .child("effects/font/size/@1")
@@ -571,12 +789,19 @@ impl WireGraph {
                     Some(GlobalLabel {
                         input: matches!(shape, Some("input" | "bidirectional" | "tri_state")),
                         output: matches!(shape, Some("output" | "bidirectional" | "tri_state")),
-                        height: *project_text_height(size)?,
+                        height: if tag == "hierarchical_label" {
+                            Length::from_mm(size * 1.25)?
+                        } else {
+                            *project_text_height(size)?
+                        },
                     })
                 } else {
                     None
                 };
                 let native = NetLabel::new(Uuid::new_random(), pos, rotation, false);
+                if tag != "global_label" {
+                    self.captions.insert(native.uuid(), text);
+                }
                 if let Some(style) = style {
                     self.appearance.global_labels.insert(native.uuid(), style);
                 }
@@ -619,129 +844,6 @@ impl WireGraph {
                 }
                 previous = Some(pos);
             }
-        }
-        Ok(())
-    }
-
-    fn import(
-        &self,
-        project: &mut Project,
-        sheet: SchematicId,
-        pad_nets: &PadNets,
-        net_classes: &BTreeMap<String, NetClassId>,
-    ) -> Result<()> {
-        let existing_default = project
-            .circuit()
-            .net_class_by_name("default")
-            .or_else(|| project.circuit().net_class_by_name("Default"))
-            .map(|(id, _)| id);
-        let default = match existing_default {
-            Some(id) => id,
-            None => project.add_net_class(NetClass::new(
-                Uuid::new_random(),
-                ElementName::new("Default")?,
-            ))?,
-        };
-        let mut visited = BTreeSet::new();
-        let mut names = BTreeMap::new();
-        let mut unnamed_board_nets = BTreeSet::new();
-        for start in self
-            .edges
-            .keys()
-            .chain(self.pins.keys())
-            .chain(self.names.keys())
-        {
-            if visited.contains(start) {
-                continue;
-            }
-            let mut positions = BTreeSet::new();
-            let mut pending = vec![*start];
-            while let Some(pos) = pending.pop() {
-                if visited.insert(pos) {
-                    positions.insert(pos);
-                    pending.extend(self.edges.get(&pos).into_iter().flatten().copied());
-                }
-            }
-            let pins: Vec<_> = positions
-                .iter()
-                .flat_map(|pos| self.pins.get(pos).into_iter().flatten())
-                .collect();
-            let labels: BTreeSet<_> = positions
-                .iter()
-                .flat_map(|pos| self.names.get(pos).into_iter().flatten())
-                .collect();
-            let has_wire = self.edges.contains_key(start);
-            if !has_wire
-                && pins.len() <= 1
-                && (labels.is_empty() || self.no_connects.contains(start))
-            {
-                continue;
-            }
-            if labels.len() > 1 {
-                return Err(invalid(format!(
-                    "KiCad wire group contains conflicting names {labels:?} at {start:?}."
-                )));
-            }
-            let board_names: BTreeSet<_> = pins
-                .iter()
-                .flat_map(|pin| {
-                    pin.numbers
-                        .iter()
-                        .filter_map(|number| pad_nets.get(&(pin.reference.clone(), number.clone())))
-                })
-                .collect();
-            if board_names.len() > 1 {
-                return Err(invalid(format!(
-                    "KiCad schematic and board disagree on nets {board_names:?} at {start:?}."
-                )));
-            }
-            let name = if let Some(name) = board_names.first() {
-                if labels.is_empty() && names.contains_key(*name)
-                    || unnamed_board_nets.contains(*name)
-                {
-                    return Err(invalid(format!(
-                        "KiCad board net '{name}' joins disconnected unnamed schematic wires."
-                    )));
-                }
-                if labels.is_empty() {
-                    unnamed_board_nets.insert((*name).clone());
-                } else if !labels.contains(name) {
-                    return Err(invalid(format!(
-                        "KiCad board net '{name}' differs from schematic label {labels:?}."
-                    )));
-                }
-                (*name).clone()
-            } else if let Some(name) = labels.first() {
-                (*name).clone()
-            } else if let Some(pin) = pins.first() {
-                format!("Net-({}-{})", pin.reference, pin.numbers.join(","))
-            } else {
-                format!("N${}", names.len() + 1)
-            };
-            let net = if let Some(net) = names.get(&name) {
-                *net
-            } else {
-                let native_name = KiCadTypeConverter::convert_circuit_identifier(&name);
-                if project
-                    .circuit()
-                    .net_signal_by_name(native_name.as_str())
-                    .is_some()
-                {
-                    return Err(invalid(format!(
-                        "KiCad net '{name}' collides with '{native_name}'."
-                    )));
-                }
-                let class = net_classes.get(&name).copied().unwrap_or(default);
-                let net = project.add_net_signal(NetSignal::new(
-                    Uuid::new_random(),
-                    class,
-                    native_name,
-                    labels.is_empty(),
-                ))?;
-                names.insert(name, net);
-                net
-            };
-            self.add_segment(project, sheet, net, &positions)?;
         }
         Ok(())
     }
@@ -831,7 +933,7 @@ fn wire(from: NetLineAnchor, to: NetLineAnchor) -> NetLine {
     )
 }
 
-fn on_segment(p: Point, a: Point, b: Point) -> bool {
+pub(super) fn on_segment(p: Point, a: Point, b: Point) -> bool {
     let x = |p: Point| i128::from(p.x.to_nm());
     let y = |p: Point| i128::from(p.y.to_nm());
     (x(a).min(x(b))..=x(a).max(x(b))).contains(&x(p))

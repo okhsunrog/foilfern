@@ -269,10 +269,11 @@ the next task merely because their last paragraph once said "next".
   model mutations. Preview uses detached state, not live apply-and-undo.
 - **Libraries and import:** SQLite workspace index, official-library installation,
   project library management, library element editors/checks, EAGLE library and
-  project import, and KiCad library import. MCP also imports flat KiCad schematics
-  and board placement/outline/zones/supported rules for rerouting. Full routed
-  KiCad PCB and hierarchical schematic import remain outside that contract.
-  The flat schematic import preserves instance field orientation and alignment,
+  project import, and KiCad library import. MCP imports a standalone KiCad PCB
+  or a schematic with optional board matching. It supports legacy cache-backed
+  and modern embedded symbols, hierarchical pages, local net ties and
+  [three copper choices](mcp-board-workflow.md). The schematic import
+  preserves instance field orientation and alignment,
   pin legends and their sizes, global label outlines, DNP and no-connect marks
   in Foilfern renders. Imported bitmap images are included in MCP PNG previews.
 - **Desktop:** Slint schematic/board editors, tool FSMs, dialogs, library tabs,
@@ -347,6 +348,9 @@ non-connectivity counters and per-net regression gates retain their scope. See
   Foilfern reached 378/395 on the common empty-board control. A separate
   net-tie adapter experiment reached 383/395. This result used the
   release router directly, outside the schematic import workflow.
+  The subsequent native replay with verified net ties reached 386/395
+  in independent KiCad DRC. The same check on the imported author's
+  layout found zero open nets. See the replay for remaining DRC findings.
 
 - The [router comparison](benchmarks/compact-charger/router-comparison.md)
   separates the two Backplane paths, checks tscircuit output and tracks

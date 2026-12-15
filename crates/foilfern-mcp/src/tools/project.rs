@@ -35,6 +35,23 @@ pub struct WorkspacePathArgs {
 }
 
 /// Arguments of `project_create`.
+#[derive(Debug, Clone, Copy, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KiCadRouting {
+    Preserve,
+    Reroute,
+    Placement,
+}
+impl From<KiCadRouting> for foilfern_import::kicad::BoardRouting {
+    fn from(choice: KiCadRouting) -> Self {
+        match choice {
+            KiCadRouting::Preserve => Self::Preserve,
+            KiCadRouting::Reroute => Self::Reroute,
+            KiCadRouting::Placement => Self::Placement,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectCreateArgs {
@@ -71,9 +88,13 @@ pub struct ProjectCreateArgs {
     pub eagle_board: Option<String>,
     /// Import a KiCad schematic (`*.kicad_sch`) and its embedded symbols.
     pub kicad_schematic: Option<String>,
-    /// With `kicad_schematic`, import PCB placement, outline, zones and
-    /// supported rules for a fresh routing run.
+    /// Import a KiCad PCB directly or alongside its schematic. A board
+    /// alone supplies its component and pad nets without inventing a schematic.
     pub kicad_board: Option<String>,
+    /// preserve keeps copper, reroute drops tracks and vias, placement also
+    /// drops copper pours. Defaults to preserve for a PCB alone and reroute
+    /// with a schematic.
+    pub kicad_routing: Option<KiCadRouting>,
 }
 
 fn default_true() -> bool {
@@ -109,7 +130,7 @@ pub struct ProjectCloseArgs {
 /// `server_info`.
 pub fn server_info(session: &Session) -> ToolResult<ToolOutput> {
     // Increment when callers need to distinguish changes in the tool contract.
-    const API_CAPABILITY_VERSION: u32 = 83;
+    const API_CAPABILITY_VERSION: u32 = 84;
     let commit = env!("FOILFERN_SOURCE_COMMIT");
     let source_state = env!("FOILFERN_TRACKED_SOURCE_STATE");
     let cargo_profile = env!("FOILFERN_CARGO_PROFILE");
@@ -270,6 +291,9 @@ enum ProjectImport {
 fn open_project_import(
     args: &ProjectCreateArgs,
 ) -> ToolResult<(Option<ProjectImport>, Vec<String>)> {
+    if args.kicad_routing.is_some() && args.kicad_board.is_none() {
+        return Err(ToolError::invalid("kicad_routing requires kicad_board."));
+    }
     if let Some(schematic) = &args.kicad_schematic {
         if args.eagle_schematic.is_some() || args.eagle_board.is_some() {
             return Err(ToolError::invalid("Select one project import format."));
@@ -278,12 +302,24 @@ fn open_project_import(
         if let Some(board) = &args.kicad_board {
             import = import.with_board(absolute_path(board)?)?;
         }
+        let import = if let Some(mode) = args.kicad_routing {
+            import.with_routing(mode.into())?
+        } else {
+            import
+        };
         return Ok((Some(ProjectImport::KiCad(Box::new(import))), Vec::new()));
     }
-    if args.kicad_board.is_some() {
-        return Err(ToolError::invalid(
-            "kicad_board needs kicad_schematic as well.",
-        ));
+    if let Some(board) = &args.kicad_board {
+        if args.eagle_schematic.is_some() || args.eagle_board.is_some() {
+            return Err(ToolError::invalid("Select one project import format."));
+        }
+        let import = KiCadProjectImport::open_board(absolute_path(board)?)?;
+        let import = if let Some(mode) = args.kicad_routing {
+            import.with_routing(mode.into())?
+        } else {
+            import
+        };
+        return Ok((Some(ProjectImport::KiCad(Box::new(import))), Vec::new()));
     }
     let Some(sch) = &args.eagle_schematic else {
         if args.eagle_board.is_some() {

@@ -410,7 +410,7 @@ impl FoilfernMcp {
                        and open it. With eagle_schematic (and eagle_board), an EAGLE project \
                        is imported instead (pages, board, nets, library elements). \
                        With kicad_schematic, import a KiCad schematic with embedded symbols. \
-                       Add kicad_board to import its PCB setup for rerouting."
+                       Use kicad_board on its own or with the schematic for PCB import."
     )]
     async fn project_create(
         &self,
@@ -426,6 +426,7 @@ impl FoilfernMcp {
             eagle_board: args.eagle_board.clone(),
             kicad_schematic: args.kicad_schematic.clone(),
             kicad_board: args.kicad_board.clone(),
+            kicad_routing: args.kicad_routing,
         };
         match self.ask_host(move |h| h.create_project(&request)).await {
             Ok(HostDecision::Allow) => self.run(move |s| project::project_create(s, args)).await,

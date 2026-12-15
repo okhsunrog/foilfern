@@ -133,6 +133,7 @@ fn design_rc_circuit_with_populated_library() {
             eagle_board: None,
             kicad_schematic: None,
             kicad_board: None,
+            kicad_routing: None,
         },
     )
     .unwrap();
