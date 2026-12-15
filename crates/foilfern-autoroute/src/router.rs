@@ -376,6 +376,7 @@ impl<'p> Router<'p> {
                 route: None,
             });
         }
+        let terminal_start = items.len();
         for (i, t) in problem.terminals.iter().enumerate() {
             let (core, radius) = core_of(&t.shape);
             let pad = t.clearance.unwrap_or_default();
@@ -415,6 +416,7 @@ impl<'p> Router<'p> {
             .map(|net| nm(r.guarded(r.clearance_of(net))))
             .collect();
         let mut items = Items::new(outline, items, clearances, nm(r.guarded(r.clearance)));
+        items.register_diagonals(problem, terminal_start);
         for (&index, members) in &problem.tie_pads {
             let Some(o) = problem.obstacles.get(index) else {
                 continue;

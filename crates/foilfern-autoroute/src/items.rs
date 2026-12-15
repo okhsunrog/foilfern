@@ -23,6 +23,8 @@ use rstar::{AABB, RTree, RTreeObject};
 
 use crate::geometry::{Core, P};
 
+mod diagonal;
+
 /// Identifier of a committed route.
 pub(crate) type RouteId = usize;
 
@@ -137,6 +139,7 @@ pub(crate) struct Items {
     board_clearance: f64,
     outline: Vec<Vec<P>>,
     tie_pads: std::collections::BTreeMap<usize, Vec<(u32, P)>>,
+    diagonal: diagonal::Lanes,
 }
 
 impl Items {
@@ -160,6 +163,7 @@ impl Items {
             items: static_items,
             tree: RTree::bulk_load(entries),
             tie_pads: Default::default(),
+            diagonal: Default::default(),
             max_keep,
             clearances,
             board_clearance,
@@ -289,7 +293,10 @@ impl Items {
             let Some(keep) = item.trace_keep(clearance) else {
                 continue;
             };
-            if !item.trace_clear(a, b, keep + half_width) && !self.tie_lead(index, net, a, b) {
+            if !item.trace_clear(a, b, keep + half_width)
+                && !self.diagonal_clear(index, net, a, b, keep + half_width)
+                && !self.tie_lead(index, net, a, b)
+            {
                 match item.route {
                     None => return Err(Violation::Static(Some(index))),
                     Some(route) => {

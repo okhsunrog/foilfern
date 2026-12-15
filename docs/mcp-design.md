@@ -1588,6 +1588,17 @@ when a [bounded reverse probe](mcp-routing-reliability.md#early-detection-of-iso
 proves that every destination is isolated on the current grid. No option
 is needed. The optional `detour_search` distance-field retry is separate.
 
+For a 45° footprint, adjacent rectangular surface pads can use a
+separating axis in the footprint frame. Both launches must remain on
+their respective sides of the pin centerlines. The default uses the
+exact stored spacing. Opt in with `fit_pad_pitch:true` only for known
+coordinate round trips. It can recover the end-to-end pitch of a row
+of at least four pads when it divides exactly in nanometers, no center
+deviates by more than 1 nm, and the affected intervals differ by at
+most 1 nm. The candidate reports `routing.fitted_pad_spacings`. Check
+the original dimensions before accepting. Pad positions and trace
+widths stay unchanged. DRC checks the full board at the original positions.
+
 With both `pad_escape` and `detour_search` enabled, a lower tier treats
 generated critical routes as fixed obstacles during rip-up search. On
 multilayer boards one blocked signal may trigger an isolated path probe

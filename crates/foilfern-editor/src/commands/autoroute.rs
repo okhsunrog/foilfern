@@ -50,6 +50,7 @@ use crate::editor::{Command, Transaction};
 use crate::error::{Error, Result};
 use foilfern_core::project::board_requirements::{Check, Requirements, Severity};
 
+mod diagonal;
 mod rules;
 
 /// Safety margin added to all clearances of the routing problem (10 µm).
@@ -146,6 +147,10 @@ pub struct Autoroute {
     /// comparison can try it after retaining the original candidate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimize_vias: Option<bool>,
+    /// Recover a uniform pitch on diagonal rows from end-to-end dimensions
+    /// if every center lies within one nanometer of the grid.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fit_pad_pitch: bool,
     /// Initial order within each priority tier; omitted keeps builtin defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<RoutingOrder>,
@@ -281,6 +286,9 @@ impl UnroutedAirWire {
 pub struct AutorouteResult {
     /// The board.
     pub board: BoardId,
+    /// Number of diagonal spacings adjusted during explicit row fitting.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fitted_pad_spacings: usize,
     /// Number of air wires given to the router.
     pub air_wires: usize,
     /// Number of routed connections.
@@ -526,6 +534,12 @@ impl Autoroute {
             .collect();
         Ok(AutorouteResult {
             board,
+            fitted_pad_spacings: extracted
+                .problem
+                .diagonal_pairs
+                .iter()
+                .filter(|p| p.fitted)
+                .count(),
             air_wires: result.stats.air_wires + links,
             routed: result.routes.len() + links,
             unrouted: failed_requests.len(),
@@ -1531,6 +1545,11 @@ fn extract_with_branches(
                     pad: *pad_uuid,
                 },
             );
+        }
+        if dev.rotation.to_micro_deg().rem_euclid(90_000_000) == 45_000_000
+            && let Some(device) = b.device(ComponentInstanceId(*device_uuid))
+        {
+            builder.diagonal_rows(p, device, options.fit_pad_pitch)?;
         }
         // A two-pin signal on one package can run straight through
         // it, without fanning around a neighboring, still-open pin.

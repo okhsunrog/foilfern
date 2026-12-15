@@ -69,6 +69,85 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn recovering_a_quantized_row_is_explicit_and_preserves_every_land() {
+    use foilfern_mcp::tools::board_edit;
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("diagonal.kicad_pcb");
+    let mut source = String::from(
+        r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 24 20) (layer "Edge.Cuts"))
+      (footprint "Test:Port" (layer "F.Cu") (at 14 6) (attr smd)
+        (property "Reference" "J1" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "D")))
+      (footprint "Test:Row" (layer "F.Cu") (at 8 12 45) (attr smd)
+        (property "Reference" "U1" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))"#,
+    );
+    for (n, y, net) in [
+        (1, "-0.6", "A"),
+        (2, "-0.199999", "D"),
+        (3, "0.2", "B"),
+        (4, "0.6", "C"),
+    ] {
+        source.push_str(&format!(
+            r#"
+            (pad "{n}" smd roundrect (at 0 {y} 45) (size 0.8 0.2) (roundrect_rratio 0.25)
+                (layers "F.Cu" "F.Mask") (net "{net}"))"#
+        ));
+    }
+    source.push_str("))");
+    fs::write(&pcb, source).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "row",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    board_edit::design_rules_set(
+        &mut session,
+        serde_json::from_value(json!({"min_copper_clearance":0.2})).unwrap(),
+    )
+    .unwrap();
+    let before = board(&session);
+    let route = |s: &mut Session, fit: bool, width: f64| {
+        routing::routing_prepare(
+            s,
+            serde_json::from_value(
+                json!({"trace_width":width,"grid_pitch":0.1,"fit_pad_pitch":fit}),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .result
+    };
+    let strict = route(&mut session, false, 0.2);
+    assert_eq!(strict["validation"]["after"]["unrouted"], 1);
+    let too_wide = route(&mut session, true, 0.202);
+    assert_eq!(too_wide["validation"]["after"]["unrouted"], 1);
+    let trial = route(&mut session, true, 0.2);
+    assert_eq!(trial["routing"]["fitted_pad_spacings"], 2, "{trial}");
+    assert_eq!(trial["validation"]["after"]["unrouted"], 0, "{trial}");
+    assert_eq!(trial["validation"]["new_error_count"], 0);
+    routing::routing_apply(
+        &mut session,
+        serde_json::from_value(json!({"candidate":trial["candidate"]})).unwrap(),
+    )
+    .unwrap();
+    reopen(&mut session, path);
+    let after = board(&session);
+    assert_eq!(before["devices"], after["devices"]);
+    assert_eq!(after["air_wires"], json!([]));
+    assert!(
+        after["traces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["width"] == 0.2)
+    );
+}
+
+#[test]
 fn single_sided_plated_mask_preserves_the_physical_face_and_expansion() {
     use foilfern_core::types::Layer;
     let dir = tempfile::tempdir().unwrap();

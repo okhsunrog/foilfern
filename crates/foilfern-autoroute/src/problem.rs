@@ -140,6 +140,20 @@ pub struct Terminal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TerminalId(pub usize);
 
+/// Adjacent surface pads on a diagonal row of one footprint. Only use
+/// rectangular or round-rect copper with known local dimensions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiagonalPair {
+    /// Distinct pad terminals in the same row.
+    pub pads: [TerminalId; 2],
+    /// Land sizes along the row in the footprint frame.
+    pub spans: [PositiveLength; 2],
+    /// Center spacing in that frame.
+    pub pitch: Length,
+    /// The caller explicitly requested recovery from a quantized row.
+    pub fitted: bool,
+}
+
 /// A connection to route.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Connection {
@@ -365,6 +379,8 @@ pub struct RoutingProblem {
     /// Pads whose flattened copper retains the true axis-aligned extrema.
     /// This permits an exact clearance proof using a separating axis.
     pub exact_pad_bounds: BTreeSet<TerminalId>,
+    /// Additional separation proofs for diagonal pin launches.
+    pub diagonal_pairs: Vec<DiagonalPair>,
     /// The same envelope guarantee for pads represented by obstacle
     /// indices, in particular unconnected pads beside fine-pitch signals.
     pub exact_pad_obstacles: BTreeSet<usize>,

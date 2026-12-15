@@ -693,6 +693,71 @@ fn single_layer_crossing_is_unroutable() {
 }
 
 #[test]
+fn diagonal_launch_uses_footprint_pitch_without_rounding_up_an_insufficient_gap() {
+    use foilfern_autoroute::DiagonalPair;
+    let mut p = RoutingProblem::new(
+        rect_outline(12., 12.),
+        two_layers(),
+        RoutingRules {
+            trace_width: pos(0.2),
+            clearance: mm(0.2),
+            copper_margin: mm(0.01),
+            grid_pitch: Some(pos(0.1)),
+            ..Default::default()
+        },
+    );
+    let land = |p: &mut RoutingProblem, n, shift: i64| {
+        let center = Point::from_nm(5_000_000 + shift, 5_000_000 + shift);
+        // 0.2 x 0.8 mm rectangle rotated by 45 degrees.
+        let vertices = [
+            (-100_000, -400_000),
+            (100_000, -400_000),
+            (100_000, 400_000),
+            (-100_000, 400_000),
+        ]
+        .map(|(x, y)| {
+            center
+                + Point::from_nm(
+                    ((x + y) as f64 * std::f64::consts::FRAC_1_SQRT_2).round() as i64,
+                    ((x - y) as f64 * std::f64::consts::FRAC_1_SQRT_2).round() as i64,
+                )
+        });
+        let t = p.add_terminal(Terminal {
+            net: net(n),
+            position: center,
+            shape: Shape::Polygon(vertices.to_vec()),
+            layers: LayerScope::single(Layer::TOP_COPPER),
+            clearance: None,
+        });
+        p.pad_terminals.insert(t);
+        t
+    };
+    let a = land(&mut p, 1, 0);
+    let b = land(&mut p, 2, 282842);
+    let target = smd(&mut p, net(1), 8.0, 2.0, 0.6, 0.6);
+    p.connect(a, target);
+    assert!(!route(&p).unwrap().is_complete());
+    p.diagonal_pairs.push(DiagonalPair {
+        pads: [a, b],
+        spans: [pos(0.2); 2],
+        pitch: mm(0.4),
+        fitted: false,
+    });
+    assert!(route(&p).unwrap().is_complete());
+    p.diagonal_pairs[0].pitch = Length::new(399_999);
+    assert!(!route(&p).unwrap().is_complete());
+    p.diagonal_pairs[0].pitch = mm(0.4);
+    p.rules.net_clearances.insert(net(2), Length::new(200_001));
+    assert!(!route(&p).unwrap().is_complete());
+    p.rules.net_clearances.clear();
+    p.diagonal_pairs[0].spans[1] = pos(0.01);
+    assert!(
+        !route(&p).unwrap().is_complete(),
+        "inconsistent pad dimensions cannot justify a clearance"
+    );
+}
+
+#[test]
 fn narrow_launch_preserves_the_requested_pads_and_layer_order() {
     use foilfern_autoroute::Endpoint;
     for reverse in [true, false] {

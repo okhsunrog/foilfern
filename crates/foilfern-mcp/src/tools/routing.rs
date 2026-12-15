@@ -93,6 +93,10 @@ pub struct RoutingPrepareArgs {
     /// Minimize vias after closing the selected connections. Automatic
     /// comparison can try a separate checked variant if omitted. False disables it.
     pub optimize_vias: Option<bool>,
+    /// Opt in to fitting a uniform pitch on 45-degree rows with one-nanometer
+    /// coordinate variations. Default false. No pad or width changes.
+    #[serde(default)]
+    pub fit_pad_pitch: bool,
     /// Net names or UUIDs to route first and protect from lower priority nets.
     #[serde(default)]
     pub critical_nets: Vec<String>,
@@ -472,6 +476,7 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
     command.congestion_history = args.congestion_history.unwrap_or(false);
     command.negotiated = negotiated;
     command.optimize_vias = args.optimize_vias;
+    command.fit_pad_pitch = args.fit_pad_pitch;
     command.critical_nets = net_refs(project, &args.critical_nets)?;
     command.avoid_plane_nets = net_refs(project, &args.avoid_plane_nets)?;
     command.avoid_courtyards = component_refs(project, &args.avoid_courtyards)?;
@@ -809,6 +814,11 @@ fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<To
                 "Required pad centers do not share one filled plane fragment. Inspect copper.planes[].pad_fragments in request order. Null marks a missed pad.",
             );
         }
+    }
+    if let RoutingCandidateDetails::Builtin { routing, .. } = &info.details
+        && routing.fitted_pad_spacings > 0
+    {
+        out=out.warn(format!("Used a fitted diagonal row pitch for {} pad intervals differing by 1 nm. Check the original footprint and the saved copper.",routing.fitted_pad_spacings));
     }
     if !info.validation.acceptable || info.validation.after.unrouted > 0 {
         out = out.partial();
