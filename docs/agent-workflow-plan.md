@@ -190,8 +190,10 @@ primitives fail explicitly. Coordinates are not grid-snapped; native UUIDs are
 reproducible. Per-pad mask/paste expansions, native parts and original source JSON
 are retained. All four elements install in one transaction; existing directories
 are refused to protect manual edits. The supported initial primitive set is
-explicit in the adapter; multi-unit symbols, custom/non-cardinal pads and some
-mechanical primitives remain unsupported. 3D projection artwork is retained in
+explicit in the adapter. The [STM32F405 replay](benchmarks/stm32f405-dev/README.md)
+adds stacked source units with distinct pin numbers and single-contour
+polygon copper. Non-cardinal pads and some mechanical primitives remain
+unsupported. 3D projection artwork is retained in
 provenance with warnings, not fabricated as copper. STEP attachment is next.
 
 54 importer integration tests passed (one external-source test ignored by default),

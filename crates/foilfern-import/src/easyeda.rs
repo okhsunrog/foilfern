@@ -117,19 +117,12 @@ pub fn convert(raw: &Value, lcsc: &str, sha256: &str) -> Result<NativePart, Erro
     }
     let mpn = text(parameters, "Manufacturer Part")?;
     let manufacturer = parameters["Manufacturer"].as_str().unwrap_or_default();
-    if raw["subparts"]
-        .as_array()
-        .is_some_and(|parts| !parts.is_empty())
-    {
-        return Err(Error::Source(
-            "Multi-unit source symbols require explicit unit mapping.".into(),
-        ));
-    }
     let name = format!("{lcsc}_{mpn}");
     let log = MessageLogger::new();
     let mut warnings = Vec::new();
     let shapes::Output {
         symbol_text,
+        copper_shapes,
         footprint_text,
         pin_numbers,
         pad_numbers,
@@ -165,13 +158,32 @@ pub fn convert(raw: &Value, lcsc: &str, sha256: &str) -> Result<NativePart, Erro
     )
     .ok_or_else(|| Error::Source("Invalid source context path.".into()))?;
     let key = |kind| format!("FoilfernEasyEDA::{lcsc}::{kind}");
-    let package = converter.create_package(
+    let mut package = converter.create_package(
         &source_path,
         &ki_footprint,
         &key("package"),
         &BTreeMap::new(),
         &log,
     )?;
+    if copper_shapes.iter().any(Option::is_some) {
+        let fp = package
+            .footprints_mut()
+            .iter_mut()
+            .next()
+            .ok_or_else(|| Error::Source("Missing footprint for polygon pads.".into()))?;
+        if fp.pads().len() != copper_shapes.len() {
+            return Err(Error::Source(
+                "Physical pad assignments changed during conversion.".into(),
+            ));
+        }
+        for (pad, shape) in fp.pads_mut().iter_mut().zip(copper_shapes) {
+            if let Some(outline) = shape {
+                pad.pad_mut()
+                    .set_shape(foilfern_core::geometry::PadShape::Custom);
+                pad.pad_mut().set_custom_shape_outline(outline);
+            }
+        }
+    }
     let [gate] = ki_symbol.gates.as_slice() else {
         return Err(Error::Source("Expected one source symbol unit.".into()));
     };

@@ -933,6 +933,14 @@ and explicit model availability. Source JSON and STEP snapshots are retained for
 offline replay. Unsupported geometry or incomplete mapping fails; an unavailable
 or invalid STEP gives a partial result unless `require_model` is true.
 
+EasyEDA Standard polygon pads preserve the supplied contour relative
+to the pad origin. A fully contracted pad aperture contributes no paste.
+Separate paste polygons remain active. Multi-unit symbols with individual
+bounds and disjoint pin numbers become a single drawing with vertically
+separated bodies. An identical copy of the root drawing in the unit list
+is used once. Duplicate pin numbers, invalid contours and missing package
+mappings stop conversion.
+
 EasyEDA Standard imports preserve visible single-line `T~L` comments as symbol
 graphics. A hidden pin name remains in the electrical data and raises a
 warning with the pin number and source name. A nearby label can differ from

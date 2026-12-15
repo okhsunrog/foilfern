@@ -67,3 +67,21 @@ reopening all four results. Warnings cover 25 silk-to-mask clearances,
 lowered. Earlier manual copper stays immutable. Replaying a project
 already containing a trapped pin or a free junction directly over a via
 can still require explicit removal or replacement of that old geometry.
+
+## P2. Cached supplier sources
+
+Verified both article snapshots from the JLCEDA/EasyEDA Official Library
+([EasyEDA](https://easyeda.com/), [JLCEDA](https://lceda.cn/)) using the
+external importer test and `parts_acquire` with `cache: "offline"`.
+Both returned a ready component entry with its orderable identity.
+Raw library data is kept outside the repository.
+
+- C15742 had a duplicate root drawing and two units containing 55 and
+  9 pins. The installed device maps all 64 pads. The two bodies share
+  one native symbol, with their original pin numbers and a clear gap.
+- C165948 has 16 mapped contacts, including 4 polygon lands. The source
+  supplies 16 separate paste polygons. All are present in the default
+  footprint and pad-level paste is disabled. The optional STEP failed
+  validation on six toroidal faces, so the part reports `partial`. The
+  connector's electrical and package data remain usable. All 16 source
+  pin roles are unspecified.

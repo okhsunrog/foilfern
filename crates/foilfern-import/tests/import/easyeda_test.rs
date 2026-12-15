@@ -502,3 +502,75 @@ fn step_attachment_checks_geometry_hash_and_native_pose() {
     part.install(&library).unwrap();
     super::helpers::open_all_elements(&library);
 }
+
+#[test]
+fn polygon_lands_keep_the_actual_rotated_copper_and_explicit_paste() {
+    use foilfern_core::geometry::PadShape;
+    use foilfern_core::types::{MaskConfig, Point};
+    let mut raw = source();
+    // Absolute EasyEDA points, including a notch and duplicate corners.
+    raw["packageDetail"]["dataStr"]["shape"][0] = json!(
+        "PAD~POLYGON~195~200~4~6~1~~1~0~192 198 198 198 198 202 196 202 196 201 196 201 192 201 192 198~90~p1~0~~Y~0~-393.7~0.2"
+    );
+    let part = easyeda::convert(&raw, "C123", &"a".repeat(64)).unwrap();
+    let footprint = part.package.footprints().first().unwrap();
+    let pad = footprint.pads().first().unwrap().pad();
+    assert_eq!(pad.shape(), PadShape::Custom);
+    assert_eq!(pad.custom_shape_outline().vertices().len(), 6);
+    assert_eq!(pad.solder_paste_config(), MaskConfig::Off);
+    assert_eq!(pad.width().to_nm(), 1_016_000);
+    assert_eq!(pad.height().to_nm(), 1_524_000);
+    let absolute = pad
+        .custom_shape_outline()
+        .rotated(pad.rotation(), Point::ORIGIN)
+        .translated(pad.position());
+    assert!(
+        absolute
+            .vertices()
+            .iter()
+            .any(|v| v.pos == Point::from_nm(-1_016_000, -254_000))
+    );
+    assert_eq!(part.device.pad_signal_map().len(), 2);
+    for points in [
+        "191 199 192 200 191 201",
+        "191 199 196 202 196 199 191 201",
+        "195 199 195 200 195 201",
+    ] {
+        raw["packageDetail"]["dataStr"]["shape"][0] =
+            json!(format!("PAD~POLYGON~195~200~4~6~1~~1~0~{points}~0~p1~0"));
+        assert!(
+            easyeda::convert(&raw, "C123", &"a".repeat(64)).is_err(),
+            "{points}"
+        );
+    }
+}
+
+#[test]
+fn multi_unit_symbols_share_one_pin_map_and_reject_ambiguous_units() {
+    let mut raw = source();
+    let pins = raw["dataStr"]["shape"].clone();
+    let mut a = raw["dataStr"].clone();
+    a["shape"] = json!([pins[0], pins[2]]);
+    a["BBox"] = json!({"x":90,"y":94,"width":20,"height":12});
+    let mut b = a.clone();
+    b["shape"] = json!([pins[1], pins[2]]);
+    raw["dataStr"] = a.clone();
+    raw["subparts"] = json!([{"dataStr":a},{"dataStr":b}]);
+    let hash = "b".repeat(64);
+    let part = easyeda::convert(&raw, "C123", &hash).unwrap();
+    assert_eq!(part.symbol.pins().len(), 2);
+    assert_eq!(part.device.pad_signal_map().len(), 2);
+    let mut pins = part.symbol.pins().iter();
+    assert!(pins.next().unwrap().position().y > pins.next().unwrap().position().y);
+    assert!(
+        part.device
+            .pad_signal_map()
+            .iter()
+            .all(|m| m.signal_uuid().is_some())
+    );
+    let mut duplicate = raw.clone();
+    duplicate["subparts"][1] = raw["subparts"][0].clone();
+    assert!(easyeda::convert(&duplicate, "C123", &hash).is_err());
+    raw["subparts"][1]["dataStr"]["BBox"] = Value::Null;
+    assert!(easyeda::convert(&raw, "C123", &hash).is_err());
+}

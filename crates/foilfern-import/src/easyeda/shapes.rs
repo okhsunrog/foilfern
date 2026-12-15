@@ -1,6 +1,6 @@
 //! Strict EasyEDA primitives to the existing KiCad intermediate representation.
 
-use foilfern_core::geometry::Text;
+use foilfern_core::geometry::{PadGeometry, Path, Text, Vertex};
 use foilfern_core::types::{
     Alignment, Angle, HAlign, Layer, Length, Point as NativePoint, PositiveLength, VAlign,
 };
@@ -17,6 +17,7 @@ const TOLERANCE: f64 = 0.001; // Curved artwork is flattened to 1 µm in the int
 
 pub(super) struct Output {
     pub symbol_text: String,
+    pub copper_shapes: Vec<Option<Path>>,
     pub footprint_text: String,
     pub pin_numbers: BTreeSet<String>,
     pub pad_numbers: BTreeSet<String>,
@@ -255,6 +256,112 @@ fn comment_label(
     )))
 }
 
+// The root often repeats the first unit verbatim. Keep it once and
+// place each distinct drawing on the same origin grid, one below the
+// previous body. Pin numbers remain global across the entire package.
+fn symbol_shapes<'a>(
+    raw: &'a Value,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<(&'a str, Point)>, Error> {
+    let main = &raw["dataStr"];
+    let parts = match &raw["subparts"] {
+        Value::Null => &[][..],
+        Value::Array(values) if values.len() <= 128 => values.as_slice(),
+        _ => return Err(Error::Source("Invalid source symbol units.".into())),
+    };
+    if parts.is_empty() {
+        let center = origin(main)?;
+        return Ok(shapes(main)?
+            .into_iter()
+            .map(|shape| (shape, center))
+            .collect());
+    }
+    let mut drawings: Vec<_> = parts.iter().map(|p| &p["dataStr"]).collect();
+    if main["shape"].as_array().is_some_and(|s| !s.is_empty())
+        && !drawings.iter().any(|d| d["shape"] == main["shape"])
+    {
+        drawings.insert(0, main);
+    }
+    let mut arranged = Vec::new();
+    let mut bottom = None;
+    if drawings.len() > 1 {
+        warnings.push(format!(
+            "Merged {} source units into one native symbol, with individual pin numbers preserved.",
+            drawings.len()
+        ));
+    }
+    for drawing in drawings {
+        let mut center = origin(drawing)?;
+        let primitives = shapes(drawing)?;
+        if arranged.len() + primitives.len() > MAX_POINTS
+            || !primitives.iter().any(|p| p.starts_with("P~"))
+        {
+            return Err(Error::Source(
+                "Incomplete or excessive multi-unit symbol.".into(),
+            ));
+        }
+        let bounds = |key: &str| {
+            let field = &drawing["BBox"][key];
+            if let Some(value) = field.as_str() {
+                number(value)
+            } else {
+                field
+                    .as_f64()
+                    .filter(|n| n.is_finite() && n.abs() < 1e10)
+                    .ok_or_else(|| Error::Source(format!("Missing unit bounds {key}.")))
+            }
+        };
+        let y = bounds("y")?;
+        let height = positive(bounds("height")?)?;
+        if let Some(previous) = bottom {
+            // 20 EasyEDA units of space, snapped up to a 10-unit step.
+            let shift: f64 = center.y - y - previous + 20.;
+            center.y -= libm::ceil(shift / 10.) * 10.;
+        }
+        bottom = Some(center.y - y - height);
+        arranged.extend(primitives.into_iter().map(|shape| (shape, center)));
+    }
+    Ok(arranged)
+}
+
+// The Standard format records absolute contour vertices, including
+// rotation. Native custom pads store them relative to their anchor and
+// rotate the complete pad at placement. Rectangular KiCad anchors must
+// never add copper to a concave supplier outline.
+fn pad_outline(fields: &[&str], rotation: f64) -> Result<Path, Error> {
+    use foilfern_core::utils::clipper_helpers::point_to_clipper;
+    let center = Point::new(n(fields, 2)?, n(fields, 3)?);
+    let angle = Angle::from_deg(-rotation)?;
+    let vertices = points(field(fields, 10)?, center, true)?
+        .into_iter()
+        .map(|p| {
+            Ok(Vertex::at(
+                NativePoint::from_mm(p.x, p.y)?.rotated(angle, NativePoint::ORIGIN),
+            ))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let mut path = Path::new(vertices);
+    path.clean();
+    path.open();
+    let contour = path
+        .vertices()
+        .iter()
+        .map(|v| point_to_clipper(v.pos))
+        .collect::<Vec<_>>();
+    let simple = clipper::simplify_polygon(&contour, clipper::PolyFillType::EvenOdd)
+        .map_err(|e| Error::Source(format!("Invalid polygon pad: {e}")))?;
+    if !PadGeometry::is_valid_custom_outline(&path)
+        || clipper::point_in_polygon(point_to_clipper(NativePoint::ORIGIN), &contour) != 1
+        || simple.len() != 1
+        || (clipper::area(&simple[0]).abs() - clipper::area(&contour).abs()).abs() > 1.
+    {
+        return Err(Error::Source(
+            "Polygon pad requires one valid contour containing the anchor.".into(),
+        ));
+    }
+    Ok(path)
+}
+
 pub(super) fn convert(
     raw: &Value,
     name: &str,
@@ -263,7 +370,6 @@ pub(super) fn convert(
 ) -> Result<Output, Error> {
     let symbol_data = &raw["dataStr"];
     let footprint_data = &raw["packageDetail"]["dataStr"];
-    let symbol_origin = origin(symbol_data)?;
     let footprint_origin = origin(footprint_data)?;
     let parameters = &symbol_data["head"]["c_para"];
     let prefix = text(parameters, "pre")?.trim_end_matches('?');
@@ -290,7 +396,7 @@ pub(super) fn convert(
     let mut hidden_names = BTreeSet::new();
     let mut labels = Vec::new();
     let label_ids = super::stable_uuids(&format!("{lcsc}/symbol-text"));
-    for shape in shapes(symbol_data)? {
+    for (shape, symbol_origin) in symbol_shapes(raw, warnings)? {
         let fields: Vec<_> = shape.split('~').collect();
         match field(&fields, 0)? {
             "P" => {
@@ -437,6 +543,7 @@ pub(super) fn convert(
     );
     footprint.push_str("(property \"Reference\" \"REF**\" (at 0 0 0)(layer F.SilkS)(effects(font(size 1 1)(thickness 0.15))))");
     let mut pad_numbers = BTreeSet::new();
+    let mut copper_shapes = Vec::new();
     let mut omitted_projection = 0;
     let mut has_through_hole = false;
     let mut model_references = 0;
@@ -479,7 +586,7 @@ pub(super) fn convert(
                     .transpose()?
                     .unwrap_or(0.0)
                     * UNIT;
-                let (kind, layers) = if radius > 0.0 {
+                let (kind, mut layers) = if radius > 0.0 {
                     (
                         if pad_number.is_empty() {
                             "np_thru_hole"
@@ -509,16 +616,39 @@ pub(super) fn convert(
                 } else {
                     String::new()
                 };
+                let mut contour = None;
                 let shape = match shape {
+                    "POLYGON" if kind != "np_thru_hole" => {
+                        contour = Some(pad_outline(&fields, rotation)?);
+                        // Let the common pad converter map the drill, side
+                        // and aperture settings. Replace the nominal body
+                        // with the exact native contour before publication.
+                        "rect"
+                    }
                     "RECT" => "rect",
                     "ELLIPSE" if (width - height).abs() < 0.000001 => "circle",
                     "OVAL" => "oval",
                     other => return Err(Error::Source(format!("Unsupported pad shape {other}."))),
                 };
+                if kind != "np_thru_hole" {
+                    copper_shapes.push(contour);
+                }
                 let mut expansion = String::new();
                 for (index, name) in [(17, "solder_paste_margin"), (18, "solder_mask_margin")] {
                     if let Some(value) = fields.get(index).filter(|value| !value.is_empty()) {
-                        expansion.push_str(&format!("({name} {})", number(value)? * UNIT));
+                        let amount = number(value)? * UNIT;
+                        if index == 17 && kind == "smd" && width.min(height) + 2. * amount <= 0. {
+                            // A fully contracted aperture contributes no
+                            // paste. Independent SOLIDREGION openings are
+                            // retained on their original paste layer.
+                            layers = if layers.starts_with("F.") {
+                                "F.Cu F.Mask"
+                            } else {
+                                "B.Cu B.Mask"
+                            };
+                        } else {
+                            expansion.push_str(&format!("({name} {amount})"));
+                        }
                     }
                 }
                 footprint.push_str(&format!("(pad {} {kind} {shape}(at {} {} {rotation})(size {width} {height})(layers {layers}){drill}{expansion})",quote(pad_number)?,p.x,p.y));
@@ -611,6 +741,7 @@ pub(super) fn convert(
     }
     Ok(Output {
         symbol_text: symbol,
+        copper_shapes,
         footprint_text: footprint,
         pin_numbers,
         pad_numbers,
