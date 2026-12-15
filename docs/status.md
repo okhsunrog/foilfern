@@ -345,21 +345,26 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 - STM32F405 automatic comparison with USB priorities on the fixed 33-device
   placement, including the 25 ground vias. Foilfern and LibrePCB 2.1.1
-  agreed after reopening the results. The release build of
-  `target/release/foilfern-mcp` at `b37280c` removed 2 and 7 transitions
-  from the two completed solutions with automatic via optimization.
+  agreed after reopening the results. The release measurements here
+  use `target/release/foilfern-mcp` at `8a9ed3b`.
 
   | Stack | Opens before → after | Vias | Trace length | DRC errors / warnings |
   | --- | ---: | ---: | ---: | ---: |
   | Two outer GND pours | 60 → 0 | 63 | 695 mm | 0 / 45 |
-  | Two outer signal layers, GND and 3.3 V inside | 67 → 0 | 61 | 755 mm | 0 / 45 |
+  | Two outer signal layers, GND and 3.3 V inside | 67 → 0 | 61 | 753 mm | 0 / 45 |
 
-- `routing_prepare.order: "regional"` allocates shared channels across
-  layers before detailed search. `routing_compare` can compare a
-  negotiated whole-board baseline and this strategy in two automatic
-  trials. The selected placements closed 326/335 on both charger layouts.
-  Planning helped B, while the ordinary search did better on A and the
-  controller. See the [comparison](benchmarks/compact-charger/router-comparison.md#regional-capacity-alternative).
+- Two automatic trials closed 326/335 on both charger layouts. In five
+  trials `deferred_repair` improved A to 327, while B kept `regional` at
+  326. Neither saved result added a drill-to-land overlap or KiCad error.
+  See the [capacity comparison](benchmarks/compact-charger/router-comparison.md#regional-capacity-alternative).
+
+- A [KiCad readback](mcp-board-workflow.md#verify-a-kicad-placement-independently)
+  closed six of eight development boards without additional errors.
+  On the four [ZAP25](https://github.com/Koppar-AI/autorouter-bench/blob/ac4b16dadfe6750e19af892acbb10242c1d2c8e9/boards/manifest-zap25.json)
+  four-layer boards with at most 200 published connections, the frozen
+  `d1d4131` passed one. Two imports failed and one layout exposed multiple
+  nets through mask windows. The replay after fixes passed all four.
+  These placement-only checks omit copper pours and retain input violations.
 
 - Negotiated routing checks ambiguous grid edges exactly in a final
   strict pass. The [search cache](../crates/foilfern-autoroute/src/search/edges.rs)
@@ -374,9 +379,9 @@ non-connectivity counters and per-net regression gates retain their scope. See
   release router directly, outside the schematic import workflow.
   The subsequent native replay with verified net ties reached 386/395
   in independent KiCad DRC. The same check on the imported author's
-  layout found zero open nets. Directed pad exits raised the native
-  rerouting result to 390/395 in KiCad with 333 vias. See the replay
-  for remaining DRC findings.
+  layout found zero open nets. Directed pad exits reached 390/395.
+  Protecting exposed copper and pricing empty mask openings reached
+  391/395, 358 vias and 3988 mm. See the replay for remaining findings.
 
 - The [router comparison](benchmarks/compact-charger/router-comparison.md)
   separates the two Backplane paths, checks tscircuit output and tracks

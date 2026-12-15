@@ -207,3 +207,13 @@ There were no new KiCad errors, warnings or drilled lands. Fewer vias
 came at the expense of connectivity, so the 390/395 run wins this
 comparison. Keep the saved snapshot for comparisons. Importing the
 original KiCad 5 board directly uses different edge and hole rules.
+
+### Solder mask windows
+
+The same request with release `target/release/foilfern-mcp` at `8a9ed3b`
+closed **391/395** in KiCad and 404/408 in Foilfern. Both leave `PB4`,
+`PD2`, `PB3` and `/MCU/LED_RED` open. Reserving an unclaimed mask window
+on first use initially left eight opens. A small cost for occupying one
+recovered four. Compared with directed launches, this spent 25 more vias
+(358 total) and saved 90.86 mm of track (3988.42 mm total). There were no
+additional KiCad errors, warnings or drilled lands.

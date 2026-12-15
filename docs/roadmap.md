@@ -122,9 +122,12 @@ Keep point-to-point repairs exact and count connectivity after reopening.
 - [x] Check the two saved results, all via drills and the stricter KiCad
   via-edge rule. Track via count and routed length as well as closed gaps.
   API 83 reached 326/335 and 325/335 with the stricter edge rule.
-- [ ] Improve the remaining nine and ten opens without additional drill
-  contacts. Recover legal launch sites before widening any search budget.
-  Profile unproductive late repair trials separately from initial routing.
+- [x] Retry failed displacements around the branches that could not be
+  restored. Compare deferred repair within the same trial budget.
+  Five automatic trials reached 327/335 on A and 326/335 on B.
+- [ ] Resolve the remaining eight and nine gaps without extra drill
+  contacts. Separate contested launches from inaccessible pads and check
+  which signals stay open when the total improves.
 
 ### Grid routing improvements
 
@@ -142,8 +145,13 @@ Keep point-to-point repairs exact and count connectivity after reopening.
   connectivity and geometry checks.
 - [ ] Assign shared pad exits jointly. Distinguish an impossible physical
   escape from a contested channel and show the limiting objects.
-- [ ] Compare on unseen placements with equal rules, time limits and
-  independent DRC. Measure return paths alongside total length and vias.
+- [x] Test saved copper on fresh placements with the original KiCad rules
+  and independent DRC. Retain the first results before fixing imports.
+- [x] Route explicit single-layer pairs jointly through launches and bends.
+  Verify both lengths after reopening. Keep ordinary routing available.
+- [ ] Extend pairing through obstacles and layer changes. Compare routed
+  skew, close parallel length and ground coverage on fixed stackups with
+  their reference planes present.
 
 ### Independent board controls
 
