@@ -352,11 +352,11 @@ impl CenteredLand {
         Some(Self { diameter, drill })
     }
 
-    /// Alternate footprints may describe the same plated hole. The caller
-    /// also checks identical centers, net and layer. This never approves
-    /// overlapping footprints or removes drill-clearance findings.
-    pub fn shares_hole(self, other: Self) -> bool {
-        self.drill.is_some() && self.drill == other.drill && self.diameter == other.diameter
+    /// Alternate footprints may share an SMT contact or the same plated
+    /// hole. The caller checks center, net, layer and width on both pads.
+    /// This does not approve any footprint or drill-clearance violations.
+    pub fn shares_contact(self, other: Self) -> bool {
+        self.drill == other.drill && (self.drill.is_none() || self.diameter == other.diameter)
     }
 
     /// The SMT land must reach beyond the drill to the plated annulus.
@@ -876,7 +876,7 @@ impl AddTrace {
                             net.is_some()
                                 && start.net == Some(net)
                                 && end.net == Some(net)
-                                && a.shares_hole(b)
+                                && a.shares_contact(b)
                         }
                     }),
                 (Some(TraceAnchor::FootprintPad { device, pad }), Some(TraceAnchor::Via(id))) => {

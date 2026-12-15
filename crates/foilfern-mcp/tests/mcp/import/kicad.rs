@@ -304,6 +304,71 @@ fn single_sided_plated_mask_preserves_the_physical_face_and_expansion() {
 }
 
 #[test]
+fn shared_surface_contacts_need_matching_nets_face_and_a_fitting_width() {
+    use foilfern_mcp::tools::board_edit;
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("alternates.kicad_pcb");
+    let source = r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 24 20) (layer "Edge.Cuts"))
+      (footprint "Test:A" (layer "F.Cu") (at 10 10) (attr smd)
+        (property "Reference" "R16" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" smd rect (at 0 0) (size 0.59 0.64) (layers "F.Cu" "F.Mask") (net "DATA")))
+      (footprint "Test:B" (layer "F.Cu") (at 10 10) (attr smd)
+        (property "Reference" "R17" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "2" smd rect (at 0 0 180) (size 0.64 0.59) (layers "F.Cu" "F.Mask") (net "DATA"))))"#;
+    fs::write(&pcb, source).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "shared",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    let connect = |session: &mut Session, layer: &str, width: f64| {
+        board_edit::trace_add(
+            session,
+            serde_json::from_value(json!({
+                "from":"R16.1","to":"R17.2","layer":layer,"width":width
+            }))
+            .unwrap(),
+        )
+    };
+    assert!(connect(&mut session, "bottom", 0.15).is_err());
+    assert!(connect(&mut session, "top", 0.60).is_err());
+    assert_eq!(board(&session)["air_wires"].as_array().unwrap().len(), 1);
+    let trial = routing::routing_prepare(
+        &mut session,
+        serde_json::from_value(json!({
+            "negotiated":true,"layers":["top"],"trace_width":0.15
+        }))
+        .unwrap(),
+    )
+    .unwrap()
+    .result;
+    assert_eq!(trial["routing"]["effort"]["searches"], 0);
+    routing::routing_apply(
+        &mut session,
+        serde_json::from_value(json!({"candidate":trial["candidate"]})).unwrap(),
+    )
+    .unwrap();
+    reopen(&mut session, path);
+    let b = board(&session);
+    assert_eq!(b["air_wires"], json!([]));
+    let traces = b["traces"].as_array().unwrap();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0]["from"]["position"], traces[0]["to"]["position"]);
+    fs::write(
+        &pcb,
+        source.replacen("(net \"DATA\")", "(net \"OTHER\")", 1),
+    )
+    .unwrap();
+    let (mut bad, _) = create(dir.path(), "foreign", json!({"kicad_board":pcb})).unwrap();
+    assert!(connect(&mut bad, "top", 0.15).is_err());
+    assert_eq!(board(&bad)["traces"], json!([]));
+}
+
+#[test]
 fn shared_plated_pins_preserve_the_physical_drill_findings() {
     use foilfern_mcp::tools::board_edit;
     let dir = tempfile::tempdir().unwrap();

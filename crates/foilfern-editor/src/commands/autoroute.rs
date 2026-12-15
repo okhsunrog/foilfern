@@ -615,7 +615,12 @@ impl Autoroute {
         let layout = resolve::board(project, Some(board))?;
         let rules = &extracted.problem.rules;
         let mut links = Vec::new();
-        let mut holes = BTreeMap::new();
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        enum Contact {
+            Surface(Layer),
+            Plated(PositiveLength, PositiveLength),
+        }
+        let mut contacts = BTreeMap::new();
         for (component, open_pads) in open_pads {
             let Some(device) = layout.device(component) else {
                 continue;
@@ -653,19 +658,22 @@ impl Autoroute {
                 }
             }
             for ((net, layer, position), pads) in groups {
-                // A fitted alternative can have a matching pin on a second
-                // device. Join only an already shared, concentric hole and
+                // Alternate footprints can share a surface land on one
+                // face or an identical plated hole. Register a shared hole
                 // only once even if both outer layers are eligible.
                 for &(id, land) in &pads {
-                    if let Some(drill) = land.drill
-                        && open_pads.contains(&id)
-                    {
-                        let &(other, first, side) = &*holes
-                            .entry((net, position, drill, land.diameter))
-                            .or_insert((component, id, layer));
-                        if other != component && side == layer {
-                            links.push(((other, first), (component, id), net, layer));
-                        }
+                    if !open_pads.contains(&id) {
+                        continue;
+                    }
+                    let site = match land.drill {
+                        Some(drill) => Contact::Plated(drill, land.diameter),
+                        None => Contact::Surface(layer),
+                    };
+                    let &(other, first, side) = &*contacts
+                        .entry((net, position, site))
+                        .or_insert((component, id, layer));
+                    if other != component && side == layer {
+                        links.push(((other, first), (component, id), net, layer));
                     }
                 }
                 if pads.len() < 2 || !pads.iter().any(|(id, _)| open_pads.contains(id)) {

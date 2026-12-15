@@ -1626,8 +1626,9 @@ Legal links take priority within their existing priority tier. Blocked
 links retain ordinary search. `effort.package_links` counts these direct
 connections including repeated work during rerouting.
 
-The builtin router connects coincident same-net round-rect pads of a
-single footprint before grid routing. At least one pad must be SMT. A
+The builtin router connects coincident same-net round-rect SMT pads
+before grid routing, including shared surface contacts on alternate
+footprints. On one footprint an SMT pad may also touch a plated pad. A
 plated pad needs a single centered circular hole and the SMT copper must
 extend beyond the drill. It uses the shared outer copper layer and a
 native trace between the two pad UUIDs when the trace width fits within both
