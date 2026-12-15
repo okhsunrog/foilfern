@@ -2138,8 +2138,12 @@ On an unrouted board without pours or layer weights, the automatic cleanup
 can try a higher via cost. Two-layer boards with at least 75% plated
 contacts use the diagonal of the pad bounds. For a complete solution
 with warnings, a refined start can use the second slot to double the via
-cost. Other boards can use the last slot for this comparison. Explicit `via_cost`
-disables both adjustments. A repriced trial marked `excessive_detour` is
+cost. Other boards can use the last slot for this comparison.
+If a constrained pass leaves just one gap and no complete candidate
+exists, the last slot can instead try a quarter of the via cost and
+then remove excess transitions. Both alternatives respect the same
+trace and drill dimensions. Explicit `via_cost`
+disables automatic price changes. A repriced trial marked `excessive_detour` is
 discarded if the extra length exceeds 5% or twice the original via cost
 per saved hole.
 

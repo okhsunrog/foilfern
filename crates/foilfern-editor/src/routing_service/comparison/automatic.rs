@@ -243,6 +243,28 @@ impl AddedCopper {
     }
 }
 
+/// A complete layout is worth one attempt at a different layer split.
+/// Only a full connection can improve the number of opens here. Actual
+/// drill sizes, margins and the caller's routing permissions are unchanged.
+fn last_gap_retry(request: &Autoroute, remaining: usize) -> Option<Autoroute> {
+    if remaining != 1
+        || request.order != Some(RoutingOrder::ConstrainedFirst)
+        || request.optimize_vias.is_some()
+        || request.nets.is_some()
+    {
+        return None;
+    }
+    let price = request.via_cost? / 4;
+    if price <= Length::ZERO {
+        return None;
+    }
+    Some(Autoroute {
+        via_cost: Some(price),
+        optimize_vias: Some(true),
+        ..request.clone()
+    })
+}
+
 /// A board dominated by plated contacts can change sides at its pads.
 /// For one competing search price a new hole like a trip across the layout.
 fn plated_span(project: &Project, board: &Board) -> Result<Option<Length>, RoutingError> {
@@ -604,6 +626,21 @@ impl Search {
             {
                 requests.remove(count);
             }
+            // One remaining gap can justify extra transitions. Spend only
+            // the final available trial and retain the checked baseline.
+            if self.adaptive
+                && can_optimize
+                && count + 1 == self.options.max_trials
+                && entry.acceptable
+                && self
+                    .attempts
+                    .iter()
+                    .all(|trial| !trial.acceptable || trial.selected_unrouted != 0)
+                && let Some(retry) = last_gap_retry(request, selected_unrouted)
+                && !requests.contains(&retry)
+            {
+                requests.insert(count, retry);
+            }
             None
         };
         !excessive_detour
@@ -691,6 +728,53 @@ fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_open_triggers_the_discounted_constraint_retry() {
+        let request = Autoroute {
+            negotiated: true,
+            order: Some(RoutingOrder::ConstrainedFirst),
+            via_cost: Some(Length::new(3_000_000)),
+            trace_width: Some(PositiveLength::new(Length::new(180_000)).unwrap()),
+            via_size: Some(PositiveLength::new(Length::new(508_000)).unwrap()),
+            via_drill: Some(PositiveLength::new(Length::new(254_000)).unwrap()),
+            ..Default::default()
+        };
+        let retry = last_gap_retry(&request, 1).unwrap();
+        assert_eq!(
+            retry,
+            Autoroute {
+                via_cost: Some(Length::new(750_000)),
+                optimize_vias: Some(true),
+                ..request.clone()
+            }
+        );
+        for count in [0, 2, 23] {
+            assert!(last_gap_retry(&request, count).is_none());
+        }
+        for requested in [true, false] {
+            assert!(
+                last_gap_retry(
+                    &Autoroute {
+                        optimize_vias: Some(requested),
+                        ..request.clone()
+                    },
+                    1
+                )
+                .is_none()
+            );
+        }
+        assert!(
+            last_gap_retry(
+                &Autoroute {
+                    nets: Some(vec!["A".into()]),
+                    ..request
+                },
+                1
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn large_multilayer_layout_uses_a_refined_start_and_respects_fixed_pitch() {
