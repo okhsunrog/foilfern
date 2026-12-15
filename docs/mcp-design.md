@@ -1660,22 +1660,26 @@ parallel trunk between the launches. Normal clearances still apply
 at the pads. Use the same priority tier for both nets.
 
 The router tries two-pad, equal-width pairs in the supplied order.
-It can balance the shorter lane with one 45-degree adjustment on a
-straight launch. It verifies both paths and their shared turns together
-before routing the other connections in that tier. For staggered rows
-on opposite faces, it can instead plan two through vias and widen the
-lanes locally at the transition. The via search uses pin order on
-both rows to distribute neighboring pairs. If neither pattern fits,
-the ordinary router can still connect each net separately. Inspect `routing.pair_results` or the
-retained comparison entry's `pair_results`. Each result includes
-`nets` and `gap_nm`. Only a successful pair has a `coupled` object with
-`layer`, `lengths_nm` (including launches), `skew_nm` (absolute length
-difference) and `trunk_nm`. On a paired layer change, `layer` is the
-start face of the first net and `via_centers_nm` lists both centers
-in net order. Lengths sum whole nanometers per segment after truncation
-and exclude the via barrels. Missing pairs count as unmet preferences
-after connectivity checks in comparisons. Use the result as geometry
-evidence. The router does not infer impedance, delay or reference planes.
+It first checks shared turns, launch length adjustments and coordinated
+through vias at opposite pad rows. For pairs left over, weighted A*
+moves both traces together. The search tracks direction and layer,
+checks 45-degree bends and can change layer repeatedly. Each transition
+checks both via lands, drills and leads. The whole pair must pass the
+final geometry check. Set `pair_detours:false` to restrict pairing to
+the initial patterns. A fallback routes unmatched nets independently.
+
+Inspect `routing.pair_results` or the retained comparison entry's
+`pair_results`. Each result includes `nets` and `gap_nm`. Only a
+successful pair has a `coupled` object with `layer`, `lengths_nm`
+(including launches), `skew_nm` (absolute length difference) and
+`trunk_nm`. `detour:true` records a paired path search. `transitions`
+lists layer changes in traversal order of the first net, each with
+`layers` and two `centers_nm` in net order. A single change also
+reports `via_centers_nm`. Lengths sum whole nanometers per segment
+after truncation and exclude via barrels. Missing pairs count as
+unmet preferences after connectivity checks in comparisons. Inspect
+`effort.pair_searches`, `pair_expansions` and `pair_detours`. These
+are geometric results. Impedance and electrical delay remain unmeasured.
 
 `constrained_first` with negotiation starts each search from the end
 with fewer usable access sites, including existing same-net copper.

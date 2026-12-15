@@ -560,6 +560,67 @@ fn shared_escape_trial_replays_an_off_grid_bga_exit_and_explains_a_blocked_one()
 }
 
 #[test]
+fn coupled_search_uses_two_verified_transitions_to_bypass_a_top_side_keepout() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("bypass.kicad_pcb");
+    let source = pair_source("F", 8).replace(
+        "(gr_rect",
+        r#"
+       (zone (net 0) (layer "F.Cu") (hatch edge 0.508)
+            (keepout (tracks not_allowed)(vias not_allowed)(pads not_allowed)
+             (copperpour not_allowed)(footprints allowed))
+            (polygon (pts (xy 10 0)(xy 12 0)(xy 12 16)(xy 10 16))))
+       (gr_rect"#,
+    );
+    fs::write(&pcb, source).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "bypass",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    let mut args = json!({"pair_preferences":[{"nets":["D-","D+"],"gap":0.35}],
+        "trace_width":0.25,"via_size":0.7,"via_drill":0.3,"optimize_vias":true,"pair_detours":false});
+    let off = routing::routing_prepare(&mut session, serde_json::from_value(args.clone()).unwrap())
+        .unwrap()
+        .result;
+    assert!(off["routing"]["pair_results"][0].get("coupled").is_none());
+    args["pair_detours"] = json!(true);
+    let response = routing::routing_prepare(&mut session, serde_json::from_value(args).unwrap())
+        .unwrap()
+        .result;
+    let geo = &response["routing"]["pair_results"][0]["coupled"];
+    assert_eq!(geo["detour"], true, "{response}");
+    assert_eq!(response["routing"]["effort"]["pair_detours"], 1);
+    let changes = geo["transitions"].as_array().unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0]["layers"], json!(["top_cu", "bot_cu"]));
+    assert_eq!(changes[1]["layers"], json!(["bot_cu", "top_cu"]));
+    assert!(geo.get("via_centers_nm").is_none());
+    assert_eq!(response["validation"]["acceptable"], true);
+    assert_eq!(board(&session)["vias"], json!([]));
+    routing::routing_apply(
+        &mut session,
+        serde_json::from_value(json!({"candidate":response["candidate"]})).unwrap(),
+    )
+    .unwrap();
+    reopen(&mut session, path);
+    let b = board(&session);
+    assert!(violations(&mut session).is_empty());
+    assert_eq!(b["air_wires"], json!([]));
+    let holes = b["vias"].as_array().unwrap();
+    assert_eq!(holes.len(), 4);
+    for change in changes {
+        for (i, key) in ["D-", "D+"].into_iter().enumerate() {
+            let location = &change["centers_nm"][i];
+            assert!(holes.iter().any(|v| v["net"] == key
+                && ["x", "y"].iter().all(|&axis| location[axis]
+                    == (v["position"][axis].as_f64().unwrap() * 1e6).round() as i64)));
+        }
+    }
+}
+
+#[test]
 fn paired_layer_changes_preserve_via_centers_in_net_order_on_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("paired-vias.kicad_pcb");

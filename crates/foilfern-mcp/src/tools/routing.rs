@@ -34,7 +34,7 @@ pub(crate) mod repair_search;
 pub use explicit_copper::{RoutingCopperArgs, prepare_copper_job};
 pub use placement::{RoutingPlacementArgs, finish_placement, prepare_placement, run_placement};
 
-/// Prefer a joint run on one layer or through a matched pair of vias.
+/// Prefer a joint run with coordinated bends and through vias.
 /// Unmatched pairs fall back to
 /// independent routing and report no coupled geometry.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -114,6 +114,9 @@ pub struct RoutingPrepareArgs {
     /// Jointly route these pairs when possible. Inspect routing.pair_results.
     #[serde(default)]
     pub pair_preferences: Vec<PairPreferenceArgs>,
+    /// Run coupled path search around obstacles after direct pair attempts
+    /// (default true). False retains only analytical pair patterns.
+    pub pair_detours: Option<bool>,
     /// Net names or UUIDs to route first and protect from lower priority nets.
     #[serde(default)]
     pub critical_nets: Vec<String>,
@@ -534,6 +537,7 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
     command.optimize_vias = args.optimize_vias;
     command.fit_pad_pitch = args.fit_pad_pitch;
     command.pair_preferences = pairs;
+    command.pair_detours = args.pair_detours;
     command.critical_nets = net_refs(project, &args.critical_nets)?;
     command.avoid_plane_nets = net_refs(project, &args.avoid_plane_nets)?;
     command.avoid_courtyards = component_refs(project, &args.avoid_courtyards)?;

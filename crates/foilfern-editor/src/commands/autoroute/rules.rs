@@ -396,6 +396,7 @@ impl<'a> Inputs<'a> {
                 default.max_rip_ups
             },
             optimize_vias: self.options.optimize_vias.unwrap_or(false),
+            pair_detours: self.options.pair_detours.unwrap_or(true),
             order: self.options.order.map(Into::into).unwrap_or_default(),
             ..default
         }

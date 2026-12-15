@@ -100,13 +100,25 @@ pub struct RoutingPairResult {
     pub coupled: Option<CoupledGeometry>,
 }
 
+/// Through-via centers follow the request's net order. Layer changes
+/// follow the traversal direction of the first net.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CoupledTransition {
+    pub layers: [Layer; 2],
+    pub centers_nm: [Point; 2],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CoupledGeometry {
     /// Start layer of the first lane. A transition uses both outer layers.
     pub layer: Layer,
-    /// Through via centers in the caller's net order.
+    /// Single-transition compatibility field in the caller's net order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_centers_nm: Option<[Point; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<CoupledTransition>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detour: bool,
     pub lengths_nm: [i64; 2],
     pub skew_nm: u64,
     pub trunk_nm: i64,
@@ -183,6 +195,8 @@ pub struct Autoroute {
     pub fit_pad_pitch: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pair_preferences: Vec<RoutingPairPreference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_detours: Option<bool>,
     /// Initial order within each priority tier; omitted keeps builtin defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<RoutingOrder>,
@@ -440,6 +454,12 @@ fn trace_width_profile(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RoutingEffort {
     #[serde(default, skip_serializing_if = "is_zero")]
+    pub pair_searches: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pair_expansions: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pair_detours: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub escape_pads: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub escape_sites: usize,
@@ -615,6 +635,15 @@ impl Autoroute {
                     .map(|pair| CoupledGeometry {
                         layer: pair.layer,
                         via_centers_nm: pair.via_centers,
+                        transitions: pair
+                            .transitions
+                            .iter()
+                            .map(|change| CoupledTransition {
+                                layers: change.layers,
+                                centers_nm: change.centers,
+                            })
+                            .collect(),
+                        detour: pair.detour,
                         lengths_nm: pair.lengths_nm,
                         skew_nm: pair.lengths_nm[0].abs_diff(pair.lengths_nm[1]),
                         trunk_nm: pair.trunk_nm,
@@ -647,6 +676,9 @@ impl Autoroute {
             vias,
             grid_pitch: result.stats.grid_pitch,
             effort: RoutingEffort {
+                pair_searches: result.stats.pair_searches,
+                pair_expansions: result.stats.pair_expansions,
+                pair_detours: result.stats.pair_detours,
                 escape_pads: result.stats.escape_pads,
                 escape_sites: result.stats.escape_sites,
                 escape_assignments: result.stats.escape_assignments,

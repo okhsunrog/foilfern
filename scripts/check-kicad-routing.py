@@ -320,25 +320,35 @@ def check_pairs(pairs, saved):
         geometry = pair.get("coupled")
         if not geometry:
             continue
-        centers = geometry.get("via_centers_nm")
-        expected_layers = (
-            {geometry["layer"]} if centers is None else {"top_cu", "bot_cu"}
-        )
+        transitions = geometry.get("transitions", [])
+        legacy = geometry.get("via_centers_nm")
+        if legacy is not None and not transitions:
+            other = "bot_cu" if geometry["layer"] == "top_cu" else "top_cu"
+            transitions = [{"layers": [geometry["layer"], other], "centers_nm": legacy}]
+        if legacy is not None:
+            require(
+                len(transitions) == 1 and transitions[0]["centers_nm"] == legacy,
+                "Inconsistent single-transition centers",
+            )
+        current = geometry["layer"]
+        expected_layers = {current}
+        for change in transitions:
+            start, end = change["layers"]
+            require(start == current and start != end, "Invalid paired layer sequence")
+            require(len(change["centers_nm"]) == 2, "Wrong number of via centers")
+            current = end
+            expected_layers.add(end)
         lengths = []
         for index, net in enumerate(pair["nets"]):
-            holes = [v for v in saved["vias"] if v["net"] == net]
-            if centers is None:
-                require(not holes, f"Unexpected via on coupled net {net}")
-            else:
-                require(
-                    len(centers) == 2 and len(holes) == 1, f"Wrong via count on {net}"
-                )
-                point = position(holes[0])
-                center = centers[index]
-                require(
-                    (point.x, -point.y) == (center["x"], center["y"]),
-                    f"Via on {net} moved on reopen",
-                )
+            holes = [position(v) for v in saved["vias"] if v["net"] == net]
+            claimed = [t["centers_nm"][index] for t in transitions]
+            require(
+                Counter((p.x, -p.y) for p in holes)
+                == Counter((p["x"], p["y"]) for p in claimed),
+                f"Via count or position changed on {net}",
+            )
+            # Each via must terminate a trace on both of its claimed layers.
+            taps = Counter()
             length = 0
             layers = set()
             for trace in saved["traces"]:
@@ -346,8 +356,17 @@ def check_pairs(pairs, saved):
                     continue
                 layers.add(trace["layer"])
                 a, b = position(trace["from"]), position(trace["to"])
+                if claimed:
+                    for p in [a, b]:
+                        taps[(p.x, -p.y, trace["layer"])] += 1
                 length += math.isqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2)
             require(layers == expected_layers, f"Wrong layers on {net}")
+            for change, center in zip(transitions, claimed):
+                for layer in change["layers"]:
+                    require(
+                        taps[(center["x"], center["y"], layer)] > 0,
+                        f"Missing transition contact on {net} at {layer}",
+                    )
             lengths.append(length)
         require(
             len(lengths) == 2

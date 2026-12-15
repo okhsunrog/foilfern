@@ -493,6 +493,9 @@ impl Search {
             effort.regional_paths += trial.effort.regional_paths;
             effort.saturated_boundaries += trial.effort.saturated_boundaries;
             effort.detour_searches += trial.effort.detour_searches;
+            effort.pair_searches += trial.effort.pair_searches;
+            effort.pair_expansions += trial.effort.pair_expansions;
+            effort.pair_detours += trial.effort.pair_detours;
             effort.escape_pads += trial.effort.escape_pads;
             effort.escape_sites += trial.effort.escape_sites;
             effort.escape_assignments += trial.effort.escape_assignments;

@@ -151,7 +151,7 @@ Keep point-to-point repairs exact and count connectivity after reopening.
 - [x] Route explicit single-layer pairs jointly through launches and bends.
   Verify both lengths after reopening. Keep ordinary routing available.
 - [x] Coordinate through vias between staggered opposite-face pad rows.
-- [ ] Extend pairing around obstacles and across multiple layers. Check
+- [x] Extend pairing around obstacles and across multiple layers. Check
   lane spacing, skew and vias after applying and reopening.
 - [ ] Prefer continuous return paths using real reference fills and evaluate
   layer transitions against nearby ground connections after refill.
