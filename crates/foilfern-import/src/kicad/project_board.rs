@@ -39,7 +39,7 @@ pub(super) struct BoardSource {
     path: FilePath,
     root: SExpression,
     codes: BTreeMap<String, String>,
-    mechanical_names: Vec<String>,
+    assigned_names: Vec<String>,
     rules: Value,
     pub(super) routing: super::BoardRouting,
 }
@@ -48,7 +48,7 @@ impl BoardSource {
     pub fn open(path: FilePath) -> Result<Self> {
         let mut root = read_root(&path, "kicad_pcb")?;
         legacy::normalize(&mut root)?;
-        let mechanical_names = identify_mounting_holes(&mut root)?;
+        let assigned_names = normalize_placeholders(&mut root)?;
         let rules_path = path.as_path().with_extension("kicad_pro");
         let rules = if rules_path.is_file() {
             let rules_path = FilePath::new(rules_path)
@@ -69,7 +69,7 @@ impl BoardSource {
             path,
             root,
             codes,
-            mechanical_names,
+            assigned_names,
             rules,
             routing: super::BoardRouting::Reroute,
         })
@@ -189,11 +189,11 @@ impl BoardSource {
         instances: &BTreeMap<String, Instance>,
         log: &MessageLogger<'_>,
     ) -> Result<()> {
-        if !self.mechanical_names.is_empty() {
+        if !self.assigned_names.is_empty() {
             log.warning(&format!(
-                "Assigned unused references to {} unannotated mounting footprints ({}).",
-                self.mechanical_names.len(),
-                self.mechanical_names.join(", ")
+                "Assigned unused references to {} unannotated mechanical or board-only footprints ({}).",
+                self.assigned_names.len(),
+                self.assigned_names.join(", ")
             ));
         }
         let mut board = Board::new(Uuid::new_random(), ElementName::new("default")?, "default");
@@ -225,7 +225,7 @@ impl BoardSource {
         for node in self.root.children_named("footprint") {
             let reference = property(node, "Reference")
                 .ok_or_else(|| invalid("KiCad footprint has no reference."))?;
-            if let Some(part) = instances.get(reference) {
+            if let Some(part) = instances.get(reference).filter(|_| !board_only(node)) {
                 let symbol = library
                     .get(&part.library_id)
                     .ok_or(Error::Logic("component source symbol missing"))?;
@@ -240,13 +240,7 @@ impl BoardSource {
                     log,
                 )?;
             } else {
-                if !instances.is_empty()
-                    && !node.children_named("attr").any(|attr| {
-                        attr.children()
-                            .iter()
-                            .any(|v| v.value() == Ok("board_only"))
-                    })
-                {
+                if !instances.is_empty() && !board_only(node) {
                     for pad in node.children_named("pad") {
                         if self.net_name(pad)?.is_some() {
                             return Err(invalid(format!(
@@ -833,10 +827,23 @@ fn net_tie_names(raw: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// KiCad allows several unannotated mounting holes to share REF**.
-/// Rename only purely mechanical instances in the private parsed tree,
-/// before building any indexes. Keep every assigned reference reserved.
-fn identify_mounting_holes(root: &mut SExpression) -> Result<Vec<String>> {
+fn board_only(node: &SExpression) -> bool {
+    node.children_named("attr").any(|attr| {
+        attr.children()
+            .iter()
+            .any(|v| v.value() == Ok("board_only"))
+    })
+}
+
+fn unassigned(pad: &SExpression) -> bool {
+    pad.child("net/@0")
+        .is_none_or(|net| net.value() == Ok("") || (!net.is_string() && net.value() == Ok("0")))
+}
+
+/// Resolve placeholders in the private parsed tree, before indexing nets.
+/// Only a mechanical hole or a footprint explicitly designated board-only
+/// can be renamed. Duplicate electrical component references stay errors.
+fn normalize_placeholders(root: &mut SExpression) -> Result<Vec<String>> {
     let mut used: BTreeSet<_> = root
         .children_named("footprint")
         .filter_map(|f| property(f, "Reference"))
@@ -844,7 +851,7 @@ fn identify_mounting_holes(root: &mut SExpression) -> Result<Vec<String>> {
         .collect();
     let mut seen = BTreeSet::new();
     let mut assigned = Vec::new();
-    let mut next = 1;
+    let (mut hole, mut local) = (1, 1);
     for footprint in root
         .as_list_mut()
         .ok_or_else(|| invalid("Invalid KiCad board root."))?
@@ -852,36 +859,59 @@ fn identify_mounting_holes(root: &mut SExpression) -> Result<Vec<String>> {
         .iter_mut()
         .filter(|n| n.name() == Ok("footprint"))
     {
+        // A standalone tilde on an unconnected land is a placeholder for
+        // mechanical copper. Keep its actual mask, paste and copper intact.
+        for pad in footprint
+            .as_list_mut()
+            .ok_or(Error::Logic("missing footprint list"))?
+            .children_mut()
+            .iter_mut()
+            .filter(|n| n.name() == Ok("pad"))
+        {
+            if unassigned(pad)
+                && let Some(number) = pad.child_mut("@0")
+                && number.value() == Ok("~")
+            {
+                number.set_value("")?;
+            }
+        }
         let Some(reference) = property(footprint, "Reference") else {
             continue;
         };
-        let placeholder = matches!(reference, "REF**" | "REF*") || reference.ends_with('?');
+        let placeholder = matches!(reference, "" | "REF**" | "REF*") || reference.ends_with('?');
         let mechanical = footprint.child("pad").is_some()
             && footprint.children_named("pad").all(|pad| {
                 pad.child("@1")
                     .is_some_and(|kind| kind.value() == Ok("np_thru_hole"))
-                    && pad
-                        .child("net/@0")
-                        .is_none_or(|net| matches!(net.value(), Ok("" | "0")))
+                    && unassigned(pad)
             });
-        if !placeholder || !mechanical {
+        let (prefix, next) = if placeholder && mechanical {
+            ("H", &mut hole)
+        } else if placeholder && board_only(footprint) {
+            ("PCB", &mut local)
+        } else {
             if !seen.insert(CircuitIdentifier::clean(reference)) {
                 return Err(invalid(format!(
                     "Duplicate KiCad footprint reference '{reference}'."
                 )));
             }
             continue;
-        }
+        };
         let name = loop {
-            let name = format!("H{next}");
-            next += 1;
+            let name = format!("{prefix}{next}");
+            *next += 1;
             if used.insert(name.clone()) {
                 break name;
             }
         };
+        if let Some(id) = footprint.child_mut("@0")
+            && id.value() == Ok("")
+        {
+            id.set_value(&name)?;
+        }
         let field = footprint
             .as_list_mut()
-            .ok_or_else(|| invalid("Invalid mounting footprint."))?
+            .ok_or_else(|| invalid("Invalid unannotated footprint."))?
             .children_mut()
             .iter_mut()
             .find(|field| {
@@ -893,7 +923,7 @@ fn identify_mounting_holes(root: &mut SExpression) -> Result<Vec<String>> {
                 }
             })
             .and_then(|field| field.child_mut("@1"))
-            .ok_or_else(|| invalid("Invalid mounting hole reference."))?;
+            .ok_or_else(|| invalid("Invalid footprint reference."))?;
         field.set_value(&name)?;
         assigned.push(name);
     }

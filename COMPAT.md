@@ -1064,6 +1064,10 @@ Rendering only; no file is affected.
 - Whole-board negotiated routing resolves equal-distance air-wire ties
   by anchor geometry so fresh imports can reuse a routing decision. The displayed
   air wires and DRC still follow upstream registration order.
+- KiCad board import gives unannotated mounting holes and board-only
+  items distinct `H` and `PCB` references without reusing an existing
+  identifier. An unconnected `~` land retains copper, mask and paste
+  without inventing a package pin.
 - KiCad board import maps numbered footprint user-layer drawings onto
   native board documentation, reporting their source layers together.
   Only unambiguous endpoints are joined on that non-electrical layer.

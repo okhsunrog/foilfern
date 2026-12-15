@@ -104,24 +104,37 @@ def footprint_nets(board, devices):
     Net labels can change during conversion, e.g. KiCad overbar markup.
     A name-only replacement can accidentally merge unrelated nets.
     """
-    physical = {}
+    physical, anonymous = {}, {}
     for footprint in board.GetFootprints():
+        ref = footprint.GetReference()
+        board_only = bool(footprint.GetAttributes() & pcb.FP_BOARD_ONLY)
+        placeholder = ref in ("", "REF*", "REF**") or ref.endswith("?")
+        side = "bottom" if footprint.GetLayer() == pcb.B_Cu else "top"
         for pad in footprint.Pads():
             layer = pcb.F_Cu if pad.IsOnLayer(pcb.F_Cu) else pcb.B_Cu
             pos = pad.ShapePos(layer)
-            key = (footprint.GetReference(), pad.GetNumber())
-            physical.setdefault(key, []).append((pos.x, pos.y, pad.GetNetCode()))
+            site = (pos.x, pos.y, pad.GetNetCode())
+            if board_only and placeholder:
+                anonymous.setdefault((side, pad.GetNumber()), []).append(site)
+            else:
+                physical.setdefault((ref, pad.GetNumber()), []).append(site)
     codes = {}
     for device in devices:
         for pad in device["pads"]:
             net = pad.get("net")
             if not net:
                 continue
-            key = (device["designator"], pad["name"])
+            ref = device["designator"]
+            key = (ref, pad["name"])
+            sites = physical.get(key, [])
+            # Anonymous board-only items get generated references. Require
+            # their actual side, pad number and center to agree independently.
+            if not sites and ref.startswith("PCB") and ref[3:].isdigit():
+                sites = anonymous.get((device["side"], pad["name"]), [])
             point = position(pad)
             matches = {
                 code
-                for x, y, code in physical.get(key, [])
+                for x, y, code in sites
                 if abs(x - point.x) <= 2 and abs(y - point.y) <= 2
             }
             require(

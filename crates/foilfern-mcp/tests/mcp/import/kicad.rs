@@ -511,6 +511,65 @@ fn mounting_holes_can_share_placeholders_but_electrical_parts_cannot() {
 }
 
 #[test]
+fn anonymous_board_only_contacts_and_unnumbered_lands_keep_their_copper() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("anonymous.kicad_pcb");
+    let contact = |x, net| {
+        format!(
+            r#"
+      (footprint "" (layer "B.Cu") (at {x} 3)
+        (property "Reference" "" (at 0 2 0) (layer "B.SilkS") (hide yes) (effects (font (size 1 1))))
+        (attr board_only exclude_from_pos_files exclude_from_bom)
+        (pad "1" smd circle (at 0 0) (size 0.75 0.75) (layers "B.Cu" "B.Mask") (net "{net}")))"#
+        )
+    };
+    let source = PCB
+        .replace("J1", "PCB1")
+        .replace(
+            "(gr_rect",
+            &format!("{} {} (gr_rect", contact(4, "LEFT"), contact(30, "RIGHT")),
+        )
+        .replace(
+            r#"(pad "A" smd"#,
+            r#"
+         (pad "~" smd rect (at 0 6) (size 1 1) (layers "F.Cu" "F.Mask" "F.Paste"))
+         (pad "~" smd rect (at 0 -6) (size 1 1) (layers "F.Cu" "F.Mask" "F.Paste"))
+         (pad "A" smd"#,
+        );
+    fs::write(&pcb, &source).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "anonymous",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    reopen(&mut session, path);
+    let b = board(&session);
+    let device = |name: &str| {
+        b["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["designator"] == name)
+            .unwrap()
+    };
+    for (name, net) in [("PCB2", "LEFT"), ("PCB3", "RIGHT")] {
+        assert_eq!(device(name)["side"], "bottom");
+        assert_eq!(device(name)["pads"][0]["net"], net);
+    }
+    let pads = device("PCB1")["pads"].as_array().unwrap();
+    assert_eq!(pads.len(), 4);
+    assert_eq!(pads.iter().filter(|p| p["net"].is_null()).count(), 2);
+    assert_eq!(fs::read_to_string(&pcb).unwrap(), source);
+    let invalid = source.replace(
+        r#"(layers "F.Cu" "F.Mask" "F.Paste"))"#,
+        r#"(layers "F.Cu" "F.Mask" "F.Paste") (net "LEFT"))"#,
+    );
+    fs::write(&pcb, invalid).unwrap();
+    assert!(create(dir.path(), "connected", json!({"kicad_board":pcb})).is_err());
+}
+
+#[test]
 fn automatic_comparison_prices_existing_plated_access_and_respects_explicit_costs() {
     // All three pairs cross. With two layers one pair must change sides.
     let dir = tempfile::tempdir().unwrap();
