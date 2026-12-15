@@ -892,16 +892,14 @@ ERC, placement geometry and board validation handled by their own tools.
 Foilfern saves the document in `project/foilfern-schematic-requirements.json`
 using integer nanometers. The native project files keep their usual format.
 
-Library:
-`library_search` (query, kind: component|device|package|symbol, limit;
-upstream whole-string matching first, then — if fewer than `limit` —
-elements containing all words of the query in name, keywords,
-description or, for devices, component/package name and part numbers:
-core facade `LibraryDb::search_all_tokens()`; results carry `match:
-whole|all_words`), `library_element` (details: component signals + gates +
-symbol variants, device pad→signal map with the pad geometry of the
-default footprint + package footprints + pads with position, rotation,
-shape, size, corner radius, drill and holes, package footprints),
+`library_search` first tries the complete query, then all words. Empty
+searches can suggest uninstalled libraries from the last `library_install`
+catalog without HTTP. For a device, `library_element.pads` lists logical
+pins. A repeated pin has `footprint_pad_uuids` instead of an arbitrary
+position. Use `footprints[].pads` for every physical UUID, signal and
+geometry. `pad_bbox` and `origin_to_pad_bbox_center` use the default
+footprint's copper in local coordinates.
+
 `library_list` (installed libraries), `library_install` (official remote
 libraries by name/uuid, downloads + rescans; if a ZIP download fails, e.g.
 blocked by a proxy, and the library list entry has a repository URL and

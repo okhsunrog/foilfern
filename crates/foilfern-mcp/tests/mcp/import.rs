@@ -104,6 +104,16 @@ async fn library_install_retains_independent_successes_and_reports_dependency_fa
     assert_eq!(output.result["installed"].as_array().unwrap().len(), 1);
     assert_eq!(output.result["requests"][0]["outcome"], "complete");
     assert_eq!(output.result["requests"][1]["outcome"], "failed");
+    let suggestions = library::library_search(
+        &session,
+        serde_json::from_value(json!({"query":"usb type c","kind":"device"})).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(suggestions.result["elements"], json!([]));
+    assert_eq!(
+        suggestions.result["suggested_libraries"][0]["name"],
+        "LibrePCB Connectors"
+    );
     assert_eq!(output.result["failures"][0]["kind"], "not_found");
     assert!(output.result["element_count"].as_u64().unwrap() > 0);
 

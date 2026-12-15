@@ -379,6 +379,65 @@ pub async fn install_download(
     Ok(batch)
 }
 
+// Reuse the catalog obtained by library_install. Empty searches must
+// stay offline even after the workspace is reopened.
+fn catalog_path(ws: &Workspace) -> FilePath {
+    ws.data_path().path_to("cache/installable-libraries.json")
+}
+
+fn library_hints(ws: &Workspace, query: &str) -> Vec<Value> {
+    let file = catalog_path(ws);
+    if !std::fs::metadata(file.as_path()).is_ok_and(|m| m.is_file() && m.len() <= 4 * 1024 * 1024) {
+        return vec![];
+    }
+    let Some(entries) = foilfern_core::fileio::file_utils::read_file(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok())
+    else {
+        return vec![];
+    };
+    let Ok(installed) = foilfern_network::installed_library_dirs(ws.library_db()) else {
+        return vec![];
+    };
+    let lower = query.to_lowercase();
+    let mut terms = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() >= 3)
+        .collect::<BTreeSet<_>>();
+    if terms
+        .iter()
+        .any(|s| matches!(*s, "usb" | "header" | "socket" | "jack" | "connector"))
+    {
+        terms.insert("connector");
+    }
+    if terms
+        .iter()
+        .any(|s| matches!(*s, "push" | "button" | "pushbutton" | "switch"))
+    {
+        terms.insert("switch");
+    }
+    let mut ranked = entries
+        .into_iter()
+        .filter_map(|row| {
+            let id = row["uuid"].as_str()?.parse::<Uuid>().ok()?;
+            if installed.contains_key(&id) {
+                return None;
+            }
+            let name = row["name"].as_str()?;
+            let text = format!("{name} {}", row["description"].as_str().unwrap_or_default())
+                .to_lowercase();
+            let rank = terms.iter().filter(|s| text.contains(**s)).count();
+            (rank > 0).then(|| (std::cmp::Reverse(rank), name.to_owned(), id))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort();
+    ranked
+        .into_iter()
+        .take(3)
+        .map(|(_, name, id)| json!({"uuid":id,"name":name}))
+        .collect()
+}
+
 /// Finishes `library_install` (rescan, blocking).
 pub fn install_finish(session: &Session, batch: InstallBatch) -> ToolResult<ToolOutput> {
     let ws = session.workspace()?;
@@ -387,6 +446,12 @@ pub fn install_finish(session: &Session, batch: InstallBatch) -> ToolResult<Tool
             ErrorKind::Conflict,
             "Workspace changed during library installation; downloads remain in the original workspace.",
         ));
+    }
+    if let Ok(bytes) = serde_json::to_vec(&batch.available)
+        && bytes.len() <= 4 * 1024 * 1024
+    {
+        // A best-effort hint cache must not invalidate an installation.
+        let _ = foilfern_core::fileio::file_utils::write_file(&catalog_path(ws), &bytes);
     }
     if batch.requests.is_empty() {
         return ToolOutput::new(
@@ -573,10 +638,20 @@ pub fn library_search(session: &Session, args: LibrarySearchArgs) -> ToolResult<
             }
         }
     }
-    let out = ToolOutput::new(
-        format!("{} element(s) found for \"{}\".", results.len(), args.query),
-        json!({ "elements": results }),
-    )?;
+    let mut result = json!({"elements":results});
+    let mut summary = format!("{} element(s) found for \"{}\".", results.len(), args.query);
+    if results.is_empty()
+        && let Some(ws) = &session.workspace
+    {
+        let hints = library_hints(ws, &args.query);
+        if hints.is_empty() {
+            summary.push_str(" Use library_install {} to list available libraries.");
+        } else {
+            summary.push_str(" See suggested_libraries from the cached catalog. Confirm the footprint after installing.");
+            result["suggested_libraries"] = Value::Array(hints);
+        }
+    }
+    let out = ToolOutput::new(summary, result)?;
     let out = out.warnings(package_size_warnings(&args.query));
     Ok(if session.workspace.is_none() {
         out.warn("No workspace is open: only the project library was searched.")
@@ -1008,22 +1083,53 @@ fn symbol_pins(sym: &Symbol) -> Value {
     )
 }
 
-/// The geometry of a package pad in the default (first) footprint, or an
-/// empty object if the footprint has no such pad.
+/// Bounds of actual copper lands in footprint coordinates, before
+/// placement. Exclude courtyard, documentation, paste graphics and holes.
+fn pad_bbox(fp: &foilfern_core::library::pkg::Footprint) -> Option<Value> {
+    use foilfern_core::types::Point;
+    let mut outlines = vec![];
+    for land in fp.pads().iter() {
+        let pad = land.pad();
+        for path in pad.geometry().to_outlines().ok()? {
+            outlines.push(
+                path.rotated(pad.rotation(), Point::ORIGIN)
+                    .translated(pad.position()),
+            );
+        }
+    }
+    if outlines.is_empty() {
+        return None;
+    }
+    let rect = foilfern_core::utils::painter_path::bounding_rect_px(&outlines);
+    let lo = Point::from_px(rect.left(), rect.bottom()).ok()?;
+    let hi = Point::from_px(rect.right(), rect.top()).ok()?;
+    let center = Point::new(
+        foilfern_core::types::Length::new(lo.x.to_nm().midpoint(hi.x.to_nm())),
+        foilfern_core::types::Length::new(lo.y.to_nm().midpoint(hi.y.to_nm())),
+    );
+    Some(
+        json!({"min":views::point(lo),"max":views::point(hi),"center":views::point(center),
+        "width":mm(hi.x-lo.x),"height":mm(hi.y-lo.y)}),
+    )
+}
+
+/// A logical pin has no unique location when several lands share it.
 fn default_pad_geometry(pkg: &Package, pad_uuid: Uuid) -> Value {
-    pkg.footprints()
+    let sites = pkg
+        .footprints()
         .iter()
-        .next()
-        .and_then(|fp| {
-            fp.pads()
-                .iter()
-                .find(|fpad| fpad.package_pad_uuid() == Some(pad_uuid))
-        })
-        .map(|fpad| {
-            let pad = fpad.pad();
-            views::pad_geometry(pad, pad.position(), pad.rotation())
-        })
-        .unwrap_or_else(|| json!({}))
+        .take(1)
+        .flat_map(|fp| fp.pads().iter())
+        .filter(|f| f.package_pad_uuid() == Some(pad_uuid))
+        .collect::<Vec<_>>();
+    let mut v = if let [site] = sites.as_slice() {
+        let pad = site.pad();
+        views::pad_geometry(pad, pad.position(), pad.rotation())
+    } else {
+        json!({})
+    };
+    v["footprint_pad_uuids"] = json!(sites.iter().map(|p| p.uuid()).collect::<Vec<_>>());
+    v
 }
 
 fn footprints(pkg: &Package) -> Value {
@@ -1038,6 +1144,7 @@ fn footprints(pkg: &Package) -> Value {
                         let pad = fpad.pad();
                         let mut v = views::pad_geometry(pad, pad.position(), pad.rotation());
                         v["uuid"] = json!(fpad.uuid());
+                        v["package_pad"]=json!(fpad.package_pad_uuid());
                         v["name"] = json!(
                             fpad.package_pad_uuid()
                                 .and_then(|u| pkg.pads().by_uuid(&u))
@@ -1048,6 +1155,7 @@ fn footprints(pkg: &Package) -> Value {
                     .collect();
                 json!({
                     "uuid": fp.uuid(),
+                    "pad_bbox":pad_bbox(fp),
                     "name": fp.names().default_value().as_str(),
                     "mask_polygons": fp.polygons().iter()
                         .filter(|p| p.layer().is_stop_mask() || p.layer().is_solder_paste())
@@ -1244,7 +1352,34 @@ fn device_detail(src: &ElementSource<'_>, d: &Device, source: &str) -> ToolResul
             .collect(),
     );
     if let Some((p, _)) = &package {
-        v["footprints"] = footprints(p);
+        let signals = v["pads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|pin| {
+                Some((
+                    pin["pad"].as_str()?,
+                    (pin["signal"].clone(), pin["signal_name"].clone()),
+                ))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut physical = footprints(p);
+        for footprint in physical.as_array_mut().into_iter().flatten() {
+            for land in footprint["pads"].as_array_mut().into_iter().flatten() {
+                if let Some((id, name)) =
+                    land["package_pad"].as_str().and_then(|id| signals.get(id))
+                {
+                    land["signal"] = id.clone();
+                    land["signal_name"] = name.clone();
+                }
+            }
+        }
+        if let Some(first) = physical.as_array().and_then(|v| v.first()) {
+            v["pad_bbox"] = first["pad_bbox"].clone();
+            v["origin_to_pad_bbox_center"] = first["pad_bbox"]["center"].clone();
+            v["physical_pad_count"] = json!(first["pads"].as_array().map(Vec::len));
+        }
+        v["footprints"] = physical;
         v["models"] = json!(
             p.models()
                 .iter()

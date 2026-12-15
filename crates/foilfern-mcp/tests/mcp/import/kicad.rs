@@ -399,3 +399,57 @@ fn modern_instance_paths_separate_local_labels_and_preserve_port_captions() {
     assert_eq!(appearance.label_caption(label, net.0, "INPUT_A"), "IN");
     assert_eq!(appearance.label_caption(label, net.0, "RENAMED"), "RENAMED");
 }
+
+#[test]
+fn device_details_include_each_physical_land_and_rotated_copper_bounds() {
+    use foilfern_mcp::tools::library;
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("input.kicad_pcb");
+    let source = PCB.replace(
+        "(pad \"B\"",
+        r#"
+        (pad "B" smd rect (at 10 6 90) (size 1 2) (layers "F.Cu" "F.Mask") (net "RIGHT"))
+        (pad "B""#,
+    );
+    fs::write(&pcb, source).unwrap();
+    let (session, _) = create(
+        dir.path(),
+        "lands",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    let b = board(&session);
+    let device = b["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["designator"] == "J1")
+        .unwrap();
+    let details = library::library_element(
+        &session,
+        serde_json::from_value(json!({"kind":"device","uuid":device["device"]["uuid"]})).unwrap(),
+    )
+    .unwrap()
+    .result;
+    let logical = details["pads"].as_array().unwrap();
+    assert_eq!(logical.len(), 2);
+    let b = logical.iter().find(|v| v["pad_name"] == "B").unwrap();
+    assert!(b.get("position").is_none());
+    assert_eq!(b["footprint_pad_uuids"].as_array().unwrap().len(), 2);
+    assert_eq!(details["physical_pad_count"], 3);
+    let physical = details["footprints"][0]["pads"].as_array().unwrap();
+    assert_eq!(physical.len(), 3);
+    assert_eq!(
+        physical
+            .iter()
+            .filter(|v| v["signal"] == b["signal"])
+            .count(),
+        2
+    );
+    assert_eq!(details["pad_bbox"]["width"], 21.5);
+    assert_eq!(details["pad_bbox"]["height"], 7.0);
+    assert_eq!(
+        details["origin_to_pad_bbox_center"],
+        json!({"x":0.25,"y":-3.0})
+    );
+}
