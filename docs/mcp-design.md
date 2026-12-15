@@ -2022,11 +2022,20 @@ opens and no regression on any net. Inspect partial results before apply.
 `automatic` accepts `max_trials` (1–8, default 5), `max_time_ms`
 (1–300000, default 120000) and `keep` (1–3, default 1, at most
 `max_trials`). The time limit is checked between whole trials. The first
-trial always runs. Search stops once `keep` acceptable solutions close
+trial always runs. Search normally stops once `keep` acceptable solutions close
 the selected nets without new warnings, regressions or unmet path
 preferences, or the budget or strategies run out. If the selection starts
 complete there is no recommendation. Only the best `keep` patches consume
 session slots, even when more trials ran.
+
+With `keep:1` and no net selection, a clean solution with new vias
+can spend one remaining trial on `optimize_vias`. It reroutes up to 32
+noncritical branches that have no dependents, with a higher layer-change
+cost. Fixed copper and other branches stay in place. The original candidate
+remains eligible through refill and validation. Set `options.optimize_vias`
+to false to skip this trial or true to run cleanup within each pass.
+`automatic.attempts[].effort` counts `via_trials` and `removed_vias` during
+search. Use `added.vias` for the final count of new vias after refill.
 
 `automatic.stop_reason` reports `target_reached`, `no_selected_gaps`,
 `trial_limit`, `time_limit` or `exhausted`. Each retained candidate's

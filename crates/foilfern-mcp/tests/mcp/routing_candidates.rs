@@ -4462,3 +4462,37 @@ fn automatic_comparison_can_protect_a_large_outer_pour_with_a_soft_cost() {
             .all(|attempt| attempt["layer_cost_percent"] == json!({"bot_cu":145}))
     );
 }
+
+#[test]
+fn automatic_via_cleanup_competes_with_the_checked_original() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    board_edit::device_place(
+        &mut session,
+        args(json!({"component":"R2","position":{"x":15,"y":10},"side":"bottom","rotation":90})),
+    )
+    .unwrap();
+    let before = board_value(&session);
+    let params = json!({"automatic":{"max_trials":3},"options":{"grid_pitch":0.2,"via_size":0.8,"via_drill":0.3}});
+    let trial = automatic_comparison(&mut session, params.clone());
+    let attempts = trial["automatic"]["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    assert_eq!(attempts[0]["optimize_vias"], false);
+    assert_eq!(attempts[1]["optimize_vias"], true);
+    assert_eq!(attempts[1]["effort"]["via_trials"], 2);
+    assert!(
+        attempts
+            .iter()
+            .all(|a| a["unrouted"] == 0 && a["acceptable"] == true)
+    );
+    assert_eq!(board_value(&session), before);
+    for explicit in [true, false] {
+        let mut request = params.clone();
+        request["options"]["optimize_vias"] = json!(explicit);
+        let second = automatic_comparison(&mut session, request);
+        let attempts = second["automatic"]["attempts"].as_array().unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0]["optimize_vias"], explicit);
+    }
+    assert_eq!(board_value(&session), before);
+}

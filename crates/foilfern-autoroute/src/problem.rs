@@ -219,6 +219,8 @@ pub struct RoutingRules {
     /// Enable bounded conflict negotiation and exact-checked exits from
     /// pads temporarily boxed in by other generated routes.
     pub negotiated: bool,
+    /// Reconsider non-critical via-bearing leaves after closing every request.
+    pub optimize_vias: bool,
     /// Collect bounded rejected-move samples for failed strict searches.
     pub search_evidence: bool,
     /// Retry budget-limited strict searches with an obstacle-aware distance field.
@@ -257,6 +259,7 @@ impl Default for RoutingRules {
             max_rip_ups: 3,
             congestion_history: false,
             negotiated: false,
+            optimize_vias: false,
             search_evidence: false,
             detour_search: false,
             order: RoutingOrder::Auto,

@@ -433,6 +433,22 @@ impl Search {
         self.run_with_limit(q, MAX_EXPANSIONS, collect_evidence, cancelled, None)
     }
 
+    /// Optional cleanup cannot spend a full connection search budget.
+    pub fn optimize(
+        &mut self,
+        q: &Query<'_>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Found, SearchFailure> {
+        // A single-layer bypass is cheap. A multi-via branch may need
+        // to cross a long obstacle twice before the saving becomes clear.
+        let limit = if q.via_layers == 0 {
+            64_000
+        } else {
+            MAX_EXPANSIONS / 4
+        };
+        self.run_with_limit(q, limit, false, stop, None)
+    }
+
     pub fn retry_around_obstacles(
         &mut self,
         query: &Query<'_>,

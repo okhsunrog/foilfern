@@ -158,6 +158,10 @@ pub struct RoutingStats {
     pub straightened_launches: usize,
     /// Checked same-package links committed, including reroute work.
     pub package_links: usize,
+    /// Strict probes for reducing vias after a complete routing pass.
+    pub via_trials: usize,
+    /// Generated vias eliminated by retained probes.
+    pub removed_vias: usize,
     /// Requests allocated a corridor before detailed routing.
     pub regional_paths: usize,
     /// Coarse crossings or via regions fully reserved by the plan.

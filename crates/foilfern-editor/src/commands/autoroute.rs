@@ -142,6 +142,10 @@ pub struct Autoroute {
     /// Retry crowded connections with bounded displacement and net-tree repair.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub negotiated: bool,
+    /// Try reducing layer changes on a complete solution. Automatic
+    /// comparison can try it after retaining the original candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimize_vias: Option<bool>,
     /// Initial order within each priority tier; omitted keeps builtin defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<RoutingOrder>,
@@ -376,6 +380,10 @@ pub struct RoutingEffort {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub package_links: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
+    pub via_trials: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub removed_vias: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub regional_paths: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub saturated_boundaries: usize,
@@ -529,6 +537,8 @@ impl Autoroute {
                 edge_recoveries: result.stats.edge_recoveries,
                 straightened_launches: result.stats.straightened_launches,
                 package_links: result.stats.package_links,
+                via_trials: result.stats.via_trials,
+                removed_vias: result.stats.removed_vias,
                 regional_paths: result.stats.regional_paths,
                 saturated_boundaries: result.stats.saturated_boundaries,
 

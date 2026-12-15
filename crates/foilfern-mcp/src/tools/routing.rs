@@ -90,6 +90,9 @@ pub struct RoutingPrepareArgs {
     /// Negotiate crowded exits, restore displaced connections and reconnect
     /// reachable islands. Defaults on for whole bare boards and automatic comparisons on bare boards.
     pub negotiated: Option<bool>,
+    /// Minimize vias after closing the selected connections. Automatic
+    /// comparison can try a separate checked variant if omitted. False disables it.
+    pub optimize_vias: Option<bool>,
     /// Net names or UUIDs to route first and protect from lower priority nets.
     #[serde(default)]
     pub critical_nets: Vec<String>,
@@ -454,6 +457,7 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
     command.pad_escape = args.pad_escape.unwrap_or(false);
     command.congestion_history = args.congestion_history.unwrap_or(false);
     command.negotiated = negotiated;
+    command.optimize_vias = args.optimize_vias;
     command.critical_nets = net_refs(project, &args.critical_nets)?;
     command.avoid_plane_nets = net_refs(project, &args.avoid_plane_nets)?;
     command.avoid_courtyards = component_refs(project, &args.avoid_courtyards)?;

@@ -137,6 +137,13 @@ Keep point-to-point repairs exact and count connectivity after reopening.
 - [x] Plan region demand against free capacity across the board before
   local searches. Compare resulting routes, vias and outstanding pairs on
   both charger placements and the native Cheap FOCer 2 control.
+- [x] Reconsider costly layer changes on independent branches. Keep the
+  original candidate eligible until the replacement passes plane refill,
+  connectivity and geometry checks.
+- [ ] Assign shared pad exits jointly. Distinguish an impossible physical
+  escape from a contested channel and show the limiting objects.
+- [ ] Compare on unseen placements with equal rules, time limits and
+  independent DRC. Measure return paths alongside total length and vias.
 
 ### Independent board controls
 

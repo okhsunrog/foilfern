@@ -24,6 +24,7 @@ use crate::search::{DirFactors, NEUTRAL, Query, STEP, Search, SearchFailure, TUR
 
 mod directed;
 mod local_via;
+mod minimize;
 mod negotiation;
 mod pad_exit;
 pub(crate) mod regions;
@@ -641,6 +642,13 @@ impl<'p> Router<'p> {
         parent
     }
 
+    fn connected_all(&self) -> bool {
+        let components = self.components();
+        self.wires
+            .iter()
+            .all(|w| components[w.a] == components[w.b])
+    }
+
     fn is_connected(&self, w: usize) -> bool {
         let comps = self.components();
         let wire = self.wires[w];
@@ -1197,6 +1205,19 @@ impl<'p> Router<'p> {
         frontier: &mut Vec<FrontierSample>,
         cancelled: &dyn Fn() -> bool,
     ) -> (Result<(), UnroutedReason>, Vec<usize>) {
+        self.try_route_inner(w, soft, frontier, cancelled, 0)
+    }
+
+    fn try_route_inner(
+        &mut self,
+        w: usize,
+        soft: bool,
+        frontier: &mut Vec<FrontierSample>,
+        cancelled: &dyn Fn() -> bool,
+        previous_vias: usize,
+    ) -> (Result<(), UnroutedReason>, Vec<usize>) {
+        let optimize = previous_vias > 0;
+        debug_assert!(!optimize || !soft);
         if !soft {
             frontier.clear();
         }
@@ -1227,6 +1248,18 @@ impl<'p> Router<'p> {
         let mut source_list: Vec<(u32, u32)> = sources.iter().map(|(n, (c, _))| (*n, *c)).collect();
         source_list.sort_unstable();
         let target_costs: HashMap<u32, u32> = targets.iter().map(|(n, (c, _))| (*n, *c)).collect();
+        // Removing the only via requires a common layer. Ignore starts
+        // on other layers instead of searching them up to the budget.
+        if previous_vias == 1 {
+            let cells = self.grid.cells();
+            let target_layers = target_costs
+                .keys()
+                .fold(0u64, |mask, &node| mask | (1 << (node as usize / cells)));
+            source_list.retain(|(node, _)| target_layers & (1 << (*node as usize / cells)) != 0);
+            if source_list.is_empty() {
+                return (Err(UnroutedReason::NoPath), Vec::new());
+            }
+        }
         let map = &self.trace_maps[&(h, clearance)];
         let via_map = &self.via_maps[&clearance];
         let mut via_layers = 0u64;
@@ -1286,7 +1319,7 @@ impl<'p> Router<'p> {
             }),
             grid: &self.grid,
             layers: self.routing.len(),
-            via_layers: if via_layers.count_ones() > 1 {
+            via_layers: if previous_vias != 1 && via_layers.count_ones() > 1 {
                 via_layers
             } else {
                 0
@@ -1303,7 +1336,11 @@ impl<'p> Router<'p> {
                 )
             }),
             owner: owner_of(wire.net),
-            via_cost: self.via_cost,
+            via_cost: if optimize {
+                self.via_cost.saturating_mul(4)
+            } else {
+                self.via_cost
+            },
             bend_cost: self.bend_cost,
             factors: &self.factors,
             soft,
@@ -1315,9 +1352,14 @@ impl<'p> Router<'p> {
             targets: &target_costs,
         };
         self.stats.searches += 1;
-        let collect = self.problem.rules.search_evidence && !soft;
-        let result = self.search.run(&query, collect, cancelled);
-        let retry = self.problem.rules.detour_search
+        let collect = self.problem.rules.search_evidence && !soft && !optimize;
+        let result = if optimize {
+            self.search.optimize(&query, cancelled)
+        } else {
+            self.search.run(&query, collect, cancelled)
+        };
+        let retry = !optimize
+            && self.problem.rules.detour_search
             && !soft
             && matches!(result, Err(SearchFailure::Budget));
         let result = if retry {
@@ -1997,6 +2039,9 @@ impl<'p> Router<'p> {
         if !cancelled && problem.rules.negotiated {
             cancelled = self.negotiate(&mut failures, progress, stop).is_break()
                 || self.finish_edges(&mut failures, progress, stop).is_break();
+        }
+        if !cancelled && problem.rules.optimize_vias && self.connected_all() {
+            cancelled = self.minimize_vias(progress, stop).is_break();
         }
         if !cancelled && problem.rules.negotiated {
             self.straighten_launches(stop);

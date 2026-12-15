@@ -99,6 +99,7 @@ pub struct Attempt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layers: Option<Vec<Layer>>,
     pub effort: RoutingEffort,
+    pub optimize_vias: bool,
     pub acceptable: bool,
     pub new_errors: usize,
     pub new_warnings: usize,
@@ -366,6 +367,8 @@ impl Search {
             effort.edge_recoveries += trial.effort.edge_recoveries;
             effort.straightened_launches += trial.effort.straightened_launches;
             effort.package_links += trial.effort.package_links;
+            effort.via_trials += trial.effort.via_trials;
+            effort.removed_vias += trial.effort.removed_vias;
             effort.regional_paths += trial.effort.regional_paths;
             effort.saturated_boundaries += trial.effort.saturated_boundaries;
             effort.detour_searches += trial.effort.detour_searches;
@@ -380,6 +383,11 @@ impl Search {
         }
         let selected_unrouted = entry.selected_unrouted.unwrap_or(entry.after.unrouted);
         let unmet_preferences = entry.trace_preferences.iter().filter(|p| !p.met).count();
+        let can_optimize = request.optimize_vias.is_none()
+            && self.options.keep == 1
+            && added.vias > 0
+            && request.nets.is_none()
+            && request.via_cost.is_none_or(|v| v > Length::ZERO);
         self.attempts.push(Attempt {
             attempt: self.attempts.len() + 1,
             elapsed_ms: elapsed.as_millis(),
@@ -390,6 +398,7 @@ impl Search {
             layer_cost_percent: request.layer_cost_percent.clone(),
             layers: request.layers.clone(),
             effort,
+            optimize_vias: request.optimize_vias.unwrap_or(false),
             acceptable: entry.acceptable,
             new_errors: entry.new_error_count,
             new_warnings: info.validation.new_warning_count,
@@ -411,7 +420,23 @@ impl Search {
         self.stop = if selected_before == 0 {
             Some(StopReason::NoSelectedGaps)
         } else if self.solutions >= self.options.keep {
-            Some(StopReason::TargetReached)
+            if can_optimize
+                && self.attempts.len() < self.options.max_trials
+                && self.started.elapsed() < self.options.max_time
+            {
+                // Keep the accepted candidate. The same source snapshot
+                // and settings get one more independently validated trial.
+                requests.insert(
+                    self.attempts.len(),
+                    Autoroute {
+                        optimize_vias: Some(true),
+                        ..request.as_ref().clone()
+                    },
+                );
+                None
+            } else {
+                Some(StopReason::TargetReached)
+            }
         } else if self.attempts.len() >= self.options.max_trials {
             Some(StopReason::TrialLimit)
         } else if self.started.elapsed() >= self.options.max_time {

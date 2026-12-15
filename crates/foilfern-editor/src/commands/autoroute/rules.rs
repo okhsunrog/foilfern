@@ -385,6 +385,7 @@ impl<'a> Inputs<'a> {
             pad_escape: self.options.pad_escape,
             congestion_history: self.options.congestion_history,
             negotiated: self.options.negotiated,
+            optimize_vias: self.options.optimize_vias.unwrap_or(false),
             order: self.options.order.map(Into::into).unwrap_or_default(),
             ..default
         }
