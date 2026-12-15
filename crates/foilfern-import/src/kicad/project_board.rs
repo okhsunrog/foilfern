@@ -25,7 +25,7 @@ use foilfern_core::utils::message_logger::MessageLogger;
 use serde_json::Value;
 
 use super::project_import::{ImportedSymbol, Instance, angle, invalid, point, property, read_root};
-use super::types::{KiCadEdge, KiCadFootprint, KiCadLayer};
+use super::types::{KiCadCustomPadAnchor, KiCadEdge, KiCadFootprint, KiCadLayer, KiCadPadShape};
 use super::{Error, KiCadLibraryConverter, KiCadTypeConverter, Result};
 
 mod copper;
@@ -221,6 +221,7 @@ impl BoardSource {
         let board = project.add_board(board, None)?;
         self.add_outline(project, board)?;
         self.add_copper_text(project, board, log)?;
+        let mut counts = BTreeMap::new();
         for node in self.root.children_named("footprint") {
             let reference = property(node, "Reference")
                 .ok_or_else(|| invalid("KiCad footprint has no reference."))?;
@@ -228,7 +229,16 @@ impl BoardSource {
                 let symbol = library
                     .get(&part.library_id)
                     .ok_or(Error::Logic("component source symbol missing"))?;
-                self.add_footprint(project, converter, board, node, part, symbol, log)?;
+                self.add_footprint(
+                    project,
+                    converter,
+                    board,
+                    node,
+                    part,
+                    symbol,
+                    &mut counts,
+                    log,
+                )?;
             } else {
                 if !instances.is_empty()
                     && !node.children_named("attr").any(|attr| {
@@ -247,8 +257,27 @@ impl BoardSource {
                 }
                 let (part, symbol) =
                     self.create_board_component(project, converter, node, reference, log)?;
-                self.add_footprint(project, converter, board, node, &part, &symbol, log)?;
+                self.add_footprint(
+                    project,
+                    converter,
+                    board,
+                    node,
+                    &part,
+                    &symbol,
+                    &mut counts,
+                    log,
+                )?;
             }
+        }
+        if !counts.is_empty() {
+            let summary = counts
+                .into_iter()
+                .map(|(n, count)| format!("User.{n} ({count})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            log.warning(&format!(
+                "Combined graphics from {summary} on the board documentation layer."
+            ));
         }
         self.add_net_ties(project, board, log)?;
         self.add_zones(project, board, log)?;
@@ -404,12 +433,31 @@ impl BoardSource {
         node: &SExpression,
         part: &Instance,
         symbol: &ImportedSymbol,
+        drawings: &mut BTreeMap<u8, usize>,
         log: &MessageLogger<'_>,
     ) -> Result<()> {
         let reference =
             property(node, "Reference").ok_or(Error::Logic("missing footprint reference"))?;
         let log = MessageLogger::child(log, reference);
         let mut footprint = KiCadFootprint::parse(node, &log)?;
+        import_drawing_layers(&mut footprint, drawings);
+        // A custom pad with an explicitly empty primitive list has just
+        // its anchor. Never simplify an unrecognized nonempty list.
+        for (pad, raw) in footprint.pads.iter_mut().zip(node.children_named("pad")) {
+            if pad.shape == KiCadPadShape::Custom
+                && raw
+                    .child("primitives")
+                    .is_some_and(|p| p.children().iter().all(SExpression::is_line_break))
+            {
+                pad.shape = match pad.custom_pad_anchor {
+                    Some(KiCadCustomPadAnchor::Circle) if pad.size.width == pad.size.height => {
+                        KiCadPadShape::Circle
+                    }
+                    Some(KiCadCustomPadAnchor::Rect) => KiCadPadShape::Rect,
+                    _ => pad.shape,
+                };
+            }
+        }
         let rotation = angle(node, "at/@2")?;
         let mirrored = footprint.layer == KiCadLayer::BackCopper;
         normalize_footprint(&mut footprint, rotation, mirrored)?;
@@ -897,6 +945,26 @@ fn copper_layer(name: &str) -> Result<Layer> {
             .and_then(Layer::inner_copper),
     }
     .ok_or_else(|| invalid(format!("Unsupported KiCad board copper layer '{name}'.")))
+}
+
+/// Numbered user layers are non-electrical drawing layers. Project their
+/// linework onto native board documentation, reporting the lost separation
+/// once per board even for drawings with thousands of vectors.
+fn import_drawing_layers(footprint: &mut KiCadFootprint, counts: &mut BTreeMap<u8, usize>) {
+    for layer in footprint
+        .lines
+        .iter_mut()
+        .map(|g| &mut g.layer)
+        .chain(footprint.arcs.iter_mut().map(|g| &mut g.layer))
+        .chain(footprint.circles.iter_mut().map(|g| &mut g.layer))
+        .chain(footprint.polygons.iter_mut().map(|g| &mut g.layer))
+        .chain(footprint.rectangles.iter_mut().map(|g| &mut g.layer))
+    {
+        if let KiCadLayer::User(n) = *layer {
+            *counts.entry(n).or_insert(0usize) += 1;
+            *layer = KiCadLayer::UserDrawing;
+        }
+    }
 }
 
 fn normalize_footprint(

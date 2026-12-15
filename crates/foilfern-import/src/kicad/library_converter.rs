@@ -227,10 +227,17 @@ impl<'a> KiCadLibraryConverter<'a> {
             5000
         };
         for group in C::group_lines_by_layer_and_width(&lines) {
-            let joined =
-                tangent_path_joiner::join(group.paths, Some(Duration::from_millis(timeout)));
-            timed_out |= joined.timed_out;
-            for path in joined.paths {
+            let paths = if generated_by.starts_with("KiCadProject::Footprint::")
+                && group.layer == foilfern_core::types::Layer::BOARD_DOCUMENTATION
+            {
+                tangent_path_joiner::join_unambiguous(group.paths)
+            } else {
+                let joined =
+                    tangent_path_joiner::join(group.paths, Some(Duration::from_millis(timeout)));
+                timed_out |= joined.timed_out;
+                joined.paths
+            };
+            for path in paths {
                 footprint
                     .polygons_mut()
                     .push(foilfern_core::geometry::Polygon::new(

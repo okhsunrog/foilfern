@@ -69,6 +69,68 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn numbered_drawing_layers_retain_graphics_without_one_error_per_stroke() {
+    use foilfern_core::types::Layer;
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("drawings.kicad_pcb");
+    let artwork = r#"
+      (fp_line (start 0 0) (end 1 0) (stroke (width 0.1) (type solid)) (layer "User.9"))
+      (fp_line (start -2 0) (end -1 0) (stroke (width 0.1) (type solid)) (layer "User.9"))
+      (fp_circle (center 0 0) (end 1 0) (stroke (width 0.1) (type solid)) (fill no) (layer "User.5"))
+      (pad "0" thru_hole custom (at 0 4) (size 2 2) (drill 0.8) (layers "*.Cu" "*.Mask")
+        (options (clearance outline) (anchor circle)) (primitives))
+    "#;
+    fs::write(
+        &pcb,
+        PCB.replace("(pad \"A\"", &format!("{artwork}(pad \"A\"")),
+    )
+    .unwrap();
+    let mut session = Session::new();
+    let out = project::project_create(
+        &mut session,
+        serde_json::from_value(json!({
+            "name":"graphics","directory":dir.path().join("graphics"),
+            "create_board":false,"kicad_board":pcb,"kicad_routing":"placement"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let grouped = out
+        .warnings
+        .iter()
+        .filter(|w| w.contains("User.9"))
+        .collect::<Vec<_>>();
+    assert_eq!(grouped.len(), 1, "{:?}", out.warnings);
+    assert!(grouped[0].contains("User.5 (1)") && grouped[0].contains("User.9 (2)"));
+    assert!(
+        !out.warnings.iter().any(|w| w.contains("critical:")),
+        "{:?}",
+        out.warnings
+    );
+    reopen(&mut session, out.result["path"].clone());
+    let p = session.project().unwrap().project();
+    let footprints = p.boards()[0]
+        .devices()
+        .values()
+        .map(|d| d.footprint(p.library()).unwrap());
+    assert_eq!(
+        footprints
+            .clone()
+            .flat_map(|f| f.polygons().iter())
+            .filter(|p| p.layer() == Layer::BOARD_DOCUMENTATION)
+            .count(),
+        2
+    );
+    assert_eq!(
+        footprints
+            .flat_map(|f| f.circles().iter())
+            .filter(|c| c.layer() == Layer::BOARD_DOCUMENTATION)
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn mounting_holes_can_share_placeholders_but_electrical_parts_cannot() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("holes.kicad_pcb");

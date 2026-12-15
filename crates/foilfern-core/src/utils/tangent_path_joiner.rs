@@ -31,7 +31,76 @@ pub struct JoinResult {
 /// the search can take a lot of time. If `timeout` is given, the search is
 /// aborted after that time and a non-optimal (but still valid) result is
 /// returned.
-pub fn join(mut paths: Vec<Path>, timeout: Option<Duration>) -> JoinResult {
+pub fn join(paths: Vec<Path>, timeout: Option<Duration>) -> JoinResult {
+    let (mut result, paths) = unambiguous(paths);
+    // Find all paths and sort by relevance.
+    let mut search = Search {
+        paths: &paths,
+        start: Instant::now(),
+        timeout,
+        timed_out: false,
+        found: Vec::new(),
+    };
+    search.find_all_paths(&Candidate::default());
+    let timed_out = search.timed_out;
+    let mut found = search.found;
+    for candidate in &mut found {
+        candidate.length_or_area = candidate.calc_length_or_area(&paths);
+    }
+    stable_sort_by_less(&mut found, |r1, r2| {
+        // Prio 1: Closed paths.
+        if r1.is_closed() != r2.is_closed() {
+            return r1.is_closed();
+        }
+        // Prio 2: Long open paths or closed paths with a large area, to get
+        // the outest most polygons instead of polygons inside e.g. a symbol
+        // body. Use a tolerance to avoid sub-ULP floating-point differences.
+        let (l1, l2) = (r1.length_or_area, r2.length_or_area);
+        if (l1 - l2).abs() > 50e-9 {
+            return l1 > l2;
+        }
+        // Prio 3: Paths consisting of many joints.
+        let (c1, c2) = (r1.segments.len(), r2.segments.len());
+        if c1 != c2 {
+            return c1 > c2;
+        }
+        // Prio 4: Lower, non-reversed indices.
+        for (s1, s2) in r1.segments.iter().zip(&r2.segments) {
+            if s1.reverse != s2.reverse {
+                return s2.reverse;
+            }
+            if s1.index != s2.index {
+                return s1.index < s2.index;
+            }
+        }
+        false
+    });
+
+    // Add found paths to result.
+    let mut consumed: HashSet<usize> = HashSet::new();
+    for f in &found {
+        if f.indices.is_disjoint(&consumed) {
+            result.push(f.build_path(&paths));
+            consumed.extend(f.indices.iter().copied());
+        }
+    }
+
+    JoinResult {
+        paths: result,
+        timed_out,
+    }
+}
+
+/// Join only unambiguous chains. Decorative drawing layers may contain
+/// thousands of branching strokes with no preferred continuation.
+/// Keep the remaining paths separate, without enumerating alternatives.
+pub fn join_unambiguous(paths: Vec<Path>) -> Vec<Path> {
+    let (mut result, open) = unambiguous(paths);
+    result.extend(open);
+    result
+}
+
+fn unambiguous(mut paths: Vec<Path>) -> (Vec<Path>, Vec<Path>) {
     let mut result = Vec::new();
 
     // Return closed paths as-is and skip invalid paths.
@@ -147,62 +216,7 @@ pub fn join(mut paths: Vec<Path>, timeout: Option<Duration>) -> JoinResult {
         }
     }
 
-    // Find all paths and sort by relevance.
-    let mut search = Search {
-        paths: &paths,
-        start: Instant::now(),
-        timeout,
-        timed_out: false,
-        found: Vec::new(),
-    };
-    search.find_all_paths(&Candidate::default());
-    let timed_out = search.timed_out;
-    let mut found = search.found;
-    for candidate in &mut found {
-        candidate.length_or_area = candidate.calc_length_or_area(&paths);
-    }
-    stable_sort_by_less(&mut found, |r1, r2| {
-        // Prio 1: Closed paths.
-        if r1.is_closed() != r2.is_closed() {
-            return r1.is_closed();
-        }
-        // Prio 2: Long open paths or closed paths with a large area, to get
-        // the outest most polygons instead of polygons inside e.g. a symbol
-        // body. Use a tolerance to avoid sub-ULP floating-point differences.
-        let (l1, l2) = (r1.length_or_area, r2.length_or_area);
-        if (l1 - l2).abs() > 50e-9 {
-            return l1 > l2;
-        }
-        // Prio 3: Paths consisting of many joints.
-        let (c1, c2) = (r1.segments.len(), r2.segments.len());
-        if c1 != c2 {
-            return c1 > c2;
-        }
-        // Prio 4: Lower, non-reversed indices.
-        for (s1, s2) in r1.segments.iter().zip(&r2.segments) {
-            if s1.reverse != s2.reverse {
-                return s2.reverse;
-            }
-            if s1.index != s2.index {
-                return s1.index < s2.index;
-            }
-        }
-        false
-    });
-
-    // Add found paths to result.
-    let mut consumed: HashSet<usize> = HashSet::new();
-    for f in &found {
-        if f.indices.is_disjoint(&consumed) {
-            result.push(f.build_path(&paths));
-            consumed.extend(f.indices.iter().copied());
-        }
-    }
-
-    JoinResult {
-        paths: result,
-        timed_out,
-    }
+    (result, paths)
 }
 
 #[derive(Debug, Clone, Copy)]

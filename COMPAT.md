@@ -1061,6 +1061,9 @@ Rendering only; no file is affected.
   computed with Clipper (only overlapping shapes are united) instead of
   `QPainterPath::united()`, and "is the text inside the grab area" uses the
   same union; the imported files of the upstream test data are identical.
+- KiCad board import maps numbered footprint user-layer drawings onto
+  native board documentation, reporting their source layers together.
+  Only unambiguous endpoints are joined on that non-electrical layer.
 - KiCad mixed round and chamfered pads use a custom copper outline with
   quarter-circle arcs on round corners. The upstream library converter
   warns and drops the chamfers.
