@@ -11,9 +11,18 @@ use super::{AttemptFailures, Items, Progress, RouteId, RouteState, Router, Unrou
 
 const MAX_TRIALS: usize = 24;
 const MAX_TRIAL_WIRES: usize = 12;
+/// Limit the number of displaced branches a single target can ask to keep.
+/// All retries count against the same global trial and work limits.
+const MAX_AVOIDED: usize = 3;
 const MAX_TRIAL_WORK: usize = 96;
 const MAX_ISLAND_SEARCHES: usize = 32;
 const MAX_INCIDENT: usize = 16;
+
+enum Repair {
+    Complete,
+    Blocked(usize),
+    Exhausted,
+}
 
 /// Preserve generated geometry, connectivity and individual rip-up budgets.
 /// Work counters and learned congestion survive even a rejected attempt.
@@ -64,36 +73,43 @@ impl Router<'_> {
         if self.problem.rules.max_rip_ups > 0 && self.routes.iter().any(Option::is_some) {
             let mut targets = self.missing();
             targets.sort_by_key(|&i| !self.is_critical(self.wires[i].net));
-            for w in targets.into_iter().take(MAX_TRIALS) {
-                if budget == 0 {
+            let mut trials = MAX_TRIALS;
+            for w in targets {
+                if budget == 0 || trials == 0 {
                     break;
                 }
                 if self.is_connected(w) {
                     continue;
                 }
-                if stop() {
-                    return ControlFlow::Break(());
-                }
-                self.report(progress)?;
-                let before = self.missing();
-                let saved = Checkpoint::capture(self);
-                self.stats.negotiation_trials += 1;
-                let outcome = self.restore_neighborhood(w, &mut budget, progress, stop);
-                if matches!(outcome, ControlFlow::Continue(true)) && !stop() {
-                    let after = self.missing();
-                    // Each original pair is a distinct obligation. A net's
-                    // aggregate count could hide a lost branch.
-                    if after.len() < before.len()
-                        && after.iter().all(|i| before.binary_search(i).is_ok())
+                let mut avoid = Vec::new();
+                while trials > 0 && budget > 0 {
+                    trials -= 1;
+                    let p = match self.trial(w, &avoid, &mut budget, progress, stop)? {
+                        Repair::Complete => {
+                            self.stats.negotiation_recoveries += 1;
+                            failures[w] = AttemptFailures::default();
+                            break;
+                        }
+                        Repair::Exhausted => break,
+                        Repair::Blocked(p) => p,
+                    };
+                    if p == w
+                        || self.wire_route[p].is_none()
+                        || avoid.len() >= MAX_AVOIDED
+                        || avoid.contains(&p)
                     {
-                        self.stats.negotiation_recoveries += 1;
-                        failures[w] = AttemptFailures::default();
-                        continue;
+                        break;
                     }
-                }
-                saved.restore(self);
-                if outcome.is_break() || stop() {
-                    return ControlFlow::Break(());
+                    avoid.push(p);
+                    // With no other movable branch the strict search has
+                    // already ruled out this alternative.
+                    if !self.routes.iter().flatten().any(|r| {
+                        !avoid.contains(&r.wire)
+                            && self.rip_count[r.wire] < self.problem.rules.max_rip_ups
+                            && (self.is_critical(self.wires[w].net) || !self.is_critical(r.net))
+                    }) {
+                        break;
+                    }
                 }
             }
         }
@@ -101,6 +117,48 @@ impl Router<'_> {
             self.join_islands(failures, progress, stop)?;
         }
         ControlFlow::Continue(())
+    }
+
+    /// If one path displaced a neighbor we could not restore, try a
+    /// different path around that neighbor's original copper. The pins
+    /// expire after the trial without consuming the neighbor's budget.
+    fn trial(
+        &mut self,
+        target: usize,
+        avoid: &[usize],
+        budget: &mut usize,
+        progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
+        stop: &dyn Fn() -> bool,
+    ) -> ControlFlow<(), Repair> {
+        if stop() {
+            return ControlFlow::Break(());
+        }
+        self.report(progress)?;
+        let before = self.missing();
+        let saved = Checkpoint::capture(self);
+        for &p in avoid {
+            self.rip_count[p] = self.problem.rules.max_rip_ups;
+        }
+        self.stats.negotiation_trials += 1;
+        let result = self.restore_neighborhood(target, budget, progress, stop);
+        if stop() {
+            saved.restore(self);
+            return ControlFlow::Break(());
+        }
+        if matches!(result, ControlFlow::Continue(Repair::Complete)) {
+            let after = self.missing();
+            // A net's aggregate count could hide a lost branch.
+            if after.len() < before.len() && after.iter().all(|i| before.binary_search(i).is_ok()) {
+                for &p in avoid {
+                    self.rip_count[p] = saved.rip_count[p];
+                }
+                return result;
+            }
+            saved.restore(self);
+            return ControlFlow::Continue(Repair::Exhausted);
+        }
+        saved.restore(self);
+        result
     }
 
     /// Keep every accepted connection. Only reconsider missing requests
@@ -146,7 +204,7 @@ impl Router<'_> {
         budget: &mut usize,
         progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
         stop: &dyn Fn() -> bool,
-    ) -> ControlFlow<(), bool> {
+    ) -> ControlFlow<(), Repair> {
         let mut queued = VecDeque::from([target]);
         let mut pinned = Vec::new();
         while let Some(w) = queued.pop_front() {
@@ -154,7 +212,7 @@ impl Router<'_> {
                 continue;
             }
             if *budget == 0 || pinned.len() >= MAX_TRIAL_WIRES {
-                return ControlFlow::Continue(false);
+                return ControlFlow::Continue(Repair::Exhausted);
             }
             if stop() {
                 return ControlFlow::Break(());
@@ -173,7 +231,7 @@ impl Router<'_> {
                 match result {
                     Ok(()) => queued.extend(displaced),
                     Err(UnroutedReason::Cancelled) => return ControlFlow::Break(()),
-                    Err(_) => return ControlFlow::Continue(false),
+                    Err(_) => return ControlFlow::Continue(Repair::Blocked(w)),
                 }
             }
             pinned.push((w, self.rip_count[w]));
@@ -182,7 +240,7 @@ impl Router<'_> {
         for (w, previous) in pinned {
             self.rip_count[w] = previous;
         }
-        ControlFlow::Continue(true)
+        ControlFlow::Continue(Repair::Complete)
     }
 
     /// If A-B and B-C are open, try A-C without removing any copper. Replace

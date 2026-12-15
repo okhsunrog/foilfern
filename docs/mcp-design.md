@@ -1542,12 +1542,14 @@ foreign copper, board and drill rules still apply. Enabling
 `congestion_history` also retains the costs of contested tiles during
 rejected attempts.
 
-At most 24 outstanding requests enter local repair per pass, with 12
-wire attempts per neighborhood and 96 overall. Each attempt can include a
-strict and a displacement search. Restored connections are pinned for that
-transaction. A failed, cancelled or over-budget trial restores the previous
-copper and rip-up counts. Successful trials must strictly reduce the set of
-open terminal pairs.
+Local repair allows 24 trials per pass, with 12 wire attempts per
+neighborhood and 96 overall. Each attempt can include a strict and a
+displacement search. Restored connections stay pinned during a trial.
+If a displaced branch cannot be restored, another trial can protect its
+original copper and seek a different path around it. Up to three such
+constraints can accumulate for one target within the same limits.
+Failed and cancelled trials restore the copper and the original rip-up
+counts. Successful trials must strictly reduce the set of open pairs.
 
 For whole-net connectivity, if A–B and B–C fail, the router can try A–C
 without removing copper. One gap to B remains. At most 32 such searches

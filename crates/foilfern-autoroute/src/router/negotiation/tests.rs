@@ -94,6 +94,103 @@ fn a_failed_or_cancelled_chain_restores_occupancy_and_original_copper() {
     }
 }
 
+// Two horizontal barriers leave the same top-to-bottom demand blocked
+// on both layers. The cheaper top conflict cannot be restored. The other
+// barrier can cross the demand using a pair of vias on the bottom route.
+fn two_barriers() -> RoutingProblem {
+    let point = |x: i64, y: i64| Point::from_nm(x * 1_000_000, y * 1_000_000);
+    let mut p = RoutingProblem::new(
+        vec![vec![point(0, 0), point(12, 0), point(12, 12), point(0, 12)]],
+        vec![Layer::TOP_COPPER, Layer::BOT_COPPER],
+        Default::default(),
+    );
+    p.rules.negotiated = true;
+    p.rules.max_rip_ups = 1;
+    p.rules.layer_cost_percent.insert(Layer::BOT_COPPER, 175);
+    for (ends, layers, allow_vias) in [
+        (
+            [point(1, 9), point(11, 9)],
+            LayerScope::single(Layer::TOP_COPPER),
+            false,
+        ),
+        (
+            [point(1, 3), point(11, 3)],
+            LayerScope::single(Layer::BOT_COPPER),
+            true,
+        ),
+        ([point(6, 1), point(6, 11)], LayerScope::All, false),
+    ] {
+        let net = Uuid::new_random();
+        if !allow_vias {
+            p.rules.no_vias.insert(net);
+        }
+        let [a, b] = ends.map(|position| {
+            p.add_terminal(Terminal {
+                position,
+                net,
+                layers: layers.clone(),
+                clearance: None,
+                shape: Shape::rect(position, Length::new(1_200_000), Length::new(1_200_000)),
+            })
+        });
+        p.connect(a, b);
+    }
+    p
+}
+
+#[test]
+fn retry_keeps_the_displaced_branch_that_could_not_be_restored() {
+    let p = two_barriers();
+    let mut r = Router::new(&p).unwrap();
+    let mut failures = vec![AttemptFailures::default(); 3];
+    for i in [0, 1] {
+        r.try_route(i, false, &mut vec![], &|| false).0.unwrap();
+    }
+    let before = r.wire_route[0];
+    assert_eq!(r.missing(), vec![2]);
+    assert!(
+        r.negotiate(&mut failures, &mut |_| ControlFlow::Continue(()), &|| false)
+            .is_continue()
+    );
+    r.verify_all(&mut failures);
+    assert!(r.missing().is_empty());
+    assert_eq!(r.stats.negotiation_trials, 2);
+    assert_eq!(r.stats.negotiation_recoveries, 1);
+    assert_eq!(r.wire_route[0], before);
+    assert_eq!(r.rip_count, [0, 1, 0]);
+    assert_eq!(r.into_result(&failures, false).vias().count(), 2);
+}
+
+#[test]
+fn cancellation_during_a_constrained_retry_restores_the_original_budgets() {
+    let p = two_barriers();
+    let mut r = Router::new(&p).unwrap();
+    let mut failures = vec![AttemptFailures::default(); 3];
+    for i in [0, 1] {
+        r.try_route(i, false, &mut vec![], &|| false).0.unwrap();
+    }
+    let before = r.wire_route.clone();
+    let mut calls = 0;
+    let result = r.negotiate(
+        &mut failures,
+        &mut |_| {
+            calls += 1;
+            if calls == 4 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+        &|| false,
+    );
+    assert!(result.is_break());
+    assert_eq!(r.stats.negotiation_trials, 2);
+    assert_eq!(r.wire_route, before);
+    assert_eq!(r.rip_count, [0, 0, 0]);
+    r.verify_all(&mut failures);
+    assert_eq!(r.missing(), vec![2]);
+}
+
 #[test]
 fn negotiation_respects_the_critical_tier_and_exhausted_rip_up_counts() {
     for critical in [false, true] {
