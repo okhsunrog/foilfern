@@ -1649,7 +1649,7 @@ already open in the original snapshot. Additional runs keep layer,
 priority, width, via, clearance and
 avoidance settings. Each pass treats earlier copper as fixed, refills,
 checks the whole board and stops on no progress or rejection. An unresolved
-regression still prevents apply.
+regression prevents automatic recommendation and default apply.
 
 `routing` describes the first search. With a nonzero budget, inspect
 `refill.trials[]` for the targeted net IDs, before/after checks, attempted
@@ -1681,6 +1681,15 @@ ID in `unrouted_regressions` and includes names, before/after counts and
 sampled air-wire endpoints in mm in `unrouted_regression_details`. These
 endpoints describe the rebuilt connection tree and help locate lost plane
 contacts. The sample covers up to 20 nets and eight air wires per net.
+
+For intentional intermediate work on a builtin trial only, `routing_apply`
+accepts `accept_unrouted` with the exact names of all nets losing connectivity.
+Empty, partial, duplicated, unknown or extra names never authorize a loss.
+Critical nets, incomplete checks, changed net assignments, new errors other
+than missing connections and blocking requirements always prevent this override.
+The result stays partial and shows `accepted_unrouted` plus the original
+regression verdict. Repair those nets before release.
+
 `validation.connectivity_progress` reports `improved`, `unchanged`, or
 `regressed` independently of `acceptable`. A regression on any net takes
 precedence. `unrouted_improvements` lists up to 20 nets with their names and

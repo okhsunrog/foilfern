@@ -1402,6 +1402,80 @@ fn comparison_checks_refills_independently_and_rejects_invalid_budgets() {
 }
 
 #[test]
+fn explicit_gap_acknowledgement_is_exact_noncritical_and_undoable() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, _) = plane_crossing_session(dir.path());
+    let before = board_value(&session);
+    let revision = session.project().unwrap().project().revision();
+    let prepare = |s: &mut Session, critical: bool| {
+        let priority = if critical { json!(["A"]) } else { json!([]) };
+        let out = routing::routing_prepare(
+            s,
+            args(json!({
+                "nets":["A","B"],"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2,
+                "critical_nets":priority
+            })),
+        )
+        .unwrap()
+        .result;
+        assert_eq!(
+            out["validation"]["unrouted_regression_details"][0]["name"], "A",
+            "{out}"
+        );
+        out["candidate"].clone()
+    };
+    let apply = |s: &mut Session, key: &Value, accept: Value| {
+        routing::routing_apply(
+            s,
+            args(json!({
+                "candidate":key,"expected_revision":revision,"accept_unrouted":accept
+            })),
+        )
+    };
+    let priority = prepare(&mut session, true);
+    assert_eq!(
+        apply(&mut session, &priority, json!(["A"]))
+            .unwrap_err()
+            .kind,
+        ErrorKind::Refused
+    );
+    let candidate = prepare(&mut session, false);
+    for wrong in [
+        json!([]),
+        json!(["B"]),
+        json!(["a"]),
+        json!(["A", "B"]),
+        json!(["A", "A"]),
+    ] {
+        assert_eq!(
+            apply(&mut session, &candidate, wrong).unwrap_err().kind,
+            ErrorKind::Refused
+        );
+        assert_eq!(session.project().unwrap().project().revision(), revision);
+    }
+    assert_eq!(board_value(&session), before);
+    let out = apply(&mut session, &candidate, json!(["A"])).unwrap();
+    assert_eq!(out.result["accepted_unrouted"], json!(["A"]));
+    assert_eq!(out.result["validation"]["acceptable"], false);
+    assert_eq!(
+        out.result["validation"]["connectivity_progress"],
+        "regressed"
+    );
+    assert_eq!(out.result["validation"]["new_error_count"], 0);
+    assert_eq!(out.result["applied"], true);
+    assert!(out.warnings.iter().any(|w| w.contains("acknowledged")));
+    assert_eq!(
+        board_edit::unrouted(&session, Default::default())
+            .unwrap()
+            .result["air_wires"][0]["net"],
+        "A"
+    );
+    write::undo_redo(&mut session, Default::default(), false).unwrap();
+    assert_eq!(board_value(&session), before);
+    assert!(apply(&mut session, &priority, json!(["A"])).is_err());
+}
+
+#[test]
 fn builtin_candidate_cannot_break_another_nets_plane_connection() {
     use foilfern_mcp::tools::layout::board_get;
 

@@ -258,6 +258,64 @@ impl RoutingCandidate {
         &self.info
     }
 
+    /// Permit only a reviewed loss of connectivity on the exact set
+    /// of named, noncritical nets. Use the complete ID list, never the
+    /// truncated diagnostic samples in the wire response.
+    fn check_accepted_gaps(&self, project: &Project, names: &[String]) -> Result<(), RoutingError> {
+        let v = &self.info.validation;
+        if names.is_empty() {
+            return if v.acceptable {
+                Ok(())
+            } else {
+                Err(RoutingError::Refused("The candidate failed routing validation. Inspect its DRC, connectivity and board requirements.".into()))
+            };
+        }
+        let RoutingCandidateDetails::Builtin { request, .. } = &self.info.details else {
+            return Err(RoutingError::Refused(
+                "Only builtin routing candidates support accept_unrouted.".into(),
+            ));
+        };
+        if v.unrouted_regressions.is_empty()
+            || !v.before.ran
+            || !v.after.ran
+            || !v.before.complete
+            || !v.after.complete
+            || !v.netlist_preserved
+            || v.new_error_count != 0
+            || v.new_copper_error_count != 0
+            || v.board_requirements_after
+                .iter()
+                .any(crate::board_requirements::Finding::blocks_routing)
+        {
+            return Err(RoutingError::Refused("accept_unrouted requires complete checks, unchanged connectivity assignments, no new DRC errors other than missing connections, and no blocking board requirement.".into()));
+        }
+        let requested: BTreeSet<_> = names.iter().map(String::as_str).collect();
+        if requested.len() != names.len()
+            || names.len() != v.unrouted_regressions.len()
+            || !v.unrouted_regressions.iter().all(|&id| {
+                project
+                    .circuit()
+                    .net_signal(id)
+                    .is_some_and(|net| requested.contains(net.name().as_str()))
+            })
+        {
+            return Err(RoutingError::Refused(
+                "accept_unrouted must name every regressed net exactly once and no other net."
+                    .into(),
+            ));
+        }
+        let critical = request.critical_net_ids(project, self.info.board)?;
+        if v.unrouted_regressions
+            .iter()
+            .any(|net| critical.contains(net))
+        {
+            return Err(RoutingError::Refused(
+                "A critical net lost connectivity.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Exact forward patch for read-only preview, in application order.
     pub fn mutations(&self) -> &[Mutation] {
         &self.mutations
@@ -801,14 +859,23 @@ impl RoutingService {
         editor: &mut ProjectEditor,
         id: Uuid,
     ) -> Result<RoutingCandidateInfo, RoutingError> {
+        self.apply_accepting_gaps(editor, id, &[])
+    }
+
+    /// Apply a builtin trial with explicit acknowledgement of the named
+    /// new gaps. The original validation remains visible after applying.
+    pub fn apply_accepting_gaps(
+        &mut self,
+        editor: &mut ProjectEditor,
+        id: Uuid,
+        names: &[String],
+    ) -> Result<RoutingCandidateInfo, RoutingError> {
         let candidate = self.candidate(id)?;
         self.check_source(editor.project(), candidate)?;
         if editor.undo_stack().is_group_active() {
             return Err(crate::Error::GroupActive.into());
         }
-        if !candidate.info.validation.acceptable {
-            return Err(RoutingError::Refused("The candidate failed routing validation. Inspect its DRC, connectivity and board requirements.".into()));
-        }
+        candidate.check_accepted_gaps(editor.project(), names)?;
         let text = match candidate.info.details {
             RoutingCandidateDetails::Builtin { .. }
             | RoutingCandidateDetails::Regional { .. }
@@ -1070,6 +1137,49 @@ mod tests {
                 .info
                 .baseline_reused
         }));
+    }
+
+    #[test]
+    fn acknowledging_an_open_never_waives_other_validation_failures() {
+        let (mut editor, service, board) = baseline_fixture();
+        editor
+            .execute(crate::commands::AddNet {
+                name: Some(foilfern_core::types::CircuitIdentifier::new("A").unwrap()),
+                net_class: None,
+            })
+            .unwrap();
+        let net = editor
+            .project()
+            .circuit()
+            .net_signal_by_name("A")
+            .unwrap()
+            .0;
+        let mut candidate = prepare_board(&service, &editor, board);
+        let v = &mut candidate.info.validation;
+        v.unrouted_regressions.push(net);
+        v.acceptable = false;
+        let names = ["A".to_owned()];
+        assert!(
+            candidate
+                .check_accepted_gaps(editor.project(), &names)
+                .is_ok()
+        );
+        let base = candidate.info.validation.clone();
+        let damage: [fn(&mut RoutingValidation); 5] = [
+            |v| v.before.ran = false,
+            |v| v.after.complete = false,
+            |v| v.new_error_count = 1,
+            |v| v.new_copper_error_count = 1,
+            |v| v.netlist_preserved = false,
+        ];
+        for fault in damage {
+            candidate.info.validation = base.clone();
+            fault(&mut candidate.info.validation);
+            assert!(matches!(
+                candidate.check_accepted_gaps(editor.project(), &names),
+                Err(RoutingError::Refused(_))
+            ));
+        }
     }
 
     #[test]

@@ -255,6 +255,19 @@ pub struct RoutingCandidateArgs {
     pub expected_revision: Option<u64>,
 }
 
+/// Only apply can acknowledge a specific connectivity regression.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutingApplyArgs {
+    pub candidate: String,
+    /// Reject if the current live revision differs.
+    pub expected_revision: Option<u64>,
+    /// Exact names of all nets losing connectivity in this builtin trial.
+    /// Critical nets, incomplete checks and other errors cannot be accepted.
+    #[serde(default)]
+    pub accept_unrouted: Vec<String>,
+}
+
 /// Geometry preview is the exact model patch, paginated without truncating
 /// the stored candidate. An omitted limit returns up to 100 mutations.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -969,13 +982,17 @@ fn patch_preview(session: &Session, args: RoutingPreviewArgs) -> ToolResult<Tool
 }
 
 /// Apply one reviewed candidate with the editor's ordinary atomic undo path.
-pub fn routing_apply(session: &mut Session, args: RoutingCandidateArgs) -> ToolResult<ToolOutput> {
+pub fn routing_apply(session: &mut Session, args: RoutingApplyArgs) -> ToolResult<ToolOutput> {
     let open = session.project_mut()?;
     write::check_revision(open.project(), args.expected_revision)?;
     let revision_before = open.project().revision();
     let info = open
         .routing
-        .apply(&mut open.editor, candidate_id(&args.candidate)?)
+        .apply_accepting_gaps(
+            &mut open.editor,
+            candidate_id(&args.candidate)?,
+            &args.accept_unrouted,
+        )
         .map_err(routing_error)?;
     let summary = if info.mutation_count == 0 {
         "Consumed a checked candidate with no model changes."
@@ -983,6 +1000,10 @@ pub fn routing_apply(session: &mut Session, args: RoutingCandidateArgs) -> ToolR
         "Applied reviewed routing candidate as one undo step."
     };
     let mut out = candidate_output(summary, &info)?;
+    if !args.accept_unrouted.is_empty() {
+        out.result["accepted_unrouted"] = json!(args.accept_unrouted);
+        out=out.partial().warn(format!("Applied with acknowledged connectivity losses on {}. Review and repair these connections.", args.accept_unrouted.join(", ")));
+    }
     let (changes, count) = write::changes_since(open.project(), revision_before);
     out.result["applied"] = json!(true);
     out.result["consumed"] = json!(true);

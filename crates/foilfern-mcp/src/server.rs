@@ -1517,11 +1517,11 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Apply a checked routing candidate exactly once, as one undo group. Rejects stale revisions and candidates with new DRC errors or incomplete checks; does not rerun routing."
+        description = "Apply one checked routing candidate as one undo group. Refuses lost connectivity unless accept_unrouted exactly names all affected noncritical nets of a builtin trial. Always rejects stale revisions, incomplete checks and new non-connectivity errors."
     )]
     async fn routing_apply(
         &self,
-        Parameters(args): Parameters<crate::tools::routing::RoutingCandidateArgs>,
+        Parameters(args): Parameters<crate::tools::routing::RoutingApplyArgs>,
     ) -> Result<CallToolResult, McpError> {
         self.run(move |s| crate::tools::routing::routing_apply(s, args))
             .await
