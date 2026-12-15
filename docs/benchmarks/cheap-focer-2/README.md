@@ -180,3 +180,20 @@ closed 399/408 native and **386/395** in KiCad. It used 312 vias and
 and after KiCad 10.0.8 DRC. No new errors, warnings or drill contacts
 were found. All six ties and `/MCU/ADC_TEMP` connected. The original
 378/395 trial remains the blind score.
+
+### Directed launches
+
+On the same saved placement, KiCad 10.0.8 confirmed **390/395** with
+2629 segments, 333 vias and 4079.28 mm of copper. This closes four more
+connections for 21 more vias and 139.38 mm of extra track. The open nets
+are `PD2`, `PB3`, `PB4`, `/MCU/H1` and `/MCU/LED_RED`. The missing set
+changed, so this is a new complete pass. There were no additional KiCad
+errors, warnings or drilled lands. Foilfern reported 403/408 and the same
+five opens after reopening.
+
+The release `target/release/foilfern-mcp` built from `30a1ca4` plus the
+directed-exit changes had SHA-256
+`3b890055c3ec6ced4a0340a3035513ecf1a31e4e1ee216ca62e60314d15db414`.
+The run used 588 searches and 114 rip-ups. It reports 277 endpoint
+refinements. The strict edge pass checked 421 segments and reused 1242
+cached answers.

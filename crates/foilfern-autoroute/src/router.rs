@@ -22,6 +22,7 @@ use crate::result::{
 };
 use crate::search::{DirFactors, NEUTRAL, Query, STEP, Search, SearchFailure, TURN_45};
 
+mod directed;
 mod local_via;
 mod negotiation;
 mod pad_exit;
@@ -946,6 +947,29 @@ impl<'p> Router<'p> {
                 out.extend(exits.into_iter().take(4));
             }
         }
+        if is_pad && wide_inside && self.problem.rules.negotiated {
+            for (p, elbow) in directed::lanes(&core, r, pos, h, self.grid.pitch) {
+                let mut preferred = collect(
+                    &|q, cu| {
+                        let bend = elbow.unwrap_or(q);
+                        (within_region(bend, h)
+                            && clear(pos, bend, cu)
+                            && (bend == q || clear(bend, q, cu)))
+                        .then_some(elbow)
+                    },
+                    p,
+                    p,
+                    true,
+                );
+                for access in &mut preferred {
+                    // Credit only the launch itself, never a later grid
+                    // step or via. A blocked or long detour can lose to
+                    // any of the unmodified alternatives above.
+                    access.cost = access.cost.saturating_sub(STEP);
+                }
+                out.extend(preferred);
+            }
+        }
         if let Some(neck) = neck {
             // Look for a short, exact-checked connection to an already
             // usable full-width node. The main search stays full width.
@@ -1501,13 +1525,11 @@ impl<'p> Router<'p> {
         }
     }
 
-    fn commit(&mut self, w: usize, runs: Vec<Run>, vias: Vec<P>, start: Ep, end: Ep) {
-        let id = self.routes.len();
-        let net = self.wires[w].net;
+    fn route_items(&self, id: RouteId, net: u32, runs: &[Run], vias: &[P]) -> Vec<Item> {
         let r = self.rules;
         let clearance = self.items.clearance(net);
         let mut new_items = Vec::new();
-        for run in &runs {
+        for run in runs {
             let hw = run.half_width() as f64;
             for pair in run.points.windows(2) {
                 new_items.push(Item {
@@ -1524,7 +1546,7 @@ impl<'p> Router<'p> {
             }
         }
         let drill_keep = r.drill_clearance + 2.0 * r.via_drill_radius;
-        for &v in &vias {
+        for &v in vias {
             new_items.push(Item {
                 core: Core::Point(v),
                 net,
@@ -1537,6 +1559,13 @@ impl<'p> Router<'p> {
                 route: Some(id),
             });
         }
+        new_items
+    }
+
+    fn commit(&mut self, w: usize, runs: Vec<Run>, vias: Vec<P>, start: Ep, end: Ep) {
+        let id = self.routes.len();
+        let net = self.wires[w].net;
+        let new_items = self.route_items(id, net, &runs, &vias);
         let mut indices = Vec::new();
         for item in new_items {
             for (&(mh, clearance), map) in &mut self.trace_maps {
@@ -1883,6 +1912,9 @@ impl<'p> Router<'p> {
         if !cancelled && problem.rules.negotiated {
             cancelled = self.negotiate(&mut failures, progress, stop).is_break()
                 || self.finish_edges(&mut failures, progress, stop).is_break();
+        }
+        if !cancelled && problem.rules.negotiated {
+            self.straighten_launches(stop);
         }
         self.verify_all(&mut failures);
         (self.into_result(&failures, cancelled), cancelled)

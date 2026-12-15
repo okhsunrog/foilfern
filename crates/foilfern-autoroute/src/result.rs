@@ -154,6 +154,8 @@ pub struct RoutingStats {
     pub edge_cache_hits: usize,
     /// Residual requests closed using exact edge checks.
     pub edge_recoveries: usize,
+    /// Terminal launches aligned without an extra bend after the search.
+    pub straightened_launches: usize,
     /// Strict fallback searches using obstacle-aware distances.
     pub detour_searches: usize,
     /// Isolated pad-exit searches against the original geometry.

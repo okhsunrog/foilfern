@@ -1541,6 +1541,16 @@ probe. The lifetime is one search on immutable geometry. Nonzero
 `effort.edge_checks`, `effort.edge_cache_hits` and `effort.edge_recoveries`
 report geometry tests, reuses and connections added in this pass.
 
+Negotiated routing also tests straight exits at both ends of a pad
+with a bounding aspect ratio of at least 4. The launch travels at least
+half a trace width beyond the end before meeting the grid at 45 degrees.
+The normal access points stay available. After the search the router
+can straighten the first or last few segments without moving attachment
+points, adding a bend or changing a via. It preserves reduced-width
+launches and routes tapped by other branches. The final geometry check
+includes every edit. `effort.straightened_launches` counts the endpoint
+refinements.
+
 The reported copper margin belongs to the conservative grid. At pads
 with no interior entry the router can extend a checked lead up to twelve
 grid steps beyond the land. A known axis-aligned pad envelope or an

@@ -356,7 +356,9 @@ non-connectivity counters and per-net regression gates retain their scope. See
   release router directly, outside the schematic import workflow.
   The subsequent native replay with verified net ties reached 386/395
   in independent KiCad DRC. The same check on the imported author's
-  layout found zero open nets. See the replay for remaining DRC findings.
+  layout found zero open nets. Directed pad exits raised the native
+  rerouting result to 390/395 in KiCad with 333 vias. See the replay
+  for remaining DRC findings.
 
 - The [router comparison](benchmarks/compact-charger/router-comparison.md)
   separates the two Backplane paths, checks tscircuit output and tracks

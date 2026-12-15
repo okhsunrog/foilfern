@@ -259,6 +259,7 @@ impl Search {
             effort.edge_checks += trial.effort.edge_checks;
             effort.edge_cache_hits += trial.effort.edge_cache_hits;
             effort.edge_recoveries += trial.effort.edge_recoveries;
+            effort.straightened_launches += trial.effort.straightened_launches;
             effort.detour_searches += trial.effort.detour_searches;
             effort.exit_probes += trial.effort.exit_probes;
             effort.exit_retries += trial.effort.exit_retries;

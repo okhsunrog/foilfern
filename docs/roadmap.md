@@ -132,7 +132,7 @@ Keep point-to-point repairs exact and count connectivity after reopening.
   A 0.61 mm corridor carries a 0.20 mm route at 0.20 mm clearance.
   A 0.598 mm corridor remains blocked. Never retain a collision result
   across a change to the routing geometry.
-- [ ] Prefer straight pad exits using the land geometry. Retain a relaxed
+- [x] Prefer straight pad exits using the land geometry. Retain a relaxed
   fallback for obstructed exits and check the actual copper.
 - [ ] Plan region demand against free capacity across the board before
   local searches. Compare resulting routes, vias and outstanding pairs on

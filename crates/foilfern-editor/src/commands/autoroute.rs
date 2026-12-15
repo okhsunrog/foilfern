@@ -369,6 +369,8 @@ pub struct RoutingEffort {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub edge_recoveries: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
+    pub straightened_launches: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub detour_searches: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub exit_probes: usize,
@@ -515,6 +517,7 @@ impl Autoroute {
                 edge_checks: result.stats.edge_checks,
                 edge_cache_hits: result.stats.edge_cache_hits,
                 edge_recoveries: result.stats.edge_recoveries,
+                straightened_launches: result.stats.straightened_launches,
                 detour_searches: result.stats.detour_searches,
                 exit_probes: result.stats.exit_probes,
                 exit_retries: result.stats.exit_retries,

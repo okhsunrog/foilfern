@@ -191,3 +191,21 @@ found 78 named nets, 283 plated holes and no open or short. The original
 30 drill-to-land contacts, 26 mask/paste contacts and clipped dot remain.
 This is an alternative request. The automatic post-edit preservation
 task stays open.
+
+## Directed exits and edge checks
+
+On the saved A and B placements with the matching drill-to-edge rule,
+[the same release build as the controller replay](../cheap-focer-2/README.md#directed-launches)
+kept 326 and 325 connections out of 335. The via counts stayed at 114
+and 128. Segments fell from 1391 to 1307 and from 1739 to 1634. Length
+increased to 1791.29 and 1953.70 mm. Non-orthogonal segments whose two
+axis lengths differed fell from 358 to 177 and from 394 to 202, including
+the parts of a lead hidden inside its pad. Reopened boards had only the
+9 and 10 remaining opens. The independent KiCad checks found no new
+errors or drill-to-pad contacts.
+
+The exact edge cache is active on the residual strict search. Using it
+from the first wire increased the remaining connections on all three
+boards in a development comparison. The retained variant keeps the
+fast conservative search for initial allocation and never moves a
+completed route in the final edge pass.
