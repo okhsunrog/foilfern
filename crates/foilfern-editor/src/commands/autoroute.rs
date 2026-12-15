@@ -452,12 +452,8 @@ impl Autoroute {
         let started = std::time::Instant::now();
         let mut extracted =
             extract_with_branches(tx.project(), board, &self, nets.as_ref(), branches)?;
-        let links = self.connect_coincident_pads(tx, board, &extracted, branches, &cancelled)?;
-        if links != 0 {
-            // Native connectivity now includes the pad links. The grid only
-            // needs to handle the remaining requests.
-            extracted = extract_with_branches(tx.project(), board, &self, nets.as_ref(), branches)?;
-        }
+        let links =
+            self.connect_coincident_pads(tx, board, &mut extracted, branches, &cancelled)?;
         if let Some(region) = branch_region {
             extracted
                 .problem
@@ -578,7 +574,7 @@ impl Autoroute {
         &self,
         tx: &mut Transaction<'_>,
         board: BoardId,
-        extracted: &ExtractedProblem,
+        extracted: &mut ExtractedProblem,
         branches: &[AirWire],
         cancelled: &impl Fn() -> bool,
     ) -> Result<usize> {
@@ -674,6 +670,16 @@ impl Autoroute {
                 }
             }
         }
+        if links.is_empty() {
+            return Ok(0);
+        }
+        let terminals: BTreeMap<_, _> = extracted
+            .terminal_anchors
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, a)| (a, TerminalId(i)))
+            .collect();
         let mut connected = 0;
         for ((component, from), (other, to), net, layer) in links {
             if cancelled() {
@@ -685,6 +691,17 @@ impl Autoroute {
             {
                 continue;
             }
+            let terminal = |device: ComponentInstanceId, pad| {
+                terminals
+                    .get(&TraceAnchor::FootprintPad {
+                        device: device.0,
+                        pad,
+                    })
+                    .copied()
+            };
+            let (Some(a), Some(b)) = (terminal(component, from), terminal(other, to)) else {
+                continue;
+            };
             tx.run(AddTrace {
                 board: Some(board),
                 start: TraceEndpoint::FootprintPad {
@@ -700,6 +717,11 @@ impl Autoroute {
                 width: Some(rules.trace_width_of(&net.0)),
                 net: Some(NetRef::Id(net)),
             })?;
+            // Each verified zero-length disk stays inside the original
+            // copper. Only connectivity changed. Mark the anchors as joined
+            // in the existing problem so that the planner retains the same
+            // spanning tree and launch order as on the bare layout.
+            extracted.problem.existing_connections.push((a, b));
             connected += 1;
         }
         Ok(connected)

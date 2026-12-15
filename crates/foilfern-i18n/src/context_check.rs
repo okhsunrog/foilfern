@@ -84,7 +84,7 @@ const NEW_STRINGS: &[(&str, &str)] = &[
     ),
     (
         "librepcb::editor::BoardEditorState_DrawTrace",
-        "Coincident endpoints require two SMT pads of one footprint or an SMT pad and a via. Both must contain the trace on the selected layer.",
+        "Coincident endpoints require overlapping pads of one footprint, a shared plated hole on the same net, or an SMT pad and a via. Both anchors must contain the trace on the selected layer.",
     ),
     (
         "librepcb::editor::BoardEditorState_DrawTrace",
