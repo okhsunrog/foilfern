@@ -304,6 +304,8 @@ pub enum RoutingOrder {
     /// Start with short connections. Try displacement only once per
     /// request in the first pass, leaving further moves for negotiation.
     DeferredRepair,
+    /// Assign compatible exits to neighboring pads before the ordinary queue.
+    JointEscapes,
 }
 
 impl RoutingRules {

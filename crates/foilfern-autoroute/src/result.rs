@@ -142,6 +142,14 @@ pub struct Unrouted {
 /// Statistics of a routing run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RoutingStats {
+    /// Contested pad ends considered for joint assignment.
+    pub escape_pads: usize,
+    /// Distinct lead choices submitted to the matching solver.
+    pub escape_sites: usize,
+    /// Pad exits reserved for the initial tier.
+    pub escape_assignments: usize,
+    /// Complete connections installed during the joint launch stage.
+    pub escape_connections: usize,
     /// Grid pitch used (nanometers).
     pub grid_pitch: i64,
     /// Number of air wires (after splitting nets).
@@ -192,6 +200,29 @@ pub struct RoutingStats {
     pub congestion_tiles: usize,
 }
 
+/// Outcome of local sampling and assignment, before general rip-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscapeState {
+    NoSite,
+    Contested,
+    Budget,
+    Assigned,
+    Routed,
+}
+
+/// Checked options for one pad. An unassigned pad remains eligible for
+/// the normal search. NoSite is relative to the sampled launch geometry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EscapePlan {
+    pub terminal: TerminalId,
+    pub state: EscapeState,
+    pub sites: usize,
+    pub exit: Option<Point>,
+    pub via: Option<Point>,
+    pub blockers: Vec<crate::AccessBlocker>,
+    pub competing: Vec<TerminalId>,
+}
+
 /// A pair committed together. The trunk excludes the independent
 /// launches. Lengths refer to the full tracks including both launches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +242,8 @@ pub struct PairedRoute {
 /// net passing a T-junction) appear in neither list.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RoutingResult {
+    /// Bounded assignment evidence when requested.
+    pub escape_plans: Vec<EscapePlan>,
     /// Successfully paired routes, also present in the ordinary route list.
     pub paired: Vec<PairedRoute>,
     /// The routed connections, in routing order.

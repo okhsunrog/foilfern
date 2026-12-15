@@ -27,6 +27,7 @@ mod directed;
 mod local_via;
 mod minimize;
 use minimize::Cleanup;
+mod escapes;
 mod negotiation;
 mod pad_exit;
 mod paired;
@@ -146,6 +147,8 @@ pub(crate) struct Router<'p> {
     plan: Option<regions::Plan>,
     wires: Vec<Wire>,
     pairs: Vec<crate::PairedRoute>,
+    exits: BTreeMap<usize, escapes::Exit>,
+    escape_plans: Vec<crate::EscapePlan>,
     /// Connectivity at the start of the search, before any removable route.
     fixed_components: Vec<usize>,
     routes: Vec<Option<RouteState>>,
@@ -611,6 +614,8 @@ impl<'p> Router<'p> {
             plan: None,
             wires,
             pairs: Vec::new(),
+            exits: BTreeMap::new(),
+            escape_plans: Vec::new(),
             fixed_components,
             routes: Vec::new(),
             wire_route: vec![None; n_wires],
@@ -756,6 +761,18 @@ impl<'p> Router<'p> {
             }
         };
         for t in (0..self.problem.terminals.len()).filter(|&t| comps[t] == comp) {
+            if let Some(exit) = self.exits.get(&t) {
+                let (layer, tip) = exit.access();
+                if let Some(c) = self.grid.cell_at(tip) {
+                    add(
+                        &mut out,
+                        layer * cells + c,
+                        0,
+                        Ep::Terminal(t, PadStub::default()),
+                    );
+                }
+                continue;
+            }
             for access in self.terminal_access_impl(t, wire.net, h, allow_displacement) {
                 add(
                     &mut out,
@@ -1440,7 +1457,8 @@ impl<'p> Router<'p> {
         };
         self.stats.searches += 1;
         self.stats.reversed_searches += usize::from(reverse);
-        let collect = self.problem.rules.search_evidence && !soft && !optimize;
+        let collect =
+            self.problem.rules.search_evidence && !soft && !optimize && self.exits.is_empty();
         let result = if optimize {
             self.search.optimize(&query, cancelled)
         } else {
@@ -1512,21 +1530,19 @@ impl<'p> Router<'p> {
                 }),
             }
         }
-        if let Ep::Terminal(t, stub) = start {
-            attach_pad_stub(
-                &mut runs,
-                self.problem.terminals[t].position.into(),
-                stub,
-                true,
-            );
-        }
-        if let Ep::Terminal(t, stub) = end {
-            attach_pad_stub(
-                &mut runs,
-                self.problem.terminals[t].position.into(),
-                stub,
-                false,
-            );
+        for (endpoint, front) in [(start, true), (end, false)] {
+            if let Ep::Terminal(t, stub) = endpoint {
+                if let Some(exit) = self.exits.get(&t) {
+                    exit.attach(&mut runs, &mut vias, front);
+                } else {
+                    attach_pad_stub(
+                        &mut runs,
+                        self.problem.terminals[t].position.into(),
+                        stub,
+                        front,
+                    );
+                }
+            }
         }
         for run in &mut runs {
             merge_collinear(&mut run.points);
@@ -2078,14 +2094,17 @@ impl<'p> Router<'p> {
                 self.trace_maps.clear();
                 self.via_maps.clear();
             }
-            if !problem.pair_preferences.is_empty() {
-                let critical = self.is_critical(self.wires[w].net);
-                if !std::mem::replace(&mut entered[usize::from(critical)], true)
-                    && self.seed_pairs(critical, stop).is_break()
-                {
-                    cancelled = true;
-                    break;
-                }
+            let critical = self.is_critical(self.wires[w].net);
+            if !std::mem::replace(&mut entered[usize::from(critical)], true)
+                && ((!problem.pair_preferences.is_empty()
+                    && self.seed_pairs(critical, stop).is_break())
+                    || (policy == RoutingOrder::JointEscapes
+                        && self
+                            .joint_escapes(&order, critical, progress, stop)
+                            .is_break()))
+            {
+                cancelled = true;
+                break;
             }
             if self.wire_route[w].is_some() || self.is_connected(w) {
                 continue;
@@ -2263,6 +2282,7 @@ impl<'p> Router<'p> {
             })
             .collect();
         RoutingResult {
+            escape_plans: self.escape_plans,
             paired,
             routes,
             unrouted,

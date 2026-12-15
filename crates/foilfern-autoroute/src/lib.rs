@@ -83,8 +83,8 @@ pub use problem::{
     TerminalId,
 };
 pub use result::{
-    Endpoint, FrontierBlocker, FrontierSample, PairedRoute, Progress, Route, RoutingResult,
-    RoutingStats, Segment, Unrouted, UnroutedReason, Via,
+    Endpoint, EscapePlan, EscapeState, FrontierBlocker, FrontierSample, PairedRoute, Progress,
+    Route, RoutingResult, RoutingStats, Segment, Unrouted, UnroutedReason, Via,
 };
 pub use router::coarsened_grid_pitch;
 pub use router::{
