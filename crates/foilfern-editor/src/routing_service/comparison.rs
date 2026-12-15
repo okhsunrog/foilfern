@@ -300,13 +300,13 @@ impl RoutingComparisonJob {
                     RoutingOrder::ShortestFirst
                 };
                 (
-                    vec![search.first_request(
+                    search.initial_requests(
                         Autoroute {
                             order: Some(order),
                             ..self.request
                         },
                         resolve_board(source.sandbox.project(), Some(board))?,
-                    )],
+                    ),
                     Some(search),
                     options.keep,
                 )

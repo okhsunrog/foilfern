@@ -2039,9 +2039,9 @@ it meets both supplied limits. Missing measurements count as unmet for
 ranking. These preferences do not alter the route search or the apply gate.
 
 **Automatic comparison (API 82).** Set `automatic: {}` and omit `orders`,
-`trials` and `options.order`. The first trial uses the builtin grid and order.
-For a whole bare board the first trial uses negotiation, short connections
-first and the 3 mm via cost. Otherwise the defaults enable pad escape,
+`trials` and `options.order`. For a whole bare board the first trial
+uses negotiation, the 3 mm via cost and normally short connections
+first. Other requests default to pad escape,
 detour search and congestion history. Both cases allow one checked refill
 pass. Explicit options, including false and zero, stay fixed.
 Every trial keeps the net and layer permissions, clearances, dimensions
@@ -2057,10 +2057,16 @@ with fewer traces on equal area. Explicit costs remain fixed. Check
 summarizes new foreign trace length on each board-sized plane layer.
 It cannot measure the exact area or return-path effect of a cut.
 
-For a negotiated whole-board comparison with open connections and budget
-for another trial, the next candidate uses `regional` with the original
-pitch and costs. The initial result stays in the ranking. Later trials
-can try three quarters of the actual initial pitch, twice the
+A bare board with at least four layers and no planes, layer selection
+or layer weights can start with `constrained_first` when the automatic
+grid would exceed its normal memory target. The first pitch is 75% of
+the coarsened pitch. The ordinary grid remains available for follow-up
+trials. An explicit grid pitch disables this adjustment.
+
+The ordinary whole-board plan compares `regional` at the original pitch
+and cost when gaps and budget remain. After a refined start the ordinary
+grid stays available as a fallback. The initial result stays in the
+ranking. Later trials can try three quarters of the automatic pitch, twice the
 default via cost and a bend cost of two grid steps. On boards with pours on
 allowed inner layers one variant doubles the travel cost there. An explicit
 layer-cost map suppresses that adjustment. Identical requests are skipped.
@@ -2091,8 +2097,9 @@ search. Use `added.vias` for the final count of new vias after refill.
 
 On an unrouted board without pours or layer weights, the automatic cleanup
 can try a higher via cost. Two-layer boards with at least 75% plated
-contacts use the diagonal of the pad bounds. The last trial can also
-double the cost for a complete solution with warnings. Explicit `via_cost`
+contacts use the diagonal of the pad bounds. For a complete solution
+with warnings, a refined start can use the second slot to double the via
+cost. Other boards can use the last slot for this comparison. Explicit `via_cost`
 disables both adjustments. A repriced trial marked `excessive_detour` is
 discarded if the extra length exceeds 5% or twice the original via cost
 per saved hole.

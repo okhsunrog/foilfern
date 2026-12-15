@@ -288,6 +288,7 @@ pub(super) struct Search {
     inner_planes: BTreeSet<Layer>,
     pours: Pours,
     preferred_outer: bool,
+    coarse_pitch: Option<i64>,
     adaptive: bool,
     plated_span: Option<Length>,
     price_reference: Option<usize>,
@@ -341,8 +342,30 @@ impl Search {
         } else {
             None
         };
+        let coarse_pitch = if request.negotiated
+            && request.nets.is_none()
+            && request.grid_pitch.is_none()
+            && request.layers.is_none()
+            && request.layer_cost_percent.is_empty()
+            && board.planes().is_empty()
+            && board.net_segments().is_empty()
+            && board.copper_layers().len() >= 4
+        {
+            foilfern_autoroute::coarsened_grid_pitch(
+                board
+                    .polygons()
+                    .values()
+                    .filter(|p| p.layer() == Layer::BOARD_OUTLINES)
+                    .flat_map(|p| p.path().vertices().iter().map(|v| v.pos)),
+                board.copper_layers().len(),
+            )
+            .map(|p| p.to_nm())
+        } else {
+            None
+        };
         Ok(Self {
             options,
+            coarse_pitch,
             adaptive,
             plated_span,
             price_reference: None,
@@ -358,7 +381,7 @@ impl Search {
         })
     }
 
-    pub(super) fn first_request(&self, mut request: Autoroute, board: &Board) -> Autoroute {
+    pub(super) fn initial_requests(&self, mut request: Autoroute, board: &Board) -> Vec<Autoroute> {
         if self.preferred_outer {
             request.layers = Some(
                 board
@@ -368,7 +391,20 @@ impl Search {
                     .collect(),
             );
         }
-        request
+        if let Some(pitch) = self.coarse_pitch {
+            // The first pass has the only guaranteed slot in the time budget.
+            // Start at the tighter end of large, unconstrained multilayer
+            // layouts before repeated coarse searches exhaust the budget.
+            let mut first = finer(&request, pitch);
+            first.order = Some(RoutingOrder::ConstrainedFirst);
+            let mut requests = vec![request];
+            extend_requests(&mut requests, pitch, &self.inner_planes);
+            requests.retain(|r| r != &first);
+            requests.insert(0, first);
+            requests
+        } else {
+            vec![request]
+        }
     }
 
     pub(super) fn selected_gaps(&self, snapshot: &RoutingSnapshot) -> usize {
@@ -486,12 +522,18 @@ impl Search {
             self.solutions += 1;
         }
         let count = self.attempts.len();
-        // When the final slot is still free, a complete solution with
-        // warnings is a better starting point than a new unrelated order.
+        // On a large multilayer board, spend the second slot on a
+        // complete result before losing the opportunity to the time limit.
+        // On other boards use the final slot for that comparison.
         let final_polish = complete
             && can_optimize
             && self.adaptive
-            && count + 1 == self.options.max_trials
+            && count < self.options.max_trials
+            && (if self.coarse_pitch.is_some() {
+                count == 1
+            } else {
+                count + 1 == self.options.max_trials
+            })
             && info.validation.new_warning_count != 0
             && self.started.elapsed() < self.options.max_time;
         self.stop = if selected_before == 0 {
@@ -524,7 +566,7 @@ impl Search {
         } else if self.started.elapsed() >= self.options.max_time {
             Some(StopReason::TimeLimit)
         } else {
-            if self.attempts.len() == 1 {
+            if self.attempts.len() == 1 && requests.len() == 1 {
                 let first = &requests[0];
                 if let Some(layer) = self.pours.prefer
                     && first.layer_cost_percent.is_empty()
@@ -630,6 +672,71 @@ fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_multilayer_layout_uses_a_refined_start_and_respects_fixed_pitch() {
+        use foilfern_core::fileio::TransactionalDirectory;
+        use foilfern_core::geometry::Path;
+        use foilfern_core::project::board::{BoardItem, BoardPolygonData};
+        use foilfern_core::types::{ElementName, UnsignedLength};
+        let dir = TransactionalDirectory::new_temporary().unwrap();
+        let mut project = Project::create(dir, "test.lpp", Uuid::new_random).unwrap();
+        let mut board = Board::new(
+            Uuid::new_random(),
+            ElementName::new("Board").unwrap(),
+            "board",
+        );
+        let mut settings = board.settings().clone();
+        settings.inner_layer_count = 2;
+        board.set_settings(settings);
+        let id = project.add_board(board, None).unwrap();
+        let lo = Point::from_nm(-50_000_000, -30_000_000);
+        let hi = Point::from_nm(50_000_000, 30_000_000);
+        project
+            .add_board_item(
+                id,
+                BoardItem::Polygon(BoardPolygonData::new(
+                    Uuid::new_random(),
+                    Layer::BOARD_OUTLINES,
+                    UnsignedLength::ZERO,
+                    Path::rect(lo, hi),
+                    false,
+                    false,
+                    false,
+                )),
+            )
+            .unwrap();
+        assert_eq!(foilfern_autoroute::coarsened_grid_pitch([lo, hi], 2), None);
+        let board = project.board(id).unwrap();
+        let plan = |request: Autoroute| {
+            let s = Search::new(
+                AutomaticRouting::default(),
+                Instant::now(),
+                &project,
+                id,
+                &request,
+            )
+            .unwrap();
+            s.initial_requests(request, board)
+        };
+        let request = Autoroute {
+            order: Some(RoutingOrder::ShortestFirst),
+            negotiated: true,
+            ..Default::default()
+        };
+        let requests = plan(request.clone());
+        assert_eq!(requests[0].order, Some(RoutingOrder::ConstrainedFirst));
+        assert_eq!(requests[0].grid_pitch.unwrap().to_nm(), 93_750);
+        assert_eq!(requests[1], request);
+        for (i, r) in requests.iter().enumerate() {
+            assert!(!requests[..i].contains(r));
+        }
+        let fixed = Autoroute {
+            grid_pitch: Some(PositiveLength::new(Length::new(125_000)).unwrap()),
+            ..request
+        };
+        assert_eq!(plan(fixed.clone()), vec![fixed]);
+    }
 
     #[test]
     fn repricing_limits_extra_length_against_the_original_cost_and_board_total() {

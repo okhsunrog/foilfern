@@ -180,6 +180,46 @@ fn core_of(shape: &Shape) -> (Core, f64) {
     }
 }
 
+/// Compute the pitch before allocating a search grid. The count on
+/// each axis includes both grid indices and works across the origin.
+fn automatic_pitch(lo: P, hi: P, layers: u64) -> i64 {
+    let mut pitch = DEFAULT_PITCH;
+    loop {
+        let count = |a: i64, b: i64| a.div_euclid(pitch).abs_diff(b.div_euclid(pitch)) + 1;
+        let cells = count(lo.x, hi.x).saturating_mul(count(lo.y, hi.y));
+        if cells.saturating_mul(layers).saturating_mul(9) <= AUTO_MAX_STATES {
+            return pitch;
+        }
+        pitch += pitch / 4;
+        pitch -= pitch % 25_000;
+    }
+}
+
+/// Estimate whether memory limits will increase the automatic grid pitch.
+/// Returns the coarser pitch, or None for ordinary or missing bounds.
+/// The actual routing problem still checks its complete outline and limits.
+pub fn coarsened_grid_pitch(
+    points: impl IntoIterator<Item = Point>,
+    layers: usize,
+) -> Option<Length> {
+    if !(1..=64).contains(&layers) {
+        return None;
+    }
+    let mut points = points.into_iter().map(P::from);
+    let first = points.next()?;
+    let (lo, hi) = points.fold((first, first), |(a, b), p| {
+        (
+            P::new(a.x.min(p.x), a.y.min(p.y)),
+            P::new(b.x.max(p.x), b.y.max(p.y)),
+        )
+    });
+    if lo.x >= hi.x || lo.y >= hi.y {
+        return None;
+    }
+    let pitch = automatic_pitch(lo, hi, layers as u64);
+    (pitch > DEFAULT_PITCH).then_some(Length::new(pitch))
+}
+
 impl<'p> Router<'p> {
     pub fn new(problem: &'p RoutingProblem) -> Result<Self> {
         let r = &problem.rules;
@@ -276,17 +316,7 @@ impl<'p> Router<'p> {
                 }
                 grid
             }
-            None => {
-                let mut pitch = DEFAULT_PITCH;
-                loop {
-                    let grid = Grid::new(lo, hi, pitch);
-                    if states(&grid) <= AUTO_MAX_STATES {
-                        break grid;
-                    }
-                    pitch += pitch / 4;
-                    pitch -= pitch % 25_000;
-                }
-            }
+            None => Grid::new(lo, hi, automatic_pitch(lo, hi, layers)),
         };
 
         // Nets.

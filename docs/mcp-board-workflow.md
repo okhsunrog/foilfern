@@ -355,8 +355,10 @@ Use `negotiated: true` for the same search on an explicit subset.
 For a second strategy on a dense placement, `order: "regional"` estimates
 how many tracks and vias fit between regions before routing. One
 `routing_compare` request can evaluate it alongside the normal result.
-For a bare board, the first two automatic trials preserve trace and via
-dimensions and grid pitch. The second runs if gaps and time remain.
+Each trial preserves trace and via dimensions. If the automatic grid
+would be coarsened on a bare board of four or more layers without
+pours or layer preferences, a refined `constrained_first` search starts
+the comparison. Explicit pitch and layer selections stay fixed.
 
 ```json
 {"options":{"trace_width":0.2,"via_size":0.6,"via_drill":0.3},
