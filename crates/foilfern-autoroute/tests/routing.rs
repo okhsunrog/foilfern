@@ -1378,3 +1378,46 @@ fn cancelling_the_exit_trial_discards_its_temporary_sites() {
     assert_eq!(original.vias().count(), 0);
     assert_clean(&p, &original);
 }
+
+#[test]
+fn off_grid_pad_can_leave_at_exact_clearance_but_never_below_either_net_rule() {
+    // At 0.40 mm pitch the 0.20 mm pad and track have exactly 0.20 mm
+    // of separation. No interior point of the 0.10 mm grid can be used.
+    let mut p = RoutingProblem::new(
+        rect_outline(10., 10.),
+        two_layers(),
+        RoutingRules {
+            trace_width: pos(0.20),
+            grid_pitch: Some(pos(0.1)),
+            clearance: mm(0.2),
+            copper_margin: mm(0.01),
+            ..Default::default()
+        },
+    );
+    let signal = net(1);
+    let neighbour = net(2);
+    let a = smd(&mut p, signal, 5.05, 3., 0.2, 0.6);
+    let b = smd(&mut p, signal, 5.05, 8., 0.2, 0.6);
+    let left = smd(&mut p, neighbour, 4.65, 3., 0.2, 0.6);
+    let right = smd(&mut p, net(3), 5.45, 3., 0.2, 0.6);
+    p.pad_terminals.extend([a, b, left, right]);
+    p.connect(a, b);
+    // Without a trustworthy envelope the guard still applies.
+    assert!(!route(&p).unwrap().is_complete());
+    p.exact_pad_bounds.extend([left, right]);
+    let result = route(&p).unwrap();
+    assert!(result.is_complete(), "{result:?}");
+    assert!(result.vias().next().is_none());
+    assert!(result.segments().all(|s| s.width == pos(0.20)));
+    assert_clean(&p, &result);
+    for n in [signal, neighbour] {
+        p.rules.net_clearances.insert(n, Length::new(200_001));
+        assert!(!route(&p).unwrap().is_complete());
+        p.rules.net_clearances.clear();
+    }
+    p.terminals[left.0].clearance = Some(Length::new(200_001));
+    assert!(!route(&p).unwrap().is_complete());
+    p.terminals[left.0].clearance = None;
+    p.rules.copper_margin = Length::new(-1);
+    assert_eq!(route(&p), Err(Error::NegativeClearance));
+}

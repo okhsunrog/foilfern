@@ -5,6 +5,10 @@ owns the work order. This record keeps signed-off results separate from new
 trials. The native project, library, purchasing data and session logs stay
 outside the repository. The public regression suite uses constructed boards.
 
+The [router comparison](router-comparison.md) follows the actual Backplane
+hub and KiCad fork paths, tscircuit Pipeline 9 and the new empty-board
+controls. It also checks the transferred copper with KiCad.
+
 ## Frozen inputs, 2026-12-14
 
 - Foilfern `31e0e208bbd6ceb1849f231811376a4832c8d946`, API 80, Cargo

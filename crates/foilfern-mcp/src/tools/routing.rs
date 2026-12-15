@@ -1117,8 +1117,8 @@ pub fn routing_diagnose(session: &Session, args: RoutingDiagnoseArgs) -> ToolRes
                 }),
             );
             match pad.filter(|value| *value > copper) {
-                Some(value) => (mm(value), "pad_copper_clearance"),
-                None => (mm(copper), "copper_clearance"),
+                Some(value) => (mm(problem.rules.guarded(value)), "pad_copper_clearance"),
+                None => (mm(problem.rules.guarded(copper)), "copper_clearance"),
             }
         };
     let endpoints: Vec<_> = selected.iter().copied().zip(&access).map(|(id, report)| {
@@ -1171,7 +1171,7 @@ pub fn routing_diagnose(session: &Session, args: RoutingDiagnoseArgs) -> ToolRes
         access.first().map(|report| report.grid_pitch),
     );
     let mut out = ToolOutput::new("Inspected builtin routing rules, terminal access and local clearance.", json!({
-        "net":args.net,"board":board,"clearance_mm":mm(problem.rules.clearance_of(&net.0)),
+        "net":args.net,"board":board,"clearance_mm":mm(problem.rules.guarded(problem.rules.clearance_of(&net.0))),
         "clearance_source":"board and selected net class minimum plus builtin margin",
         "rules":rules,
         "probe_length_mm":mm(*reach),"unsupported_air_wires":extracted.unsupported.len(),

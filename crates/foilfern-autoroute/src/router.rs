@@ -181,6 +181,7 @@ impl<'p> Router<'p> {
         }
         if [
             r.clearance,
+            r.copper_margin,
             r.board_clearance,
             r.npth_clearance,
             r.drill_clearance,
@@ -310,6 +311,7 @@ impl<'p> Router<'p> {
                     layers: all_bits,
                     copper_clearance: None,
                     trace_keep: Some(nm(r.board_clearance)),
+                    trace_margin: 0.0,
                     via_keep_other: Some(edge_via_keep),
                     via_keep_own: None,
                     route: None,
@@ -319,17 +321,19 @@ impl<'p> Router<'p> {
         let edge_count = items.len();
         for o in &problem.obstacles {
             let (core, radius) = core_of(&o.shape);
-            let cl = nm(o
-                .net
-                .as_ref()
-                .map_or(r.clearance, |net| r.clearance_of(net)))
-            .max(o.clearance.map_or(0.0, nm));
+            let cl = nm(r.guarded(
+                o.net
+                    .as_ref()
+                    .map_or(r.clearance, |net| r.clearance_of(net))
+                    .max(o.clearance.unwrap_or_default()),
+            ));
             items.push(Item {
                 core,
                 net: o.net.as_ref().map_or(NO_NET, net_index),
                 layers: bits_of(&o.layers),
                 copper_clearance: Some(cl),
                 trace_keep: Some(radius + cl),
+                trace_margin: 0.0,
                 via_keep_other: Some(radius + cl + rules.via_radius),
                 // add_via_connected splits existing traces if the via
                 // center is on the trace, including its edge or a rounded
@@ -355,14 +359,16 @@ impl<'p> Router<'p> {
                 layers: all_bits,
                 copper_clearance: None,
                 trace_keep,
+                trace_margin: 0.0,
                 via_keep_other: Some(via_keep),
                 via_keep_own: None,
                 route: None,
             });
         }
-        for t in &problem.terminals {
+        for (i, t) in problem.terminals.iter().enumerate() {
             let (core, radius) = core_of(&t.shape);
-            let cl = nm(r.clearance_of(&t.net)).max(t.clearance.map_or(0.0, nm));
+            let pad = t.clearance.unwrap_or_default();
+            let cl = nm(r.guarded(r.clearance_of(&t.net).max(pad)));
             let via_keep = radius + cl + rules.via_radius;
             items.push(Item {
                 core,
@@ -370,15 +376,21 @@ impl<'p> Router<'p> {
                 layers: bits_of(&t.layers),
                 copper_clearance: Some(cl),
                 trace_keep: Some(radius + cl),
+                trace_margin: if problem.exact_pad_bounds.contains(&TerminalId(i)) {
+                    nm(r.copper_margin)
+                } else {
+                    0.0
+                },
                 via_keep_other: Some(via_keep),
-                via_keep_own: Some(
-                    radius + nm(r.clearance).max(t.clearance.map_or(0.0, nm)) + rules.via_radius,
-                ),
+                via_keep_own: Some(radius + nm(r.guarded(r.clearance.max(pad))) + rules.via_radius),
                 route: None,
             });
         }
-        let clearances = nets.iter().map(|net| nm(r.clearance_of(net))).collect();
-        let items = Items::new(outline, items, clearances, nm(r.clearance));
+        let clearances = nets
+            .iter()
+            .map(|net| nm(r.guarded(r.clearance_of(net))))
+            .collect();
+        let items = Items::new(outline, items, clearances, nm(r.guarded(r.clearance)));
 
         // Air wires.
         let mut wires = Vec::new();
@@ -510,7 +522,8 @@ impl<'p> Router<'p> {
     }
 
     fn clearance_of(&self, net: u32) -> Length {
-        self.problem.rules.clearance_of(&self.nets[net as usize])
+        let rules = &self.problem.rules;
+        rules.guarded(rules.clearance_of(&self.nets[net as usize]))
     }
 
     /// Keep a small cache shared by nets with the same width and clearance.
@@ -830,7 +843,22 @@ impl<'p> Router<'p> {
                 false,
             );
         }
-        if wide_inside && self.problem.rules.pad_escape && is_pad {
+        // An off-grid fine-pitch pad may have no interior grid entry at
+        // all. Search up to one via pitch beyond its copper for a checked
+        // launch. Normal pads keep their original, cheaper access set.
+        if wide_inside && is_pad && (self.problem.rules.pad_escape || out.is_empty()) {
+            let reach = if out.is_empty() {
+                reach.max(
+                    self.problem
+                        .rules
+                        .via_diameter
+                        .to_nm()
+                        .saturating_add(self.problem.rules.drill_clearance.to_nm())
+                        .min(self.grid.pitch.saturating_mul(12)),
+                )
+            } else {
+                reach
+            };
             let existing: BTreeSet<_> = out.iter().map(|a| a.node).collect();
             let escapes = collect(
                 &|p, cu| {
@@ -1423,6 +1451,7 @@ impl<'p> Router<'p> {
                     layers: self.layer_bits[run.layer],
                     copper_clearance: Some(clearance),
                     trace_keep: Some(hw + clearance),
+                    trace_margin: nm(self.problem.rules.copper_margin),
                     via_keep_other: Some(hw + clearance + r.via_radius),
                     via_keep_own: None,
                     route: Some(id),
@@ -1437,6 +1466,7 @@ impl<'p> Router<'p> {
                 layers: self.all_bits,
                 copper_clearance: Some(clearance),
                 trace_keep: Some(r.via_radius + clearance),
+                trace_margin: 0.0,
                 via_keep_other: Some(2.0 * r.via_radius + clearance),
                 via_keep_own: Some(drill_keep),
                 route: Some(id),

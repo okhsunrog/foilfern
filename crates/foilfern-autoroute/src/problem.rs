@@ -175,6 +175,9 @@ pub struct RoutingRules {
     pub neck_downs: BTreeMap<NetId, NeckDown>,
     /// Board minimum copper clearance between different nets.
     pub clearance: Length,
+    /// Extra reserve for discretized copper. This never changes the nominal
+    /// clearance of either object. Exact pad launches may use the reserve.
+    pub copper_margin: Length,
     /// Higher copper clearance required by individual nets.
     pub net_clearances: BTreeMap<NetId, Length>,
     /// Copper to board edge clearance.
@@ -232,6 +235,7 @@ impl Default for RoutingRules {
             net_trace_widths: BTreeMap::new(),
             neck_downs: BTreeMap::new(),
             clearance: Length::new(200_000),
+            copper_margin: Length::ZERO,
             net_clearances: BTreeMap::new(),
             board_clearance: Length::new(300_000),
             npth_clearance: Length::new(250_000),
@@ -281,6 +285,12 @@ impl RoutingRules {
     pub fn clearance_of(&self, net: &NetId) -> Length {
         self.clearance
             .max(self.net_clearances.get(net).copied().unwrap_or_default())
+    }
+
+    /// Search clearance including the extra reserve. Apply once, after
+    /// taking the maximum of the two objects' physical requirements.
+    pub fn guarded(&self, minimum: Length) -> Length {
+        Length::new(minimum.to_nm().saturating_add(self.copper_margin.to_nm()))
     }
 
     /// Returns the trace width of a net.
@@ -340,6 +350,9 @@ pub struct RoutingProblem {
     pub terminals: Vec<Terminal>,
     /// Terminals representing pads, eligible for extra local escapes.
     pub pad_terminals: BTreeSet<TerminalId>,
+    /// Pads whose flattened copper retains the true axis-aligned extrema.
+    /// This permits an exact clearance proof using a separating axis.
+    pub exact_pad_bounds: BTreeSet<TerminalId>,
     /// Pairs joined by fixed, already routed copper. Either end can be used
     /// when attaching to that connected component. Callers must also supply
     /// the copper geometry as obstacles. These links survive every rip-up.

@@ -342,6 +342,11 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 ## Routing and measurements available now
 
+- The [router comparison](benchmarks/compact-charger/router-comparison.md)
+  separates the two Backplane paths, checks tscircuit output and tracks
+  full-board progress. Fine-pitch pads with no interior grid access can
+  use bounded, exact-checked leads at the nominal clearance.
+
 The editor owns one `RoutingService` per open project; MCP is its transport.
 
 - **Assembly review (API 82).** `board_assembly_review` checks both faces

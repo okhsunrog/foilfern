@@ -340,10 +340,7 @@ impl<'a> Inputs<'a> {
             if let Some(class) = class
                 && *class.min_copper_copper_clearance() > board_clearance
             {
-                net_clearances.insert(
-                    net.uuid(),
-                    *class.min_copper_copper_clearance() + CLEARANCE_MARGIN,
-                );
+                net_clearances.insert(net.uuid(), *class.min_copper_copper_clearance());
             }
             let dimension = self.trace_width(class);
             let nominal = dimension.effective();
@@ -369,7 +366,8 @@ impl<'a> Inputs<'a> {
             trace_width,
             net_trace_widths,
             neck_downs,
-            clearance: board_clearance + CLEARANCE_MARGIN,
+            clearance: board_clearance,
+            copper_margin: CLEARANCE_MARGIN,
             net_clearances,
             board_clearance: self.copper_board_clearance().length + CLEARANCE_MARGIN,
             npth_clearance: self.copper_npth_clearance().length + CLEARANCE_MARGIN,
@@ -431,7 +429,7 @@ impl<'a> Inputs<'a> {
                 inherited_diameter_mm: self.diameter_from_design_rules(inherited_drill).to_mm(),
             },
             copper_clearance: ClearanceReport::new(
-                rules.clearance_of(&net.0),
+                rules.guarded(rules.clearance_of(&net.0)),
                 self.copper_clearance_base(net_class_clearance),
             ),
             board_copper_minimum: self.board_copper_minimum(),

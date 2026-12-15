@@ -41,6 +41,9 @@ pub(crate) struct Item {
     /// items retain their independent rules.
     pub copper_clearance: Option<f64>,
     pub trace_keep: Option<f64>,
+    /// Part of trace_keep reserved for grid search alone. Nonzero only for
+    /// pads with known extrema and analytically checked generated tracks.
+    pub trace_margin: f64,
     pub via_keep_other: Option<f64>,
     pub via_keep_own: Option<f64>,
     /// The route this item belongs to (`None` for static items).
@@ -62,6 +65,33 @@ impl Item {
         self.via_keep_other.map(|keep| {
             (keep + self.extra_clearance(clearance)).max(self.via_keep_own.unwrap_or(0.0))
         })
+    }
+
+    /// The two closed boxes enclose their true centerline geometries.
+    /// A separating axis proves the gap even at a rounded pad corner.
+    /// Generated straight segments have an analytic distance instead.
+    fn trace_clear(&self, a: P, b: P, required: f64) -> bool {
+        let distance = self.core.distance_to_segment(a, b);
+        if distance >= required {
+            return true;
+        }
+        let nominal = required - self.trace_margin;
+        if self.trace_margin <= 0.0 || distance < nominal {
+            return false;
+        }
+        if self.route.is_some() && matches!(self.core, Core::Segment(_, _)) {
+            return true;
+        }
+        let (lo, hi) = self.core.bounds();
+        let gap = |p: i64, q: i64| i128::from(p) - i128::from(q);
+        [
+            gap(a.x.min(b.x), hi.x),
+            gap(lo.x, a.x.max(b.x)),
+            gap(a.y.min(b.y), hi.y),
+            gap(lo.y, a.y.max(b.y)),
+        ]
+        .into_iter()
+        .any(|d| d as f64 >= nominal)
     }
 
     fn max_keep(&self) -> f64 {
@@ -232,7 +262,7 @@ impl Items {
             let Some(keep) = item.trace_keep(clearance) else {
                 continue;
             };
-            if item.core.distance_to_segment(a, b) < keep + half_width {
+            if !item.trace_clear(a, b, keep + half_width) {
                 match item.route {
                     None => return Err(Violation::Static(Some(index))),
                     Some(route) => {
@@ -312,6 +342,7 @@ mod tests {
             layers: 1,
             copper_clearance: Some(200_000.0),
             trace_keep: Some(300_000.0),
+            trace_margin: 0.0,
             via_keep_other: Some(300_000.0),
             via_keep_own: None,
             route,

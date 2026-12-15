@@ -1,6 +1,6 @@
 # Foilfern roadmap
 
-Updated 2026-12-14. The original capability baseline was reviewed against
+Updated 2026-12-15. The original capability baseline was reviewed against
 `f3c3fda`, including the merged `work` branch.
 This is the delivery order for new work. [Status](status.md) describes what
 exists; [routing service design](routing-service-design.md) owns the routing
@@ -104,6 +104,23 @@ change as each improvement.
   compare elapsed time, generated code, uncached input, output, intervention
   count and final engineering checks. Report board-only effort separately
   from library conversion and report writing. Include a held-out design.
+
+## Full routing from fixed placements
+
+Use the [empty-board controls](benchmarks/compact-charger/router-comparison.md)
+alongside the partial board. Target at least 325 of 335 connections on each
+placement, with no new drill-to-land overlaps or other DRC violations.
+Keep point-to-point repairs exact and count connectivity after reopening.
+
+- [x] Recheck each failed request in isolation and distinguish absent
+  terminal access from competition for space. Compare all four code paths.
+- [x] Honor exact pad clearances at dense launches, with an explicit
+  negative case for higher pad and net-class minima.
+- [ ] Negotiate blocked exits and displaced routes within a bounded budget.
+- [ ] Connect remaining islands of a multi-terminal net when one
+  intermediate pad cannot be reached. Preserve explicit endpoint requests.
+- [ ] Check the two saved results, all via drills and the stricter KiCad
+  via-edge rule. Track via count and routed length as well as closed gaps.
 
 ## Schematic composition follow-ups
 

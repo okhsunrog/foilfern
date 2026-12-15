@@ -971,7 +971,6 @@ impl Builder<'_> {
     }
 
     fn clearance(&self, clearance: Length) -> Option<Length> {
-        let clearance = clearance + CLEARANCE_MARGIN;
         (clearance > self.problem.rules.clearance).then_some(clearance)
     }
 
@@ -1072,6 +1071,17 @@ impl Builder<'_> {
                 clearance,
             });
             self.problem.pad_terminals.insert(id);
+            // Axis-aligned rounded rectangles have vertices on all four
+            // extrema. Arbitrary curves retain the full flattening reserve.
+            if pad.rotation.to_micro_deg() % 90_000_000 == 0
+                && pad
+                    .geometries
+                    .values()
+                    .flatten()
+                    .all(|g| g.shape() == foilfern_core::geometry::PadGeometryShape::RoundedRect)
+            {
+                self.problem.exact_pad_bounds.insert(id);
+            }
             self.terminal_anchors.push(anchor);
             self.terminals_by_anchor.insert(anchor, id);
             for (layer, shapes) in &shapes_per_layer {

@@ -1498,6 +1498,13 @@ the displaced trace. The entire affected set must respect the same rip-up
 budget and critical-net protection. A surviving endpoint cannot be used to
 claim a connection through a bridge that no longer exists.
 
+The reported copper margin belongs to the conservative grid. At pads
+with no interior entry the router can extend a checked lead up to twelve
+grid steps beyond the land. A known axis-aligned pad envelope or an
+analytic generated segment can prove the exact nominal clearance. Board,
+pad and both net-class minima still apply. Via, hole, keepout and edge
+checks keep their respective reserves.
+
 Long searches can return `disconnected_grid` before the expansion limit
 when a [bounded reverse probe](mcp-routing-reliability.md#early-detection-of-isolated-destinations)
 proves that every destination is isolated on the current grid. No option

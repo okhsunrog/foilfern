@@ -1011,23 +1011,11 @@ impl RepairSearchJob {
         // The grid router keeps its extra margin for continuations.
         use crate::commands::autoroute::CLEARANCE_MARGIN;
         let rules = &mut problem.rules;
-        rules.clearance -= CLEARANCE_MARGIN;
-        for clearance in rules.net_clearances.values_mut() {
-            *clearance -= CLEARANCE_MARGIN;
-        }
+        rules.copper_margin = foilfern_core::types::Length::ZERO;
         rules.board_clearance -= CLEARANCE_MARGIN;
         rules.npth_clearance -= CLEARANCE_MARGIN;
         rules.drill_clearance -= CLEARANCE_MARGIN;
         rules.drill_board_clearance -= CLEARANCE_MARGIN;
-        for clearance in problem
-            .terminals
-            .iter_mut()
-            .map(|t| &mut t.clearance)
-            .chain(problem.obstacles.iter_mut().map(|o| &mut o.clearance))
-            .flatten()
-        {
-            *clearance -= CLEARANCE_MARGIN;
-        }
         let cancelled = || self.state.stop().is_some();
         let anchor = (pad.position(), search.layer);
         let sites = if self.request.neighbor_launch_search.is_some() {
