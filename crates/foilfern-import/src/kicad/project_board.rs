@@ -441,6 +441,23 @@ impl BoardSource {
         let log = MessageLogger::child(log, reference);
         let mut footprint = KiCadFootprint::parse(node, &log)?;
         import_drawing_layers(&mut footprint, drawings);
+        // An explicit one-sided mask polygon cannot inherit a margin at
+        // render time. Resolve the KiCad board fallback during import.
+        if footprint.solder_mask_margin == 0.0
+            && let Some(v) = self.root.child("setup/pad_to_mask_clearance/@0")
+        {
+            let default = f64::from_sexpression(v)?;
+            for pad in &mut footprint.pads {
+                if pad.pad_type == super::types::KiCadPadType::ThruHole
+                    && pad.solder_mask_margin == 0.0
+                    && !pad.layers.contains(&KiCadLayer::AllSolderMask)
+                    && (pad.layers.contains(&KiCadLayer::FrontSolderMask)
+                        != pad.layers.contains(&KiCadLayer::BackSolderMask))
+                {
+                    pad.solder_mask_margin = default;
+                }
+            }
+        }
         // A custom pad with an explicitly empty primitive list has just
         // its anchor. Never simplify an unrecognized nonempty list.
         for (pad, raw) in footprint.pads.iter_mut().zip(node.children_named("pad")) {

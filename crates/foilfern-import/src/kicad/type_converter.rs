@@ -941,11 +941,17 @@ impl KiCadTypeConverter {
         }
 
         // Determine stop mask config.
+        let one_sided_tht_mask = p.pad_type == KiCadPadType::ThruHole
+            && has(Layer::TOP_COPPER)
+            && has(Layer::BOT_COPPER)
+            && (has(Layer::TOP_STOP_MASK) != has(Layer::BOT_STOP_MASK));
         let mut has_stop_mask = false;
         if drill.is_some() && (has(Layer::TOP_STOP_MASK) || has(Layer::BOT_STOP_MASK)) {
-            has_stop_mask = true;
-            if !has(Layer::TOP_STOP_MASK) || !has(Layer::BOT_STOP_MASK) {
-                log.warning("THT pad with stop mask only on one side is not supported.");
+            has_stop_mask = !one_sided_tht_mask;
+            if p.pad_type == KiCadPadType::NpThruHole
+                && has(Layer::TOP_STOP_MASK) != has(Layer::BOT_STOP_MASK)
+            {
+                log.warning("NPTH with stop mask only on one side is not supported.");
             }
         } else if has(Layer::TOP_COPPER) && !has(Layer::BOT_COPPER) && has(Layer::TOP_STOP_MASK) {
             has_stop_mask = true;
@@ -1050,18 +1056,13 @@ impl KiCadTypeConverter {
             } else {
                 fpt_solder_paste_ratio
             };
-            if one_sided_tht_paste {
-                // A native THT pad generates paste on both sides. Preserve the
-                // single-sided aperture as an explicit paste polygon instead.
-                let layer = if has(Layer::TOP_SOLDER_PASTE) {
-                    Layer::TOP_SOLDER_PASTE
-                } else {
-                    Layer::BOT_SOLDER_PASTE
-                };
+            // Native through-hole apertures normally appear on both faces.
+            // Preserve a single-sided opening as footprint artwork on just
+            // that layer, including the rotated copper offset.
+            let mut aperture = |layer, expansion: Length| -> Result<()> {
                 let outline = actual_shape_outline.translated(
                     Self::convert_footprint_point(p.offset)?.rotated(rotation, Point::ORIGIN),
                 );
-                let expansion = mm(solder_paste_margin)? + min_size.scaled(solder_paste_ratio);
                 let outlines = if expansion == Length::ZERO {
                     vec![outline]
                 } else {
@@ -1085,6 +1086,27 @@ impl KiCadTypeConverter {
                         outline,
                     )
                 }));
+
+                Ok(())
+            };
+            if one_sided_tht_mask {
+                let layer = if has(Layer::TOP_STOP_MASK) {
+                    Layer::TOP_STOP_MASK
+                } else {
+                    Layer::BOT_STOP_MASK
+                };
+                aperture(layer, mm(solder_mask_margin)?)?;
+            }
+            if one_sided_tht_paste {
+                let layer = if has(Layer::TOP_SOLDER_PASTE) {
+                    Layer::TOP_SOLDER_PASTE
+                } else {
+                    Layer::BOT_SOLDER_PASTE
+                };
+                aperture(
+                    layer,
+                    mm(solder_paste_margin)? + min_size.scaled(solder_paste_ratio),
+                )?;
             }
             let solder_paste_config = if !has_solder_paste {
                 MaskConfig::Off

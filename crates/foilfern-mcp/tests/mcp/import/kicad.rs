@@ -69,6 +69,55 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn single_sided_plated_mask_preserves_the_physical_face_and_expansion() {
+    use foilfern_core::types::Layer;
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("mask.kicad_pcb");
+    let source = r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (setup (pad_to_mask_clearance 0.1))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 24 20) (layer "Edge.Cuts"))
+      (footprint "Test:Mask" (layer "F.Cu") (at 10 10) (attr through_hole)
+        (property "Reference" "SP1" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" thru_hole rect (at 0 0) (size 2 2) (drill 1)
+          (layers "*.Cu" "B.Mask") (net "DATA"))))"#;
+    for (name, side, local, margin) in [
+        ("front", "F.", Layer::BOT_STOP_MASK, 100_000),
+        ("back", "B.", Layer::TOP_STOP_MASK, 200_000),
+    ] {
+        let (prefix, footprint) = source.split_once("(footprint").unwrap();
+        let mut input = format!("{prefix}(footprint{}", footprint.replace("F.", side));
+        if name == "back" {
+            input = input.replace("(drill 1)", "(drill 1) (solder_mask_margin 0.2)");
+        }
+        fs::write(&pcb, input).unwrap();
+        let (mut session, path) = create(dir.path(), name, json!({"kicad_board":pcb})).unwrap();
+        reopen(&mut session, path);
+        assert_eq!(board(&session)["devices"][0]["pads"][0]["stop_mask"], "off");
+        let p = session.project().unwrap().project();
+        let d = p.boards()[0].devices().values().next().unwrap();
+        let masks = d
+            .footprint(p.library())
+            .unwrap()
+            .polygons()
+            .iter()
+            .filter(|g| matches!(g.layer(), Layer::TOP_STOP_MASK | Layer::BOT_STOP_MASK))
+            .collect::<Vec<_>>();
+        assert_eq!(masks.len(), 1);
+        assert_eq!(masks[0].layer(), local);
+        let edge = masks[0]
+            .path()
+            .vertices()
+            .iter()
+            .map(|v| v.pos.x.to_nm())
+            .max()
+            .unwrap();
+        assert_eq!(edge, 1_000_000 + margin);
+    }
+}
+
+#[test]
 fn shared_plated_pins_preserve_the_physical_drill_findings() {
     use foilfern_mcp::tools::board_edit;
     let dir = tempfile::tempdir().unwrap();

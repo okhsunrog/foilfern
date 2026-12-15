@@ -1067,6 +1067,9 @@ Rendering only; no file is affected.
 - KiCad board import maps numbered footprint user-layer drawings onto
   native board documentation, reporting their source layers together.
   Only unambiguous endpoints are joined on that non-electrical layer.
+- For KiCad plated pads with mask on only one side, disable the native
+  two-sided opening and retain the one-sided aperture as a footprint
+  polygon. Its expansion is fixed at import time.
 - KiCad mixed round and chamfered pads use a custom copper outline with
   quarter-circle arcs on round corners. The upstream library converter
   warns and drops the chamfers.
