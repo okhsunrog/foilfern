@@ -386,6 +386,10 @@ pub struct RoutingEffort {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub removed_vias: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
+    pub shortcut_trials: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shortened_branches: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub regional_paths: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub saturated_boundaries: usize,
@@ -542,6 +546,8 @@ impl Autoroute {
                 package_links: result.stats.package_links,
                 via_trials: result.stats.via_trials,
                 removed_vias: result.stats.removed_vias,
+                shortcut_trials: result.stats.shortcut_trials,
+                shortened_branches: result.stats.shortened_branches,
                 regional_paths: result.stats.regional_paths,
                 saturated_boundaries: result.stats.saturated_boundaries,
 

@@ -25,6 +25,7 @@ use crate::search::{DirFactors, NEUTRAL, Query, STEP, Search, SearchFailure, TUR
 mod directed;
 mod local_via;
 mod minimize;
+use minimize::Cleanup;
 mod negotiation;
 mod pad_exit;
 pub(crate) mod regions;
@@ -1205,7 +1206,7 @@ impl<'p> Router<'p> {
         frontier: &mut Vec<FrontierSample>,
         cancelled: &dyn Fn() -> bool,
     ) -> (Result<(), UnroutedReason>, Vec<usize>) {
-        self.try_route_inner(w, soft, frontier, cancelled, 0)
+        self.try_route_inner(w, soft, frontier, cancelled, None)
     }
 
     fn try_route_inner(
@@ -1214,9 +1215,10 @@ impl<'p> Router<'p> {
         soft: bool,
         frontier: &mut Vec<FrontierSample>,
         cancelled: &dyn Fn() -> bool,
-        previous_vias: usize,
+        cleanup: Option<Cleanup>,
     ) -> (Result<(), UnroutedReason>, Vec<usize>) {
-        let optimize = previous_vias > 0;
+        let optimize = cleanup.is_some();
+        let same_layer = cleanup == Some(Cleanup::SingleLayer);
         debug_assert!(!optimize || !soft);
         if !soft {
             frontier.clear();
@@ -1260,9 +1262,9 @@ impl<'p> Router<'p> {
         source_list.sort_unstable();
         let target_costs: HashMap<u32, u32> =
             destination.iter().map(|(n, (c, _))| (*n, *c)).collect();
-        // Removing the only via requires a common layer. Ignore starts
+        // A single-layer bypass needs a common layer. Ignore starts
         // on other layers instead of searching them up to the budget.
-        if previous_vias == 1 {
+        if same_layer {
             let cells = self.grid.cells();
             let target_layers = target_costs
                 .keys()
@@ -1331,7 +1333,7 @@ impl<'p> Router<'p> {
             }),
             grid: &self.grid,
             layers: self.routing.len(),
-            via_layers: if previous_vias != 1 && via_layers.count_ones() > 1 {
+            via_layers: if !same_layer && via_layers.count_ones() > 1 {
                 via_layers
             } else {
                 0

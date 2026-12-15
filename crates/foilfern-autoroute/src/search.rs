@@ -69,8 +69,8 @@ const CONFLICT: u32 = 3000;
 const MAX_EXPANSIONS: usize = 3_000_000;
 /// Check the destination only on searches large enough to amortize a probe.
 const REVERSE_PROBE_AT: usize = 16_384;
-/// Weight of the heuristic in percent.
-const HEURISTIC_WEIGHT: u32 = 200;
+/// Prefer progress toward the target during the initial routing pass.
+const HEURISTIC_WEIGHT: u32 = 2;
 
 /// Preferred direction cost factors (percent) per direction index.
 pub(crate) type DirFactors = [u32; 8];
@@ -430,7 +430,14 @@ impl Search {
         collect_evidence: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Found, SearchFailure> {
-        self.run_with_limit(q, MAX_EXPANSIONS, collect_evidence, cancelled, None)
+        self.run_with_limit(
+            q,
+            MAX_EXPANSIONS,
+            collect_evidence,
+            cancelled,
+            None,
+            HEURISTIC_WEIGHT,
+        )
     }
 
     /// Optional cleanup cannot spend a full connection search budget.
@@ -441,12 +448,14 @@ impl Search {
     ) -> Result<Found, SearchFailure> {
         // A single-layer bypass is cheap. A multi-via branch may need
         // to cross a long obstacle twice before the saving becomes clear.
-        let limit = if q.via_layers == 0 {
-            64_000
+        let (limit, weight) = if q.via_layers == 0 {
+            // An unweighted heuristic can recover shorter paths missed
+            // by the first weighted search, even on a via-free board.
+            (64_000, 1)
         } else {
-            MAX_EXPANSIONS / 4
+            (MAX_EXPANSIONS / 4, HEURISTIC_WEIGHT)
         };
-        self.run_with_limit(q, limit, false, stop, None)
+        self.run_with_limit(q, limit, false, stop, None, weight)
     }
 
     pub fn retry_around_obstacles(
@@ -472,6 +481,7 @@ impl Search {
             collect_evidence,
             cancelled,
             Some(&distances),
+            HEURISTIC_WEIGHT,
         )
     }
 
@@ -505,6 +515,7 @@ impl Search {
         collect_evidence: bool,
         cancelled: &dyn Fn() -> bool,
         distances: Option<&[u32]>,
+        weight: u32,
     ) -> Result<Found, SearchFailure> {
         if cancelled() {
             return Err(SearchFailure::Cancelled);
@@ -536,10 +547,9 @@ impl Search {
         let turn_45 = q.bend_cost.unwrap_or(TURN_45);
         let turn_90 = q.bend_cost.map_or(TURN_90, |cost| cost.saturating_mul(2));
         let heuristic = |node: usize| -> u32 {
-            distances.map_or_else(
-                || octile(node) * HEURISTIC_WEIGHT / 100,
-                |distances| distances[node].saturating_mul(HEURISTIC_WEIGHT / 100),
-            )
+            distances
+                .map_or_else(|| octile(node), |distances| distances[node])
+                .saturating_mul(weight)
         };
 
         let generation = self.generation;
@@ -1041,7 +1051,7 @@ mod tests {
         let mut search = Search::default();
         assert_eq!(
             search
-                .run_with_limit(&query, 1, false, &|| false, None)
+                .run_with_limit(&query, 1, false, &|| false, None, HEURISTIC_WEIGHT)
                 .unwrap_err(),
             SearchFailure::Budget
         );
@@ -1056,7 +1066,7 @@ mod tests {
         query.trace_fixed = &[FREE, BLOCKED, FREE];
         assert_eq!(
             search
-                .run_with_limit(&query, 1, true, &|| false, None)
+                .run_with_limit(&query, 1, true, &|| false, None, HEURISTIC_WEIGHT)
                 .unwrap_err(),
             SearchFailure::Exhausted
         );
@@ -1103,7 +1113,7 @@ mod tests {
         let mut search = Search::default();
         assert_eq!(
             search
-                .run_with_limit(&query, 5, false, &|| false, None)
+                .run_with_limit(&query, 5, false, &|| false, None, HEURISTIC_WEIGHT)
                 .unwrap_err(),
             SearchFailure::Budget
         );

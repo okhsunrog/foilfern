@@ -2069,7 +2069,10 @@ session slots, even when more trials ran.
 With `keep:1` and no net selection, a clean solution with new vias
 can spend one remaining trial on `optimize_vias`. It reroutes up to 32
 noncritical branches that have no dependents, with a higher layer-change
-cost. Fixed copper and other branches stay in place. The original candidate
+cost. It also checks up to 32 via-free detours with unweighted A* and
+accepts savings above 0.5 mm. `effort.shortcut_trials` and
+`effort.shortened_branches` report the work and accepted shortcuts.
+Fixed copper and other branches stay in place. The original candidate
 remains eligible through refill and validation. Set `options.optimize_vias`
 to false to skip this trial or true to run cleanup within each pass.
 `automatic.attempts[].effort` counts `via_trials` and `removed_vias` during

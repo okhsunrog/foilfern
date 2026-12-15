@@ -7,6 +7,12 @@ use std::{cmp::Reverse, collections::BTreeSet, ops::ControlFlow};
 
 use super::{Progress, RouteState, Router, UnroutedReason};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cleanup {
+    SingleLayer,
+    FewerVias,
+}
+
 const MAX_PROBES: usize = 32;
 
 fn length(route: &RouteState) -> i128 {
@@ -16,6 +22,20 @@ fn length(route: &RouteState) -> i128 {
         .flat_map(|run| run.points.windows(2))
         .map(|pair| i128::from((pair[0].to_point() - pair[1].to_point()).length().to_nm()))
         .sum()
+}
+
+/// Excess over the unobstructed horizontal/diagonal distance. Use it
+/// only for prioritization. Acceptance always measures the actual copper.
+fn detour(route: &RouteState) -> i128 {
+    let Some(run) = route.runs.first() else {
+        return 0;
+    };
+    let (Some(a), Some(b)) = (run.points.first(), run.points.last()) else {
+        return 0;
+    };
+    let dx = i128::from(a.x.abs_diff(b.x));
+    let dy = i128::from(a.y.abs_diff(b.y));
+    length(route) - (dx.max(dy) + dx.min(dy) * 4142 / 10_000)
 }
 
 fn better(old: &RouteState, new: &RouteState, via_cost: i128) -> bool {
@@ -45,17 +65,28 @@ impl Router<'_> {
         }
         let mut queue = BTreeSet::new();
         for (id, route) in self.routes.iter().enumerate() {
-            if let Some(r) = route
-                && !r.vias.is_empty()
-                && !self.is_critical(r.net)
-            {
-                queue.insert((Reverse(r.vias.len()), id));
+            let Some(r) = route else {
+                continue;
+            };
+            if self.is_critical(r.net) {
+                continue;
             }
+            let gain = if r.vias.is_empty() {
+                let extra = detour(r);
+                if extra < 500_000 {
+                    continue;
+                }
+                extra
+            } else {
+                0
+            };
+            queue.insert((Reverse((r.vias.len(), gain)), id));
         }
-        let mut budget = MAX_PROBES;
-        for (_, id) in queue.into_iter().take(4 * MAX_PROBES) {
-            if budget == 0 {
-                break;
+        let mut via_budget = MAX_PROBES;
+        let mut shortcut_budget = MAX_PROBES;
+        for (Reverse((vias, _)), id) in queue.into_iter().take(8 * MAX_PROBES) {
+            if (vias > 0 && via_budget == 0) || (vias == 0 && shortcut_budget == 0) {
+                continue;
             }
             if stop() {
                 return ControlFlow::Break(());
@@ -77,10 +108,20 @@ impl Router<'_> {
             // Do not offer the old route as an anchor. Its geometry can
             // stay indexed during the search: it is same-net copper, and
             // the old drills conservatively exclude new drill locations.
-            budget -= 1;
-            self.stats.via_trials += 1;
+            if vias == 0 {
+                shortcut_budget -= 1;
+                self.stats.shortcut_trials += 1;
+            } else {
+                via_budget -= 1;
+                self.stats.via_trials += 1;
+            }
+            let goal = if vias <= 1 {
+                Cleanup::SingleLayer
+            } else {
+                Cleanup::FewerVias
+            };
             let (outcome, displaced) =
-                self.try_route_inner(w, false, &mut Vec::new(), stop, old.vias.len());
+                self.try_route_inner(w, false, &mut Vec::new(), stop, Some(goal));
             debug_assert!(displaced.is_empty());
             if outcome.is_ok() {
                 // Every successful strict search appends a single route.
@@ -91,6 +132,7 @@ impl Router<'_> {
                     .expect("just committed a strict route");
                 if better(&old, new, via_cost) {
                     self.stats.removed_vias += old.vias.len() - new.vias.len();
+                    self.stats.shortened_branches += usize::from(vias == 0);
                     for i in old.items {
                         self.items.remove(i);
                     }
@@ -232,6 +274,47 @@ mod tests {
         assert_eq!(r.items.iter().count(), count);
         assert_eq!(r.wire_route, [Some(0)]);
         assert_eq!(r.routes[0].as_ref().unwrap().vias, [via]);
+    }
+
+    #[test]
+    fn shortens_an_independent_single_layer_detour_without_new_drills() {
+        let p = test_case(false);
+        let mut r = Router::new(&p).unwrap();
+        let start = p.terminals[0].position.into();
+        let end = p.terminals[1].position.into();
+        let run = Run {
+            layer: 0,
+            width: p.rules.trace_width,
+            points: vec![
+                start,
+                P::new(4_000_000, 6_000_000),
+                P::new(8_000_000, 6_000_000),
+                end,
+            ],
+        };
+        r.commit(
+            0,
+            vec![run],
+            vec![],
+            Ep::Terminal(0, PadStub::default()),
+            Ep::Terminal(1, PadStub::default()),
+        );
+        assert!(
+            r.minimize_vias(&mut |_| ControlFlow::Continue(()), &|| false)
+                .is_continue()
+        );
+        let final_branch = r.routes[r.wire_route[0].unwrap()].as_ref().unwrap();
+        assert_eq!(length(final_branch), 8_000_000);
+        assert!(final_branch.vias.is_empty());
+        assert_eq!(r.stats.shortcut_trials, 1);
+        assert_eq!(r.stats.shortened_branches, 1);
+        assert_eq!(r.stats.via_trials, 0);
+        // A second pass owes no work on a direct octilinear segment.
+        assert!(
+            r.minimize_vias(&mut |_| ControlFlow::Continue(()), &|| false)
+                .is_continue()
+        );
+        assert_eq!(r.stats.shortcut_trials, 1);
     }
 
     #[test]

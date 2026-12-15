@@ -430,6 +430,8 @@ impl Search {
             effort.package_links += trial.effort.package_links;
             effort.via_trials += trial.effort.via_trials;
             effort.removed_vias += trial.effort.removed_vias;
+            effort.shortcut_trials += trial.effort.shortcut_trials;
+            effort.shortened_branches += trial.effort.shortened_branches;
             effort.regional_paths += trial.effort.regional_paths;
             effort.saturated_boundaries += trial.effort.saturated_boundaries;
             effort.detour_searches += trial.effort.detour_searches;

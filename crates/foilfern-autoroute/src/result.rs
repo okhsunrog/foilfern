@@ -164,6 +164,10 @@ pub struct RoutingStats {
     pub via_trials: usize,
     /// Generated vias eliminated by retained probes.
     pub removed_vias: usize,
+    /// Attempts to shorten detours without any layer changes.
+    pub shortcut_trials: usize,
+    /// Accepted shorter paths on via-free branches.
+    pub shortened_branches: usize,
     /// Requests allocated a corridor before detailed routing.
     pub regional_paths: usize,
     /// Coarse crossings or via regions fully reserved by the plan.
