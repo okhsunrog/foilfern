@@ -35,6 +35,10 @@ const SCHEMATIC_HELP: &str = r#"Schematic quick start (existing sheet and librar
   foilfern-mcp --project project call design_apply @apply.json --patch layout.ffpatch --save &&
   foilfern-mcp --project project call design_review @review.json --png saved.png
 
+  Store the checked recommendation and replay it without another search.
+  foilfern-mcp --project project call routing_compare @routes.json --patch board.ffpatch
+  foilfern-mcp --project project call routing_apply --patch board.ffpatch --save
+
   Output is JSON Lines. Apply with --save prints TWO records (apply, save).
   Check both for response.isError. Review prints one record. Inspect its
   response.structuredContent.result for unsaved_changes, metrics, components,

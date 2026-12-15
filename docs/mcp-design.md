@@ -496,7 +496,14 @@ Use the same binary for both calls. Only load patches you trust. The version
 header and SHA-256 checksum detect format errors and accidental corruption
 but do not authenticate the producer.
 
-Both calls require a clean, saved project. A fresh process has no useful
+For builtin routing, `call routing_prepare --patch FILE` saves an acceptable
+trial. `call routing_compare --patch FILE` saves the recommended candidate.
+In a new process `call routing_apply --patch FILE --save` restores the exact
+copper, including retained refill operations. The CLI repeats board checks
+on a snapshot before ordinary apply and never reruns pathfinding. Design
+and routing patches have distinct headers and are local CLI files only.
+
+Patch calls require a clean, saved project. A fresh process has no useful
 prior revision number. Instead, compare project UUID and SHA-256 over
 length-prefixed relative paths and contents of the project file, format
 marker and the trees under `project`, `circuit`, `schematics`, `boards`,

@@ -21,13 +21,13 @@ use crate::routing_validation::{
 const MAX_PASSES: usize = 3;
 
 /// Rejected trials are visible for review but leave no mutations in the patch.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct RefillReport {
     pub max_passes: usize,
     pub trials: Vec<RefillTrial>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct RefillTrial {
     pub nets: BTreeSet<NetSignalId>,
     pub before: RoutingCheckSummary,

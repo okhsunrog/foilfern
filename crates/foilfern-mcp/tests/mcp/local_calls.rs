@@ -384,6 +384,110 @@ fn design_review_extracts_one_png_without_overwriting_files() {
 }
 
 #[test]
+fn routing_patch_applies_the_selected_copper_in_a_new_process() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name).to_str().unwrap().to_owned();
+    let pcb = path("pair.kicad_pcb");
+    let project = path("board");
+    let patch = path("routing.ffpatch");
+    std::fs::write(
+        &pcb,
+        r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 30 20) (layer "Edge.Cuts"))
+      (footprint "Test:Port" (layer "F.Cu") (at 15 10) (attr smd)
+        (property "Reference" "J1" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" smd rect (at -5 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "DATA"))
+        (pad "2" smd rect (at 5 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "DATA"))))"#,
+    )
+    .unwrap();
+    let setup = batch(
+        &tmp.path().join("input.json"),
+        json!([
+            {"tool":"project_create","arguments":{"directory":project,"name":"Route","create_board":false,"kicad_board":pcb}},
+            {"tool":"project_save"}
+        ]),
+        &[],
+    );
+    assert!(
+        setup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&setup.stdout)
+    );
+    let prepare = |tool: &str, options: &str, target: &str| {
+        run(&[
+            "--project",
+            &project,
+            "call",
+            tool,
+            options,
+            "--patch",
+            target,
+        ])
+    };
+    let compare = prepare("routing_compare", r#"{"automatic":{}}"#, &patch);
+    assert!(
+        compare.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&compare.stderr),
+        String::from_utf8_lossy(&compare.stdout)
+    );
+    let result = &records(&compare)[0]["response"]["structuredContent"]["result"];
+    assert_eq!(result["patch_path"], patch);
+    assert!(result["recommended"].is_string());
+    let single = path("single.ffpatch");
+    assert!(prepare("routing_prepare", "{}", &single).status.success());
+    assert!(!prepare("routing_prepare", "{}", &patch).status.success());
+    let apply =
+        |tool: &str, p: &str| run(&["--project", &project, "call", tool, "--patch", p, "--save"]);
+    assert!(!apply("design_apply", &patch).status.success());
+    let mut broken = std::fs::read(&patch).unwrap();
+    let start = broken.iter().position(|&b| b == b'\n').unwrap() + 33;
+    let payload: Value = serde_json::from_slice(&broken[start..]).unwrap();
+    let mutations = &payload["patch"]["mutations"];
+    assert!(!mutations.as_array().unwrap().is_empty());
+    let bad = path("bad.ffpatch");
+    *broken.last_mut().unwrap() ^= 1;
+    std::fs::write(&bad, broken).unwrap();
+    let wrong = apply("routing_apply", &bad);
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("checksum"));
+    let inspect = || {
+        let out = run(&["--project", &project, "call", "board_get"]);
+        records(&out)[0]["response"]["structuredContent"]["result"].clone()
+    };
+    assert_eq!(inspect()["traces"], json!([]));
+    let applied = apply("routing_apply", &patch);
+    assert!(
+        applied.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&applied.stderr),
+        String::from_utf8_lossy(&applied.stdout)
+    );
+    let rows = records(&applied);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0]["response"]["structuredContent"]["result"]["validation"]["acceptable"],
+        true
+    );
+    let b = inspect();
+    assert_eq!(b["air_wires"], json!([]));
+    let traces = b["traces"].as_array().unwrap();
+    assert!(!traces.is_empty());
+    let ops = mutations.to_string();
+    assert!(
+        traces
+            .iter()
+            .all(|t| ops.contains(t["uuid"].as_str().unwrap()))
+    );
+    let stale = apply("routing_apply", &single);
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("Stale routing patch"));
+    assert_eq!(inspect(), b);
+}
+
+#[test]
 fn saved_patch_replays_reviewed_geometry_without_workspace_and_rejects_stale_input() {
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();

@@ -27,7 +27,7 @@ pub enum Command {
         tool: String,
         #[arg(default_value = "{}")]
         json: String,
-        /// Save design_preview to a new trusted local file or load it for design_apply --save.
+        /// Store a design preview or checked routing trial, or replay it with the matching apply tool and --save.
         #[arg(long, value_name = "FILE")]
         patch: Option<String>,
         /// Write the first PNG from design_preview, design_review or render to a new file.
@@ -189,9 +189,9 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
             ..
         } => {
             match tool.as_str() {
-                "design_preview" if !save => (),
-                "design_apply" if save => (),
-                _ => return Err("--patch requires call design_preview without --save or call design_apply with --save".into()),
+                "design_preview" | "routing_compare" | "routing_prepare" if !save => (),
+                "design_apply" | "routing_apply" if save => (),
+                _ => return Err("--patch requires design_preview, routing_compare or routing_prepare without --save, or the matching apply tool with --save".into()),
             }
             Some(path.clone())
         }
@@ -211,11 +211,15 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
         let mut success = true;
         for (index, call) in calls.into_iter().enumerate() {
             let mut arguments = Value::Object(call.arguments);
-            if let Some((path, expected)) = patch && call.tool == "design_apply" {
+            if let Some((path, expected)) = patch && matches!(call.tool.as_str(),"design_apply"|"routing_apply") {
                 if arguments != json!({}) {
                     return Err("Omit apply arguments when loading --patch.".into());
                 }
-                arguments = json!({"preview":patch::restore(&runner, path, expected)?});
+                arguments = if call.tool == "routing_apply" {
+                    json!({"candidate":patch::restore_routing(&runner,path,expected)?})
+                } else {
+                    json!({"preview":patch::restore(&runner, path, expected)?})
+                };
             }
             let mut response = match references(&mut arguments, &history) {
                 Ok(()) => {
@@ -228,8 +232,15 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
             };
             images.extract(index, &mut response)?;
             if let Some((path, expected)) = patch && response["isError"] != true {
-                if call.tool == "design_preview" {
-                    patch::save(&runner, path, expected)?;
+                match call.tool.as_str(){
+                    "design_preview" => patch::save(&runner,path,expected,None)?,
+                    "routing_prepare"|"routing_compare" => {
+                        let field=if call.tool=="routing_compare" {"recommended"}else{"candidate"};
+                        let id=response["structuredContent"]["result"][field].as_str()
+                            .ok_or("No checked routing candidate to save. Inspect the trial without --patch.")?;
+                        patch::save(&runner,path,expected,Some(id))?;
+                    }
+                    _=>{}
                 }
                 response["structuredContent"]["result"]["patch_path"] = json!(path);
             }

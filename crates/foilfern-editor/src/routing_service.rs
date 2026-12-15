@@ -26,6 +26,7 @@ use crate::routing_validation::{
 
 mod comparison;
 mod copper;
+mod patch;
 mod placement;
 mod placement_repair;
 mod refill;
@@ -40,6 +41,7 @@ pub use copper::{
     CopperEndpoint, CopperPlan, PlaneFill, PlannedPadFanout, PlannedPlacement, PlannedPlane,
     PlannedTrace,
 };
+pub use patch::RoutingPatch;
 pub use placement::{
     PlacementComparison, PlacementJob, PlacementRequest, PlacementResults, PlacementSearchStatus,
     PlacementSites, PlacementTarget, PlacementTrace, PlacementVia,
