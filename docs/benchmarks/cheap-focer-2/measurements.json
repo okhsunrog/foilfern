@@ -1,0 +1,123 @@
+{
+  "source_repository": "https://github.com/shamansystems/Cheap-FOCer-2",
+  "source_commit": "c6852fba7ad925dff2006687ad09305694e4694d",
+  "solver_commit": "d5e5cb6855a2699d804f920e9cf6265f35476f14",
+  "source_board": "28e0c4a4c483158e3533965d6814f56bd892c48873a2196013b8ef6834d82521",
+  "serial": {
+    "foilfern": {
+      "done": 378,
+      "remaining": 17,
+      "new": {
+        "error": {},
+        "warning": {}
+      },
+      "removed": 0,
+      "vias": 271,
+      "drill_contact": 0,
+      "copper_mm": 3490.0,
+      "seconds": 42.097962585
+    },
+    "sketchroute": {
+      "done": 379,
+      "remaining": 16,
+      "new": {
+        "error": {},
+        "warning": {}
+      },
+      "removed": 0,
+      "vias": 317,
+      "drill_contact": 40,
+      "copper_mm": 3853.14,
+      "seconds": 92.805
+    },
+    "tscircuit": {
+      "done": 395,
+      "remaining": 0,
+      "new": {
+        "error": {
+          "clearance": 499,
+          "shorting_items": 199,
+          "hole_clearance": 8,
+          "tracks_crossing": 1,
+          "solder_mask_bridge": 47
+        },
+        "warning": {
+          "hole_to_hole": 17
+        }
+      },
+      "removed": 0,
+      "vias": 428,
+      "drill_contact": 0,
+      "copper_mm": 4385.29,
+      "seconds": 163.353,
+      "recheck_error_count": 752
+    },
+    "backplane-hub": {
+      "done": 142,
+      "remaining": 253,
+      "new": {
+        "error": {
+          "clearance": 3
+        },
+        "warning": {}
+      },
+      "removed": 0,
+      "vias": 48,
+      "drill_contact": 13,
+      "copper_mm": 885.77,
+      "seconds": 65.384,
+      "budget_exhausted": true
+    },
+    "foilfern-ties": {
+      "done": 383,
+      "remaining": 12,
+      "new": {
+        "error": {},
+        "warning": {}
+      },
+      "removed": 0,
+      "vias": 279,
+      "drill_contact": 0,
+      "copper_mm": 3685.05,
+      "seconds": 66.566274617,
+      "diagnostic_only": true,
+      "timing_scope": "Separate follow-up, outside sequential timing run"
+    }
+  },
+  "empty_kicad": {
+    "error": {
+      "courtyards_overlap": 40,
+      "pth_inside_courtyard": 2,
+      "copper_edge_clearance": 2,
+      "solder_mask_bridge": 114
+    },
+    "warning": {
+      "silk_edge_clearance": 27,
+      "lib_footprint_issues": 193,
+      "text_height": 199,
+      "silk_over_copper": 64,
+      "silk_overlap": 19
+    },
+    "opens": 395
+  },
+  "migrated_kicad": {
+    "error": {
+      "zones_intersect": 1,
+      "courtyards_overlap": 40,
+      "pth_inside_courtyard": 2,
+      "copper_edge_clearance": 33,
+      "solder_mask_bridge": 114
+    },
+    "warning": {
+      "via_dangling": 21,
+      "track_dangling": 21,
+      "silk_edge_clearance": 27,
+      "lib_footprint_issues": 193,
+      "text_height": 199,
+      "silk_over_copper": 64,
+      "silk_overlap": 19
+    },
+    "opens": 0
+  },
+  "format": "Foilfern routing engine benchmark, sequential replay"
+}

@@ -7,6 +7,9 @@ initial gaps. All traces, vias and pours were removed. Both inputs use
 four copper layers, 0.20 mm tracks and clearance and 0.60/0.30 mm
 through vias. They measure connectivity, not power-stage suitability.
 
+A [second board](../cheap-focer-2/README.md) tests the frozen policy on
+different geometry and compares new findings to the inherited baseline.
+
 ## What runs
 
 - **Foilfern.** The [grid search](../../../crates/foilfern-autoroute/src/search.rs)

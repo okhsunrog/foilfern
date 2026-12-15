@@ -126,16 +126,21 @@ Keep point-to-point repairs exact and count connectivity after reopening.
   contacts. Recover legal launch sites before widening any search budget.
   Profile unproductive late repair trials separately from initial routing.
 
-### Held-out board
+### Independent board controls
 
-[Cheap FOCer 2](https://github.com/shamansystems/Cheap-FOCer-2/tree/c6852fba7ad925dff2006687ad09305694e4694d/source)
-is reserved at `c6852fba7ad925dff2006687ad09305694e4694d`.
-Freeze the charger-tested revision and policy before reading routed
-geometry. Preserve source positions, net assignments and physical rules,
-strip prior routing in a separate copy and record any unsupported features.
-Establish native empty-board and finished-board DRC controls. Report adapter
-effort separately from solver time and test the resulting copper in KiCad.
-Do not tune the solver to this holdout before recording its first result.
+- [x] Freeze the charger-tested policy before reading the new routing
+  geometry. [Cheap FOCer 2](benchmarks/cheap-focer-2/README.md) closed
+  378/395 with zero new errors, warnings or drill-to-land overlaps. The
+  independent trial measured engines and required a board-only adapter.
+- [ ] Import KiCad placement and connectivity from the PCB alone when
+  schematic import is unavailable. Validate both faces, plated slots,
+  existing copper groups, and pad-level net-tie permissions. Keep
+  unrelated copper and vias outside net ties. Never merge entire nets
+  to model a local bridge.
+- [ ] Retain the six recovered net-tie connections without losing the
+  temperature signal seen in the adapter diagnostic. Keep the initial
+  result as the independent baseline. Use another unseen design for a
+  future paired agent comparison.
 
 ## Schematic composition follow-ups
 

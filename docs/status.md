@@ -342,6 +342,12 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 ## Routing and measurements available now
 
+- The [Cheap FOCer 2 holdout](benchmarks/cheap-focer-2/README.md)
+  compares the frozen router with both Backplane paths and tscircuit.
+  Foilfern reached 378/395 on the common empty-board control. A separate
+  net-tie adapter experiment reached 383/395. This result used the
+  release router directly, outside the schematic import workflow.
+
 - The [router comparison](benchmarks/compact-charger/router-comparison.md)
   separates the two Backplane paths, checks tscircuit output and tracks
   full-board progress. Fine-pitch pads with no interior grid access can
