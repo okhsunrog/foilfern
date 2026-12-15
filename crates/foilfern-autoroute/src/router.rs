@@ -2350,6 +2350,16 @@ fn split_at_junctions(routes: &mut [Route]) {
             list.push((Some(s.layer), s.end.into()));
         }
         list.extend(route.vias.iter().map(|v| (None, P::from(v.position))));
+        // Two same-net trees can meet exactly inside both existing traces.
+        // The connecting search then has no segment endpoints of its own.
+        // Preserve the tap so the editor can attach all four arms.
+        if route.segments.is_empty() {
+            for endpoint in [route.start, route.end] {
+                if let Endpoint::Junction { layer, position } = endpoint {
+                    list.push((Some(layer), position.into()));
+                }
+            }
+        }
     }
     for route in routes.iter_mut() {
         let list = &points[&route.net];
@@ -2391,6 +2401,61 @@ mod tests {
     use super::*;
     use crate::Terminal;
     use foilfern_core::types::Uuid;
+
+    #[test]
+    fn zero_distance_join_splits_both_existing_trunks_without_adding_copper() {
+        let mm = |x: i64, y: i64| Point::from_nm(x * 1_000_000, y * 1_000_000);
+        let mut p = RoutingProblem::new(
+            vec![vec![mm(0, 0), mm(12, 0), mm(12, 12), mm(0, 12)]],
+            vec![Layer::TOP_COPPER, Layer::BOT_COPPER],
+            Default::default(),
+        );
+        let net = Uuid::new_random();
+        let [a, b, c, d] = [mm(1, 6), mm(11, 6), mm(6, 1), mm(6, 11)].map(|position| {
+            p.add_terminal(Terminal {
+                position,
+                net,
+                layers: LayerScope::single(Layer::TOP_COPPER),
+                clearance: None,
+                shape: Shape::Circle {
+                    center: position,
+                    diameter: p.rules.trace_width,
+                },
+            })
+        });
+        p.connect(a, b);
+        p.connect(c, d);
+        p.connect(a, c);
+        let mut router = Router::new(&p).unwrap();
+        for index in 0..3 {
+            router
+                .try_route(index, false, &mut Vec::new(), &|| false)
+                .0
+                .unwrap();
+        }
+        let result = router.into_result(&vec![AttemptFailures::default(); 3], false);
+        assert!(result.is_complete());
+        assert_eq!(result.routes.len(), 3);
+        assert!(result.routes[2].segments.is_empty());
+        let tap = Endpoint::Junction {
+            layer: Layer::TOP_COPPER,
+            position: mm(6, 6),
+        };
+        assert_eq!((result.routes[2].start, result.routes[2].end), (tap, tap));
+        for route in &result.routes[..2] {
+            assert_eq!(route.segments.len(), 2);
+            assert_eq!(route.segments[0].end, mm(6, 6));
+            assert_eq!(route.segments[1].start, mm(6, 6));
+        }
+        assert_eq!(
+            result
+                .segments()
+                .map(|s| (s.end - s.start).length().to_nm())
+                .sum::<i64>(),
+            20_000_000
+        );
+        assert_eq!(result.vias().count(), 0);
+    }
 
     #[test]
     fn rip_up_removes_indirect_attachments_but_keeps_independent_branches() {
