@@ -311,15 +311,15 @@ fn render_region(
 }
 
 /// Renders a board seen from `side` with the default color scheme
-/// ([`ColorScheme::BOARD_DARK`]) and layer visibility into a PNG, fitted to
-/// its content.
+/// ([`ColorScheme::BOARD_DARK`]) and preview visibility into a PNG, fitted
+/// to its content. Nonprinted component values are hidden.
 pub fn render_board_png(
     project: &Project,
     board: BoardId,
     side: BoardSide,
     options: &RenderOptions,
 ) -> Result<Vec<u8>> {
-    let mut scene = BoardScene::build(project, board, side, &ColorScheme::BOARD_DARK)?;
+    let (mut scene, _) = BoardScene::build_preview(project, board, side, None)?;
     render_board_scene(&mut scene, options)?.to_png()
 }
 
@@ -356,8 +356,8 @@ pub fn render_board_comparison(
     side: BoardSide,
     region: Option<(Point, Point)>,
 ) -> Result<(Vec<Vec<u8>>, [f64; 4])> {
-    let old = BoardScene::build(before, board, side, &ColorScheme::BOARD_DARK)?;
-    let new = BoardScene::build(after, board, side, &ColorScheme::BOARD_DARK)?;
+    let (old, _) = BoardScene::build_preview(before, board, side, None)?;
+    let (new, _) = BoardScene::build_preview(after, board, side, None)?;
     let bounds = region
         .map(|(min, max)| Rect::new(min.x.to_mm(), min.y.to_mm(), max.x.to_mm(), max.y.to_mm()))
         .or_else(|| {

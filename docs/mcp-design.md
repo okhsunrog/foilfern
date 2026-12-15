@@ -2604,7 +2604,8 @@ render, uses the current scene's plane fills and does not run DRC.
 
 `render.result.images` identifies each attachment and orientation. Board renders
 respect saved layer visibility and hide nonprinted component values by
-default. Set `show_values:true` to see both value layers or false to hide
+default. Board layout previews and before/after images follow the same
+defaults. Set `show_values:true` in `render` to see both value layers or false to hide
 them. `images[0].value_layers` lists those shown in an ordinary board view. `side:both` keeps one layer overlay
 viewed from top, with `view:layer_overlay` and `side:both`; it does not return two
 physical surface renders. Bottom views explicitly report mirroring. Acquired-part

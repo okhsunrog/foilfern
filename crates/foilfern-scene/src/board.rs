@@ -312,6 +312,36 @@ impl BoardScene {
         Ok(scene)
     }
 
+    /// Use the same printable value layers for before/after previews and
+    /// individual board images. Return the layers shown for image metadata.
+    /// The normal editor scene still uses the saved visibility of every layer.
+    pub fn build_preview(
+        project: &Project,
+        board: BoardId,
+        side: BoardSide,
+        show_values: Option<bool>,
+    ) -> Result<(Self, Vec<Layer>)> {
+        let b = project.board(board).ok_or(Error::BoardNotFound(board))?;
+        let mut scene = Self::build(project, board, side, &ColorScheme::BOARD_DARK)?;
+        let mut shown = Vec::new();
+        for layer in [Layer::TOP_VALUES, Layer::BOT_VALUES] {
+            let visible = show_values.unwrap_or_else(|| {
+                let printed = b.settings().silkscreen_layers_top.contains(&layer)
+                    || b.settings().silkscreen_layers_bot.contains(&layer);
+                printed
+                    && b.layers_visibility()
+                        .get(layer.id())
+                        .copied()
+                        .unwrap_or(true)
+            });
+            scene.set_layer_visible(layer, visible);
+            if visible {
+                shown.push(layer);
+            }
+        }
+        Ok((scene, shown))
+    }
+
     /// The board of the scene.
     pub fn board(&self) -> BoardId {
         self.board

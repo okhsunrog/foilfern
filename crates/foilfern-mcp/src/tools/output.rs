@@ -629,34 +629,15 @@ pub fn render(session: &Session, args: RenderArgs) -> ToolResult<ToolOutput> {
             "bottom"
         });
         image["mirrored"] = json!(side == BoardSide::Bottom);
-        let mut scene = foilfern_scene::BoardScene::build(
-            p,
-            id,
-            side,
-            &foilfern_scene::ColorScheme::BOARD_DARK,
-        )?;
+        let (mut scene, values) =
+            foilfern_scene::BoardScene::build_preview(p, id, side, args.show_values)?;
         if let Some(layer) = copper {
             isolate_copper(&mut scene, b, layer);
             image["layer_selection"] = json!("single_copper_layer");
             image["copper_layer"] = json!(layer.id());
         } else {
             image["layer_selection"] = json!("board_visible_layers");
-            let mut shown = Vec::new();
-            for layer in [Layer::TOP_VALUES, Layer::BOT_VALUES] {
-                let printed = b.settings().silkscreen_layers_top.contains(&layer)
-                    || b.settings().silkscreen_layers_bot.contains(&layer);
-                let visible = args.show_values.unwrap_or_else(|| {
-                    printed
-                        && b.layers_visibility()
-                            .get(layer.id())
-                            .copied()
-                            .unwrap_or(true)
-                });
-                scene.set_layer_visible(layer, visible);
-                if visible {
-                    shown.push(layer.id());
-                }
-            }
+            let shown: Vec<_> = values.into_iter().map(Layer::id).collect();
             image["value_layers"] = json!(shown);
         }
         let (frame, transform) = if let Some((min, max)) = region {
