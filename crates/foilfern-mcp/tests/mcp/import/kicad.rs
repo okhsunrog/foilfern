@@ -69,6 +69,42 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn mirrored_pad_primitives_reach_the_correct_neighbour_after_reopening() {
+    // Triangle points east in the KiCad board. The challenge pad touches
+    // the tip only if the asymmetric pad was reflected exactly once.
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("mirrored.kicad_pcb");
+    let source = r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 24 20) (layer "Edge.Cuts"))
+      (footprint "Test:Point" (layer "B.Cu") (at 10 10) (attr smd)
+        (property "Reference" "JP1" (at 0 2 0) (layer "B.SilkS") (effects (font (size 1 1))))
+        (pad "1" smd custom (at 1 0) (size 0.4 0.4) (layers "B.Cu" "B.Mask")
+          (net "LEFT") (options (clearance outline) (anchor rect))
+          (primitives (gr_poly (pts (xy -0.3 -0.6) (xy 1.5 0) (xy -0.3 0.6))
+            (width 0) (fill yes))))
+        (pad "2" smd circle (at 2.45 0) (size 0.2 0.2) (layers "B.Cu" "B.Mask") (net "RIGHT"))))"#;
+    for (name, x, touches) in [("tip", "2.45", true), ("base", "-0.45", false)] {
+        fs::write(&pcb, source.replace("2.45", x)).unwrap();
+        let (mut session, path) = create(dir.path(), name, json!({"kicad_board":pcb})).unwrap();
+        reopen(&mut session, path);
+        let b = board(&session);
+        let pad = b["devices"][0]["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "1")
+            .unwrap();
+        assert_eq!(pad["position"], json!({"x":11.0,"y":-10.0}));
+        assert_eq!(pad["shape"], "custom");
+        let outline = pad["custom_outline"].as_array().unwrap();
+        assert!(outline.iter().any(|pt| pt["x"] == -1.5), "{outline:?}");
+        assert_eq!(!violations(&mut session).is_empty(), touches, "{name}");
+    }
+}
+
+#[test]
 fn standalone_copper_and_verified_net_tie_survive_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("input.kicad_pcb");

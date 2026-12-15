@@ -25,7 +25,7 @@ use foilfern_core::utils::message_logger::MessageLogger;
 use serde_json::Value;
 
 use super::project_import::{ImportedSymbol, Instance, angle, invalid, point, property, read_root};
-use super::types::{KiCadFootprint, KiCadLayer, KiCadPadShape};
+use super::types::{KiCadEdge, KiCadFootprint, KiCadLayer, KiCadPadShape};
 use super::{Error, KiCadLibraryConverter, KiCadTypeConverter, Result};
 
 mod copper;
@@ -842,19 +842,54 @@ fn normalize_footprint(
 
     // The board file stores local geometry already flipped and pad angles
     // relative to the board. Undo the flip so BoardDevice mirrors once.
-    if footprint.pads.iter().any(|pad| {
-        matches!(pad.shape, KiCadPadShape::Custom | KiCadPadShape::Trapezoid)
-            || !pad.chamfer_edges.is_empty()
-    }) {
-        return Err(invalid(format!(
-            "Unsupported flipped custom pad in '{}'.",
-            footprint.name
-        )));
-    }
     footprint.layer = KiCadLayer::FrontCopper;
     for pad in &mut footprint.pads {
         pad.position.x = -pad.position.x;
         pad.offset.x = -pad.offset.x;
+        // KiCad stores the left/right height difference in rect_delta.x.
+        // Mirroring swaps those heights while preserving the top/bottom widths.
+        pad.rect_delta.width = -pad.rect_delta.width;
+        if pad.shape == KiCadPadShape::RoundRect
+            && pad.round_rect_r_ratio > 0.0
+            && pad.chamfer_ratio > 0.0
+            && !pad.chamfer_edges.is_empty()
+        {
+            return Err(invalid(format!(
+                "Mixed round and chamfered corners on flipped pad in '{}'.",
+                footprint.name
+            )));
+        }
+        for edge in &mut pad.chamfer_edges {
+            *edge = match *edge {
+                KiCadEdge::TopLeft => KiCadEdge::TopRight,
+                KiCadEdge::TopRight => KiCadEdge::TopLeft,
+                KiCadEdge::BottomLeft => KiCadEdge::BottomRight,
+                KiCadEdge::BottomRight => KiCadEdge::BottomLeft,
+                KiCadEdge::Unknown => {
+                    return Err(invalid("Unknown chamfer corner on flipped pad."));
+                }
+            };
+        }
+        // Primitive vertices are pad-local. Undo the same reflection before
+        // converting their union, including the middle point of each arc.
+        for line in &mut pad.graphical_lines {
+            line.start.x = -line.start.x;
+            line.end.x = -line.end.x;
+        }
+        for arc in &mut pad.graphical_arcs {
+            arc.start.x = -arc.start.x;
+            arc.mid.x = -arc.mid.x;
+            arc.end.x = -arc.end.x;
+        }
+        for circle in &mut pad.graphical_circles {
+            circle.center.x = -circle.center.x;
+            circle.end.x = -circle.end.x;
+        }
+        for polygon in &mut pad.graphical_polygons {
+            for position in &mut polygon.coordinates {
+                position.x = -position.x;
+            }
+        }
         for layer in &mut pad.layers {
             *layer = flip(*layer);
         }
