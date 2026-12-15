@@ -1071,6 +1071,10 @@ Rendering only; no file is affected.
 - KiCad board import maps numbered footprint user-layer drawings onto
   native board documentation, reporting their source layers together.
   Only unambiguous endpoints are joined on that non-electrical layer.
+- KiCad PCB graphics on solder mask and paste layers retain lines, arcs,
+  rectangles, circles and polygons as native board drawings. This mapping
+  covers ordinary strokes and solid fills. It does not convert arbitrary
+  mask text or hatch patterns.
 - For KiCad plated pads with mask on only one side, disable the native
   two-sided opening and retain the one-sided aperture as a footprint
   polygon. Its expansion is fixed at import time.

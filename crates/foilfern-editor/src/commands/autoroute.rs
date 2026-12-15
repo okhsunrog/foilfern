@@ -1650,6 +1650,26 @@ fn extract_with_branches(
         }
     }
 
+    // Resolve printed mask windows only after all pad terminals exist.
+    // These are drawings on the board, separate from ordinary pad openings.
+    for polygon in &data.polygons {
+        let copper = match polygon.layer {
+            Layer::TOP_STOP_MASK => Layer::TOP_COPPER,
+            Layer::BOT_STOP_MASK => Layer::BOT_COPPER,
+            _ => continue,
+        };
+        if polygon.filled
+            && polygon.path.is_closed()
+            && builder
+                .problem
+                .add_mask_opening(polygon_points(&polygon.path), copper)
+        {
+            builder
+                .obstacle_objects
+                .push(RoutingObject::new(Kind::Polygon, polygon.uuid, None));
+        }
+    }
+
     // Net segments.
     let mut air_wire_builder = BoardAirWiresBuilder::new(b, p.library(), p.circuit());
     // UUIDs of components, footprint pads and nets all change on a fresh

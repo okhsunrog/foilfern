@@ -1533,6 +1533,12 @@ trials and routing subsets keep the earlier manual default. A negotiated
 search charges 3 mm per via by default. An explicit `via_cost`, including
 zero, wins. This cost does not change via dimensions.
 
+Filled board stop-mask polygons touching connected pad lands of one net
+on that face keep other nets' new tracks and vias out. They provide no
+connectivity. This guard covers the filled interior, not stroke expansion,
+unassigned artwork or openings shared by several nets. Check the saved
+board in its original tool as well.
+
 An ordinary launch checks the current board first. In a negotiated attempt
 a pad exit crossing movable generated copper can be reconsidered. The
 router verifies each intersection exactly, checks dependencies, returns

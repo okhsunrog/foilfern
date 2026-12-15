@@ -22,6 +22,7 @@ use crate::result::{
 };
 use crate::search::{DirFactors, NEUTRAL, Query, STEP, Search, SearchFailure, TURN_45};
 
+mod aperture;
 mod directed;
 mod local_via;
 mod minimize;
@@ -358,6 +359,23 @@ impl<'p> Router<'p> {
         let edge_count = items.len();
         for (index, o) in problem.obstacles.iter().enumerate() {
             let (core, radius) = core_of(&o.shape);
+            if problem.mask_openings.contains(&index) {
+                // A shared mask aperture can expose a solder bridge. Keep
+                // foreign copper one nm beyond contact. The pads under the
+                // mask retain all their own clearance and drill checks.
+                items.push(Item {
+                    core,
+                    net: o.net.as_ref().map_or(NO_NET, net_index),
+                    layers: bits_of(&o.layers),
+                    copper_clearance: None,
+                    trace_keep: Some(radius + 1.0),
+                    trace_margin: 0.0,
+                    via_keep_other: Some(radius + 1.0 + rules.via_radius),
+                    via_keep_own: None,
+                    route: None,
+                });
+                continue;
+            }
             let cl = nm(r.guarded(
                 o.net
                     .as_ref()

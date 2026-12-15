@@ -220,6 +220,7 @@ impl BoardSource {
         board.set_settings(settings);
         let board = project.add_board(board, None)?;
         self.add_outline(project, board)?;
+        self.add_apertures(project, board)?;
         self.add_copper_text(project, board, log)?;
         let mut counts = BTreeMap::new();
         for node in self.root.children_named("footprint") {
@@ -603,39 +604,10 @@ impl BoardSource {
             n.child("layer/@0")
                 .is_some_and(|l| l.value() == Ok("Edge.Cuts"))
         }) {
-            let kind = node.name()?;
-            if matches!(kind, "gr_rect" | "gr_circle" | "gr_poly") {
-                let path = match kind {
-                    "gr_rect" => Path::rect(point(node, "start")?, point(node, "end")?),
-                    "gr_circle" => {
-                        let center = point(node, "center")?;
-                        let radius = (point(node, "end")? - center).length().get();
-                        Path::circle(PositiveLength::new(radius * 2)?).translated(center)
-                    }
-                    _ => closed_polygon(node)?,
-                };
-                for pair in path.vertices().windows(2) {
-                    edges.push((pair[0].pos, pair[1].pos, pair[0].angle));
-                }
-                continue;
+            let path = graphic_path(node)?;
+            for pair in path.vertices().windows(2) {
+                edges.push((pair[0].pos, pair[1].pos, pair[0].angle));
             }
-            let a = point(node, "start")?;
-            let b = point(node, "end")?;
-            if kind == "gr_arc" && node.child("mid").is_none() {
-                let turn = -angle(node, "angle/@0")?;
-                edges.push((b, b.rotated(turn, a), turn));
-                continue;
-            }
-            let angle = match kind {
-                "gr_line" => Angle::DEG0,
-                "gr_arc" => KiCadTypeConverter::convert_arc(a, point(node, "mid")?, b),
-                other => {
-                    return Err(invalid(format!(
-                        "Unsupported KiCad outline item '{other}'."
-                    )));
-                }
-            };
-            edges.push((a, b, angle));
         }
         let Some((first, mut end, angle)) = edges.pop() else {
             return Err(invalid("KiCad board has no Edge.Cuts outline."));
@@ -672,6 +644,45 @@ impl BoardSource {
         Ok(())
     }
 
+    /// KiCad can draw a mask or stencil aperture as board graphics
+    /// instead of a zone. Neither form is an electrical copper shape.
+    fn add_apertures(&self, project: &mut Project, board: BoardId) -> Result<()> {
+        for node in self.root.children().iter().filter(|n| {
+            matches!(
+                n.name(),
+                Ok("gr_poly" | "gr_rect" | "gr_circle" | "gr_line" | "gr_arc")
+            )
+        }) {
+            let Some(layer) = aperture_layer(node) else {
+                continue;
+            };
+            let path = graphic_path(node)?;
+            let width = node
+                .child("stroke/width/@0")
+                .or_else(|| node.child("width/@0"))
+                .map(f64::from_sexpression)
+                .transpose()?
+                .unwrap_or_default();
+            let fill = path.is_closed()
+                && node
+                    .child("fill/@0")
+                    .is_some_and(|v| matches!(v.value(), Ok("yes" | "solid")));
+            project.add_board_item(
+                board,
+                BoardItem::Polygon(BoardPolygonData::new(
+                    Uuid::new_random(),
+                    layer,
+                    unsigned(width)?,
+                    path,
+                    fill,
+                    false,
+                    false,
+                )),
+            )?;
+        }
+        Ok(())
+    }
+
     fn add_zones(
         &self,
         project: &mut Project,
@@ -680,15 +691,7 @@ impl BoardSource {
     ) -> Result<()> {
         let mut mixed_relief = false;
         for node in self.root.children_named("zone") {
-            if let Some(layer) = node.child("layer/@0").and_then(|v| v.value().ok())
-                && matches!(layer, "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste")
-            {
-                let layer = match layer {
-                    "F.Mask" => Layer::TOP_STOP_MASK,
-                    "B.Mask" => Layer::BOT_STOP_MASK,
-                    "F.Paste" => Layer::TOP_SOLDER_PASTE,
-                    _ => Layer::BOT_SOLDER_PASTE,
-                };
+            if let Some(layer) = aperture_layer(node) {
                 for path in zone_outlines(node)? {
                     project.add_board_item(
                         board,
@@ -928,6 +931,48 @@ fn normalize_placeholders(root: &mut SExpression) -> Result<Vec<String>> {
         assigned.push(name);
     }
     Ok(assigned)
+}
+
+fn aperture_layer(node: &SExpression) -> Option<Layer> {
+    match node.child("layer/@0")?.value().ok()? {
+        "F.Mask" => Some(Layer::TOP_STOP_MASK),
+        "B.Mask" => Some(Layer::BOT_STOP_MASK),
+        "F.Paste" => Some(Layer::TOP_SOLDER_PASTE),
+        "B.Paste" => Some(Layer::BOT_SOLDER_PASTE),
+        _ => None,
+    }
+}
+
+fn graphic_path(node: &SExpression) -> Result<Path> {
+    let kind = node.name()?;
+    match kind {
+        "gr_rect" => Ok(Path::rect(point(node, "start")?, point(node, "end")?)),
+        "gr_circle" => {
+            let center = point(node, "center")?;
+            let radius = (point(node, "end")? - center).length().get();
+            Ok(Path::circle(PositiveLength::new(radius * 2)?).translated(center))
+        }
+        "gr_poly" => closed_polygon(node),
+        "gr_line" | "gr_arc" => {
+            let a = point(node, "start")?;
+            let b = point(node, "end")?;
+            if kind == "gr_line" {
+                Ok(Path::line(a, b, Angle::DEG0))
+            } else if node.child("mid").is_some() {
+                Ok(Path::line(
+                    a,
+                    b,
+                    KiCadTypeConverter::convert_arc(a, point(node, "mid")?, b),
+                ))
+            } else {
+                let turn = -angle(node, "angle/@0")?;
+                Ok(Path::line(b, b.rotated(turn, a), turn))
+            }
+        }
+        other => Err(invalid(format!(
+            "Unsupported KiCad outline item '{other}'."
+        ))),
+    }
 }
 
 fn closed_polygon(node: &SExpression) -> Result<Path> {

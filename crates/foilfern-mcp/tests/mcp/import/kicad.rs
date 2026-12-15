@@ -202,6 +202,59 @@ fn recovering_a_quantized_row_is_explicit_and_preserves_every_land() {
 }
 
 #[test]
+fn imported_board_mask_window_preserves_pad_ownership_after_reopen() {
+    use foilfern_core::types::Layer;
+    use foilfern_editor::commands::autoroute::extract_problem;
+
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("mask.kicad_pcb");
+    let source = PCB.replace(
+        "(gr_rect",
+        r#"
+       (gr_poly (pts (xy 10 9) (xy 16 9) (xy 16 11) (xy 10 11))
+         (stroke (width 0) (type solid)) (fill yes) (layer "F.Mask"))
+       (gr_rect (start 9 9) (end 16 11) (stroke (width 0) (type solid))
+         (fill yes) (layer "B.Mask"))
+       (gr_circle (center 30 10) (end 31 10) (width 0) (fill yes) (layer "F.Paste"))
+       (gr_rect"#,
+    );
+    fs::write(&pcb, source).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "mask",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    reopen(&mut session, path);
+    let p = session.project().unwrap().project();
+    let (id, board) = p.boards_with_ids().next().unwrap();
+    for layer in [
+        Layer::TOP_STOP_MASK,
+        Layer::BOT_STOP_MASK,
+        Layer::TOP_SOLDER_PASTE,
+    ] {
+        assert!(
+            board
+                .polygons()
+                .values()
+                .any(|poly| poly.layer() == layer && poly.is_filled())
+        );
+    }
+    let source = extract_problem(p, id, &Default::default(), None).unwrap();
+    assert_eq!(
+        source.obstacle_objects.len(),
+        source.problem.obstacles.len()
+    );
+    let windows = &source.problem.mask_openings;
+    assert_eq!(windows.len(), 1);
+    let window = &source.problem.obstacles[*windows.first().unwrap()];
+    assert_eq!(
+        window.net,
+        Some(p.circuit().net_signal_by_name("LEFT").unwrap().0.0)
+    );
+}
+
+#[test]
 fn single_sided_plated_mask_preserves_the_physical_face_and_expansion() {
     use foilfern_core::types::Layer;
     let dir = tempfile::tempdir().unwrap();
