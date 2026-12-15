@@ -59,6 +59,40 @@ impl RoutingProblem {
     }
 }
 
+/// A route through an unused opening reserves the whole opening for
+/// one net. Price this loss of space before it is occupied. The cost
+/// map is only a search hint. The final claims use the actual copper.
+pub(super) fn exposure_map(
+    grid: &super::Grid,
+    layers: &[u64],
+    windows: &[Item],
+    trace_radius: f64,
+    via_radius: f64,
+) -> Option<Vec<bool>> {
+    if windows.is_empty() {
+        return None;
+    }
+    let mut map = Vec::with_capacity(grid.cells() * (layers.len() + 1));
+    let mut cells = vec![crate::grid::FREE; grid.cells()];
+    // The final plane is shared by through vias on all routing layers.
+    for layer in layers.iter().copied().map(Some).chain([None]) {
+        cells.fill(crate::grid::FREE);
+        for window in windows {
+            if layer.is_some_and(|bit| window.layers & bit == 0) {
+                continue;
+            }
+            let radius = if layer.is_some() {
+                trace_radius
+            } else {
+                via_radius
+            };
+            grid.rasterize(&mut cells, &window.core, radius, crate::grid::BLOCKED);
+        }
+        map.extend(cells.iter().map(|&c| c != crate::grid::FREE));
+    }
+    Some(map)
+}
+
 impl Router<'_> {
     /// Each exposed trace or via claims the complete window, not just
     /// its own intersection with the window. Multiple branches of the
@@ -161,6 +195,11 @@ mod tests {
                 .is_ok()
         };
         assert!(test(&r, other));
+        let exposure = r.exposure.as_ref().unwrap();
+        let c = r.grid.cell_at(pt(6, 5).into()).unwrap();
+        assert!(exposure[c]);
+        assert!(!exposure[c + r.grid.cells()]);
+        assert!(exposure[c + 2 * r.grid.cells()]);
         r.try_route(0, false, &mut vec![], &|| false).0.unwrap();
         assert!(test(&r, owner));
         assert!(!test(&r, other));

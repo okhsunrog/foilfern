@@ -80,6 +80,8 @@ pub(crate) const NEUTRAL: DirFactors = [100; 8];
 
 /// Everything a search needs besides the reusable buffers.
 pub(crate) struct Query<'a> {
+    /// Trace layers plus the via plane of otherwise free mask openings.
+    pub exposure: Option<&'a [bool]>,
     pub guide: Option<&'a crate::router::regions::Guide<'a>>,
     pub edges: Option<Edges<'a>>,
     pub grid: &'a Grid,
@@ -702,6 +704,11 @@ impl Search {
                 if let Some(history) = q.congestion {
                     cost += history.cost(history.tile(layer, nc));
                 }
+                // Prefer a small detour to claiming an entire aperture.
+                // Reusing the current net's exposure is free.
+                if q.exposure.is_some_and(|map| map[idx]) && q.trace_routes[idx] != q.owner {
+                    cost = cost.saturating_add(STEP / 4);
+                }
                 if let Some(guide) = q.guide {
                     cost = cost.saturating_add(guide.cost(layer, c, nc));
                 }
@@ -715,6 +722,11 @@ impl Search {
                 record_block(node, true, false);
             } else if q.via_layers != 0 {
                 let mut cost = q.via_cost;
+                if q.exposure.is_some_and(|map| map[cells * q.layers + c])
+                    && q.via_routes[c] != q.owner
+                {
+                    cost = cost.saturating_add(STEP);
+                }
                 if let Some(guide) = q.guide {
                     cost = cost.saturating_add(guide.via(c));
                 }
@@ -823,6 +835,7 @@ mod tests {
             fixed[i] = BLOCKED;
         }
         let mut query = Query {
+            exposure: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -858,9 +871,44 @@ mod tests {
     }
 
     #[test]
+    fn prefer_an_unclaimed_exit_unless_the_opening_already_belongs_to_this_net() {
+        let grid = Grid::new(P::new(0, 0), P::new(2, 0), 1);
+        let mut query = Query {
+            exposure: Some(&[true, false, false, false, false, false]),
+            guide: None,
+            edges: None,
+            via_layers: 0,
+            grid: &grid,
+            layers: 1,
+            trace_fixed: &[FREE; 3],
+            trace_routes: &[FREE; 3],
+            via_fixed: &[FREE; 3],
+            via_routes: &[FREE; 3],
+            region: None,
+            owner: 1,
+            via_cost: 0,
+            bend_cost: None,
+            factors: &[NEUTRAL],
+            soft: false,
+            congestion: None,
+            sources: &[(1, 0)],
+            targets: &HashMap::from([(0, 0), (2, 10)]),
+        };
+        let mut search = Search::default();
+        assert_eq!(search.run(&query, false, &|| false).unwrap().nodes, [1, 2]);
+        query.trace_routes = &[1, FREE, FREE];
+        assert_eq!(search.run(&query, false, &|| false).unwrap().nodes, [1, 0]);
+        query.trace_routes = &[FREE; 3];
+        let required = HashMap::from([(0, 0)]);
+        query.targets = &required;
+        assert_eq!(search.run(&query, false, &|| false).unwrap().nodes, [1, 0]);
+    }
+
+    #[test]
     fn bend_cost_can_favour_a_straight_entry_over_a_cheaper_bent_entry() {
         let grid = Grid::new(P::new(0, 0), P::new(4, 2), 1);
         let mut query = Query {
+            exposure: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -895,6 +943,7 @@ mod tests {
     fn reverse_probe_requires_a_cut_at_every_possible_target() {
         let grid = Grid::new(P::new(0, 0), P::new(9, 0), 1);
         let mut query = Query {
+            exposure: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -941,6 +990,7 @@ mod tests {
     fn reverse_probe_obeys_via_occupancy_and_layer_permissions() {
         let grid = Grid::new(P::new(0, 0), P::new(2, 0), 1);
         let mut query = Query {
+            exposure: None,
             guide: None,
             edges: None,
             via_layers: 3,
@@ -992,6 +1042,7 @@ mod tests {
         let mut fixed = vec![FREE; 5000];
         fixed[1] = BLOCKED;
         let mut query = Query {
+            exposure: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1029,6 +1080,7 @@ mod tests {
     fn distinguishes_search_budget_from_exhausted_frontier() {
         let grid = Grid::new(P::new(0, 0), P::new(2, 0), 1);
         let mut query = Query {
+            exposure: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1091,6 +1143,7 @@ mod tests {
         let targets = HashMap::from([(node(8, 1) as u32, 0)]);
         let sources = [(node(2, 1) as u32, 0)];
         let mut query = Query {
+            exposure: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1159,6 +1212,7 @@ mod tests {
         routes[alternative] = 3;
         let vias = vec![FREE; grid.cells()];
         let mut query = Query {
+            exposure: None,
             guide: None,
             edges: None,
             via_layers: 0,

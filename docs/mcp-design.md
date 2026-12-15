@@ -1535,8 +1535,9 @@ zero, wins. This cost does not change via dimensions.
 
 Filled board stop-mask polygons touching copper of one net on that face
 keep other nets' new tracks and vias out. Empty openings follow the
-first net to use them, including rollback and rip-up. They provide no
-connectivity. The guard covers the filled interior. Stroke expansion and
+first net to use them, including rollback and rip-up. A small search
+cost favors a detour over consuming an empty aperture. The windows
+provide no connectivity. The guard covers the filled interior. Stroke expansion and
 openings already shared by several nets remain outside its scope. Check the saved
 board in its original tool as well.
 

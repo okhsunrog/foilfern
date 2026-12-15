@@ -136,6 +136,7 @@ pub(crate) struct Router<'p> {
     factors: Vec<DirFactors>,
     items: Items,
     vacant_masks: Vec<Item>,
+    exposure: Option<Vec<bool>>,
     trace_maps: BTreeMap<(i64, Length), Layered>,
     edge_count: usize,
     exact_edges: bool,
@@ -435,6 +436,13 @@ impl<'p> Router<'p> {
                 route: None,
             });
         }
+        let exposure = aperture::exposure_map(
+            &grid,
+            &layer_bits,
+            &vacant_masks,
+            nm(*r.trace_width) / 2.,
+            rules.via_radius,
+        );
         let terminal_start = items.len();
         for (i, t) in problem.terminals.iter().enumerate() {
             let (core, radius) = core_of(&t.shape);
@@ -593,6 +601,7 @@ impl<'p> Router<'p> {
             factors,
             items,
             vacant_masks,
+            exposure,
             trace_maps: BTreeMap::new(),
             edge_count,
             exact_edges: false,
@@ -1390,6 +1399,7 @@ impl<'p> Router<'p> {
             .filter(|_| !self.exact_edges)
             .and_then(|p| p.guide(wire, w));
         let query = Query {
+            exposure: self.exposure.as_deref(),
             guide: guide.as_ref(),
             edges: self.exact_edges.then(|| {
                 crate::search::Edges::new(&map.guard, &self.items, &self.routing, wire.net, h)

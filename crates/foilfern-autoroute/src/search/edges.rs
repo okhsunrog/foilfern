@@ -152,6 +152,7 @@ mod tests {
             targets: &'a HashMap<u32, u32>,
         ) -> Query<'a> {
             Query {
+                exposure: None,
                 guide: None,
                 edges: Some(Edges::new(guard, items, &[0, 1], 0, 10)),
                 via_layers: 0,
