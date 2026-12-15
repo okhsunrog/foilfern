@@ -69,6 +69,82 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn fresh_imports_route_equal_length_connections_in_geometric_order() {
+    // Two symmetric trees with both intra-net and inter-net distance ties.
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("ties.kicad_pcb");
+    let mut previous = None;
+    for run in 0..3 {
+        let mut source = String::from(
+            r#"(kicad_pcb (version 20260206)
+            (general (thickness 1.6))
+            (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+            (gr_rect (start 0 0) (end 28 20) (layer "Edge.Cuts"))"#,
+        );
+        for k in 0..8 {
+            let i = if run == 1 { 7 - k } else { k };
+            let net = if i < 4 { "A" } else { "B" };
+            let x = 4 + 6 * (i % 2) + 3 * (i / 4);
+            let y = 4 + 6 * ((i % 4) / 2) + 3 * (i / 4);
+            source.push_str(&format!(r#"
+                (footprint "Test:Port" (layer "F.Cu") (at {x} {y}) (attr smd)
+                (property "Reference" "J{i}" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+                (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "{net}")))"#));
+        }
+        source.push(')');
+        fs::write(&pcb, source).unwrap();
+        let (mut session, _) = create(
+            dir.path(),
+            &format!("ties{run}"),
+            json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+        )
+        .unwrap();
+        let trial = routing::routing_prepare(
+            &mut session,
+            serde_json::from_value(json!({"negotiated":true,"grid_pitch":0.2,"trace_width":0.2}))
+                .unwrap(),
+        )
+        .unwrap()
+        .result;
+        assert_eq!(trial["validation"]["after"]["unrouted"], 0, "{trial}");
+        routing::routing_apply(
+            &mut session,
+            serde_json::from_value(json!({"candidate":trial["candidate"]})).unwrap(),
+        )
+        .unwrap();
+        let b = board(&session);
+        let mut geometry = b["traces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                let mut ends = [
+                    t["from"]["position"].to_string(),
+                    t["to"]["position"].to_string(),
+                ];
+                ends.sort();
+                json!([t["net"], t["layer"], t["width"], ends]).to_string()
+            })
+            .chain(b["vias"].as_array().unwrap().iter().map(|v| {
+                json!([
+                    v["net"],
+                    v["position"],
+                    v["effective_size"],
+                    v["effective_drill"]
+                ])
+                .to_string()
+            }))
+            .collect::<Vec<_>>();
+        geometry.sort();
+        assert!(!geometry.is_empty());
+        if let Some(last) = &previous {
+            assert_eq!(last, &geometry);
+        }
+        previous = Some(geometry);
+    }
+}
+
+#[test]
 fn numbered_drawing_layers_retain_graphics_without_one_error_per_stroke() {
     use foilfern_core::types::Layer;
     let dir = tempfile::tempdir().unwrap();

@@ -169,6 +169,16 @@ impl<'a> BoardAirWiresBuilder<'a> {
         Self { board, nets }
     }
 
+    /// Choose geometric tie breaks for private planning. The ordinary board
+    /// builder retains the registration order used by LibrePCB and DRC.
+    pub fn order_for_routing(&mut self) {
+        for net in self.nets.values_mut() {
+            // Register rows first, then columns within each row.
+            net.points
+                .sort_by_key(|p| (p.position.y, p.position.x, p.start_layer, p.end_layer));
+        }
+    }
+
     /// Returns the air wires of a net (upstream `buildAirWires()`).
     pub fn build_air_wires(&self, net: NetSignalId) -> Vec<AirWire> {
         self.build_air_wires_using(net, |plane| self.board.derived().fragments_of(plane))

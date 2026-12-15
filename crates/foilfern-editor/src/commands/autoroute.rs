@@ -1578,7 +1578,15 @@ fn extract_with_branches(
     }
 
     // Net segments.
-    let air_wire_builder = BoardAirWiresBuilder::new(b, p.library(), p.circuit());
+    let mut air_wire_builder = BoardAirWiresBuilder::new(b, p.library(), p.circuit());
+    // UUIDs of components, footprint pads and nets all change on a fresh
+    // import. Resolve both MST ties and equal-priority routing requests
+    // from geometry. Preserve explicit repair endpoints and caller scopes.
+    let geometric_order =
+        options.negotiated && nets.is_none() && region.is_none() && branches.is_empty();
+    if geometric_order {
+        air_wire_builder.order_for_routing();
+    }
     let routed_nets: BTreeSet<NetSignalId> = p
         .circuit()
         .net_signals()
@@ -1600,6 +1608,17 @@ fn extract_with_branches(
             }
             air_wires.push(wire);
         }
+    }
+    if geometric_order {
+        air_wires.sort_by_key(|wire| {
+            let a = wire.p1_position();
+            let b = wire.p2_position();
+            let name = p
+                .circuit()
+                .net_signal(wire.net())
+                .map(|n| n.name().as_str());
+            (a.min(b), a.max(b), name)
+        });
     }
     // The nearest air-wire endpoint can be trapped under a package even
     // though its fanout already reaches a free layer. Follow actual trace
