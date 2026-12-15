@@ -199,6 +199,11 @@ Auto uses an installed Freerouting executable when supported and otherwise
 uses the built-in router. Net and layer filters apply only to the built-in
 router. `specctra_export` and `specctra_import` support external routing.
 Use `trace_add`, `via_add` and `trace_remove` for targeted routing changes.
+An endpoint at the exact centre of a pad, via or existing junction on the
+chosen layer reuses that anchor. Multiple matching anchors require an
+explicit pad reference or UUID. A free point creates a junction. There
+is no distance tolerance. Inspect `from_anchor` and `to_anchor` on each
+returned segment. Native anchor order can differ from drawing order.
 Use `trace_update` to change existing widths in one undo step, for example
 `{"nets":["VCC"],"width":0.2}` or `{"uuids":["<trace UUID>"],"width":0.25}`.
 It preserves trace identities, anchors and layers. Inspect its before/after

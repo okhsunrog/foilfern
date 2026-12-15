@@ -4258,3 +4258,116 @@ fn negotiation_is_reviewable_and_automatic_only_on_a_bare_board() {
     assert!(session.project_mut().unwrap().editor.undo().unwrap());
     assert_eq!(board_value(&session), base);
 }
+
+// Native traces canonicalize anchor order.
+fn anchor_at<'a>(added: &'a Value, point: &Value) -> &'a Value {
+    let t = &added["traces"][0];
+    if t["from"] == *point {
+        &t["from_anchor"]
+    } else {
+        assert_eq!(t["to"], *point);
+        &t["to_anchor"]
+    }
+}
+
+#[test]
+fn coordinate_trace_ends_attach_to_existing_copper_and_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = board_session(dir.path());
+    let read = |s: &Session| {
+        foilfern_mcp::tools::layout::board_get(s, Default::default())
+            .unwrap()
+            .result
+    };
+    let board = read(&session);
+    let at = |name: &str| {
+        board["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|d| d["pads"].as_array().unwrap())
+            .find(|p| p["pad"] == name)
+            .unwrap()["position"]
+            .clone()
+    };
+    let site = json!({"x":10.0,"y":7.5});
+    let via = board_edit::via_add(
+        &mut session,
+        args(json!({"net":"A","position":site,"size":0.8,"drill":0.3})),
+    )
+    .unwrap()
+    .result;
+    let before = board_value(&session);
+    let mismatched = board_edit::trace_add(
+        &mut session,
+        args(json!({"from":"R1.2","to":site,"width":0.2})),
+    );
+    assert!(mismatched.is_err());
+    assert_eq!(board_value(&session), before);
+    let lead = board_edit::trace_add(
+        &mut session,
+        args(json!({"from":"R1.1","to":site,"width":0.2})),
+    )
+    .unwrap()
+    .result;
+    assert_eq!(anchor_at(&lead, &site)["via"], via["uuid"]);
+    let tail = board_edit::trace_add(
+        &mut session,
+        args(json!({"from":site,"to":at("R2.1"),"net":"A","width":0.2})),
+    )
+    .unwrap()
+    .result;
+    assert_eq!(anchor_at(&tail, &site)["via"], via["uuid"]);
+    assert_eq!(anchor_at(&tail, &at("R2.1"))["pad"], "R2.1");
+    assert_eq!(lead["segment"], tail["segment"]);
+    let placed = read(&session);
+    assert_eq!(placed["air_wires"].as_array().unwrap().len(), 1);
+    write::undo_redo(&mut session, args(json!({})), false).unwrap();
+    assert_eq!(read(&session)["traces"].as_array().unwrap().len(), 1);
+    write::undo_redo(&mut session, args(json!({})), true).unwrap();
+    assert_eq!(read(&session), placed);
+    let path = session.project().unwrap().file_path();
+    project::project_save(&mut session, Default::default()).unwrap();
+    project::project_close(&mut session, Default::default()).unwrap();
+    project::project_open(&mut session, args(json!({"path":path}))).unwrap();
+    assert_eq!(read(&session), placed);
+}
+
+#[test]
+fn coordinate_trace_ends_reuse_only_exact_points_on_the_same_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = board_session(dir.path());
+    let point = json!({"x":10.0,"y":5.0});
+    let via = board_edit::via_add(&mut session, args(json!({"net":"A","position":point})))
+        .unwrap()
+        .result;
+    let free = json!({"x":10.000001,"y":5.0});
+    let bottom = board_edit::trace_add(
+        &mut session,
+        args(json!({"from":point,"to":free,"net":"A","layer":"bottom"})),
+    )
+    .unwrap()
+    .result;
+    assert_eq!(anchor_at(&bottom, &point)["via"], via["uuid"]);
+    let joint = anchor_at(&bottom, &free)["junction"].clone();
+    assert!(joint.is_string());
+    let top = board_edit::trace_add(
+        &mut session,
+        args(json!({"from":"R1.1","to":free,"layer":"top"})),
+    )
+    .unwrap()
+    .result;
+    assert_ne!(anchor_at(&top, &free)["junction"], joint);
+    let ambiguous = board_edit::trace_add(
+        &mut session,
+        args(json!({"from":free,"to":{"x":14,"y":7},"net":"A"})),
+    );
+    assert!(ambiguous.is_err());
+    let reuse = board_edit::trace_add(
+        &mut session,
+        args(json!({"from":free,"to":{"x":14,"y":7},"net":"A","layer":"bottom"})),
+    )
+    .unwrap()
+    .result;
+    assert_eq!(anchor_at(&reuse, &free)["junction"], joint);
+}

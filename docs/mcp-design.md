@@ -1069,7 +1069,8 @@ traces, vias, planes, unrouted air wires), `board_set_outline` (rectangle
 with optional corner radius, or polygon), `device_place` (designator,
 position, rotation, side, optional device/footprint choice and `include_pads`),
 `trace_add` (net or pads, layer, width, list of points; endpoints snap to
-pads/vias/junctions at the given coordinates), `trace_update` (batch width
+a unique pad, via or junction at the exact coordinates on the selected
+layer, with resolved `from_anchor` and `to_anchor` on each segment), `trace_update` (batch width
 changes by trace UUIDs or net names, preserving UUIDs and connected geometry,
 with before/after DRC evidence), `via_add`, `trace_remove`,
 `plane_add` (net, layer, outline or whole board, clearance, connect style),

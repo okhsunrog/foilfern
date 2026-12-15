@@ -6,6 +6,10 @@ Only completed, validated and pushed changes count as delivered. Real-board
 measurements use release binaries and record source identity. Keep the existing
 preview/apply revision checks, undo and native LibrePCB interoperability.
 
+The [STM32F405 replay](benchmarks/stm32f405-dev/README.md) tracks the
+December feedback on part import, routing with pours, coordinate anchors
+and whole-board schematic composition.
+
 The later [F1–F10 follow-ups](roadmap.md#agent-trial-follow-ups-2026-11-15)
 record concrete remaining friction from the retained trials, in priority order.
 They refine the delivered scopes below. F1 now also delivers the primitive

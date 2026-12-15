@@ -618,6 +618,95 @@ impl Command for AddTrace {
 }
 
 impl AddTrace {
+    /// Resolve coordinate-only ends of an interactive trace on the selected
+    /// copper layer. The low-level Point endpoint remains available for
+    /// commands that intentionally construct new junctions.
+    pub fn attach_at_points(mut self, p: &Project) -> Result<Self> {
+        if !matches!(self.start, TraceEndpoint::Point(_))
+            && !matches!(self.end, TraceEndpoint::Point(_))
+        {
+            return Ok(self);
+        }
+        let board = resolve::board(p, self.board)?;
+        let mut layer = self.layer;
+        for end in [&self.start, &self.end] {
+            if layer.is_some() {
+                break;
+            }
+            if let TraceEndpoint::Pad(r) = end {
+                let found = resolve::pad(p, board, r)?;
+                if let Some(device) = board.device(found.component)
+                    && let Some(view) = device.pad(&found.pad, p.library(), p.circuit())?
+                    && !view.properties().is_tht()
+                {
+                    layer = Some(view.solder_layer());
+                }
+            }
+        }
+        for end in [&mut self.start, &mut self.end] {
+            let TraceEndpoint::Point(point) = *end else {
+                continue;
+            };
+            let mut candidates = Vec::new();
+            for dev in board.devices().values() {
+                for pad in dev.pads(p.library(), p.circuit())? {
+                    if pad.position() == point && layer.is_none_or(|l| pad.is_on_layer(l)) {
+                        candidates.push((
+                            TraceEndpoint::FootprintPad {
+                                component: dev.component(),
+                                pad: pad.uuid(),
+                            },
+                            (!pad.properties().is_tht()).then(|| pad.solder_layer()),
+                        ));
+                    }
+                }
+            }
+            for seg in board.net_segments().values() {
+                for via in seg.vias().values() {
+                    if via.position() == point && layer.is_none_or(|l| via.is_on_layer(l)) {
+                        candidates.push((TraceEndpoint::Via(via.uuid()), None));
+                    }
+                }
+                for pad in seg.pads().values() {
+                    let site = pad.pad();
+                    if site.position() == point && layer.is_none_or(|l| site.is_on_layer(l)) {
+                        let surface = if site.is_on_layer(Layer::TOP_COPPER) {
+                            Layer::TOP_COPPER
+                        } else {
+                            Layer::BOT_COPPER
+                        };
+                        candidates.push((
+                            TraceEndpoint::BoardPad(pad.uuid()),
+                            (!site.is_tht()).then_some(surface),
+                        ));
+                    }
+                }
+                for joint in seg.junctions().values() {
+                    if joint.position() == point {
+                        let on = seg.junction_layer(&joint.uuid());
+                        if layer.is_none_or(|l| on == Some(l)) {
+                            candidates.push((TraceEndpoint::Junction(joint.uuid()), on));
+                        }
+                    }
+                }
+            }
+            if candidates.len() > 1 {
+                return Err(Error::InvalidArgument(tr!(
+                    "Autorouter",
+                    "More than one copper anchor at ({0}, {1}) mm. Specify the layer and use a pad reference, via UUID or junction UUID.",
+                    point.x.to_mm_string(),
+                    point.y.to_mm_string()
+                )));
+            }
+            if let Some((target, side)) = candidates.pop() {
+                *end = target;
+                layer = layer.or(side);
+            }
+        }
+        self.layer = layer;
+        Ok(self)
+    }
+
     /// Assign widths in path order while creating a single connected set of
     /// anchors. An empty slice keeps the ordinary automatic or uniform width.
     pub(crate) fn execute_with_widths(

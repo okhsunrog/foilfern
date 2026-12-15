@@ -659,7 +659,8 @@ pub fn device_place(session: &mut Session, args: DevicePlaceArgs) -> ToolResult<
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum EndpointArg {
-    /// A point in mm (a new junction).
+    /// Exact point in mm. trace_add reuses a unique pad centre, via or
+    /// junction on this layer. Otherwise a free point starts a new junction.
     Point(PointMm),
     /// A pad "R1.1" or the UUID of a via or junction.
     Ref(String),
@@ -748,7 +749,7 @@ pub fn trace_add(session: &mut Session, args: TraceAddArgs) -> ToolResult<ToolOu
         .transpose()?;
     let done = write(session, "trace_add", args.expected_revision, |tx| {
         let guard = RoutingGuard::capture(tx.project(), board)?;
-        let result = tx.run(AddTrace {
+        let command = AddTrace {
             board: Some(board),
             start,
             end,
@@ -756,7 +757,9 @@ pub fn trace_add(session: &mut Session, args: TraceAddArgs) -> ToolResult<ToolOu
             layer,
             width,
             net,
-        })?;
+        }
+        .attach_at_points(tx.project())?;
+        let result = tx.run(command)?;
         guard.enforce(tx.project())?;
         Ok(result)
     })?;
@@ -779,6 +782,8 @@ pub fn trace_add(session: &mut Session, args: TraceAddArgs) -> ToolResult<ToolOu
                         "uuid": t.uuid(),
                         "layer": t.layer().id(),
                         "width": mm(t.width()),
+                        "from_anchor": super::layout::trace_anchor(p,b,p1,t.p1()),
+                        "to_anchor": super::layout::trace_anchor(p,b,p2,t.p2()),
                         "from": p1.map(views::point),
                         "to": p2.map(views::point),
                     })
