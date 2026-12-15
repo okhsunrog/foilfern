@@ -2664,7 +2664,7 @@ on its first stretch. `anchor_position` reports the orientation.
 API 69 adds opt-in `auto_layout: true` to schematic design documents. Supply
 one positioned component and one or more unpositioned support components
 in `add_components`. The planner uses their `connections` to create missing
-nets. With explicit positions this also works when `add_nets` and net
+nets. On an empty sheet with explicit positions this also works when `add_nets` and net
 renames are omitted. It keeps separate labeled stubs on the exact net `GND`. Each support
 component has one non-ground connection or two on distinct nets for a
 series part. Every branch must lead to the fixed part. API 69 and 70

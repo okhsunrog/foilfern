@@ -96,6 +96,16 @@ impl Transaction<'_> {
     /// Runs a nested command inside this transaction; if it fails, only its
     /// own changes are rolled back.
     pub fn run<C: Command>(&mut self, command: C) -> Result<C::Output> {
+        self.with_savepoint(|tx| command.execute(tx))
+    }
+
+    /// Keep a successful group of nested commands, or roll back just this
+    /// part of the active transaction on error. This permits independent
+    /// placement diagnostics without publishing partial edits.
+    pub fn with_savepoint<T, E: From<Error>>(
+        &mut self,
+        perform: impl FnOnce(&mut Transaction<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
         let len = self.stack.active_group_len().unwrap_or(0);
         self.project.with_edit_savepoint(|project| {
             let revision = project.revision();
@@ -104,13 +114,13 @@ impl Transaction<'_> {
                 stack: self.stack,
                 source: self.source,
             };
-            let result = command.execute(&mut tx).and_then(|value| {
+            let result = perform(&mut tx).and_then(|value| {
                 if tx.project.revision() == revision {
                     Ok(value)
                 } else {
-                    Err(Error::RollbackFailed(
+                    Err(E::from(Error::RollbackFailed(
                         "An inner operation could not be rolled back.".into(),
-                    ))
+                    )))
                 }
             });
             if result.is_err() {

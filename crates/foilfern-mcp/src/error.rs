@@ -88,6 +88,9 @@ pub struct ToolError {
     /// Optional waiting time, in seconds, for a deferred network request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_seconds: Option<u64>,
+    /// Structured diagnostics when multiple independent checks fail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
 }
 
 /// Result type of the tool implementations.
@@ -100,6 +103,7 @@ impl ToolError {
             kind,
             message: message.into(),
             retry_after_seconds: None,
+            details: None,
         }
     }
 

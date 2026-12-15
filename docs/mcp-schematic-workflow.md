@@ -8,8 +8,9 @@ and a saved native project. Initial free-space placement is a draft.
 
 For a whole new board, give the components coarse positions and
 `connections` by physical pad number. Leave the initial labeled stubs.
-Without an explicit `add_nets` list or renames, the preview creates missing
-nets from those connections. Review `design_preview`, use `design_apply`,
+On an empty sheet without an explicit `add_nets` list or renames, the
+preview creates missing nets from those connections. On a populated
+sheet declare new nets in `add_nets` to catch typos. Review `design_preview`, use `design_apply`,
 then run `schematic_tidy` and `design_review`. Tidy rearranges the whole
 page and redraws its wiring.
 
@@ -224,6 +225,13 @@ wires can be replaced when every pin on their segments belongs to the declared
 wire group. Replaying the same document preserves the resulting layout.
 
 ## Place support parts at IC pins
+
+For a bank, give one anchor a primary `target` and optional `bank_targets`
+such as `["U1.32","U1.48","U1.64"]`. Use the same primary for the other
+capacitors. All pins must belong to one net. The primary controls placement.
+Loads on an anchored series pin share a wire group after placement.
+A failed preview lists independent groups in `error.details.anchor_conflicts`.
+No partial patch is published.
 
 For a part that belongs to one IC pin, such as a decoupling capacitor at a
 supply or DEC pin, a load capacitor at an oscillator pin or a series resistor,

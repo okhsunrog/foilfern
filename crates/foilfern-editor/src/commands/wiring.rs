@@ -973,7 +973,7 @@ fn segments_overlap(a: (Point, Point), b: (Point, Point)) -> bool {
 }
 
 /// Returns the corner points of a clean wire from `a` to `b` (straight or
-/// with up to three corners, preferring to leave `a` in its pin direction), or
+/// with up to four corners, preferring to leave `a` in its pin direction), or
 /// `None` if every variant passes through a symbol body or text, over
 /// another pin or junction, or along or across an existing wire.
 fn clean_route(
@@ -1035,10 +1035,19 @@ fn clean_route(
             total + manhattan(pair[0], pair[1])
         });
         max_length.is_none_or(|limit| distance <= limit)
-            && path.windows(2).all(|w| {
+            && path.windows(2).enumerate().all(|(i, w)| {
                 let (p1, p2) = (w[0], w[1]);
-                !bodies.iter().any(|r| segment_crosses_rect(p1, p2, r))
-                    && !points.iter().any(|x| point_on_segment(*x, p1, p2))
+                // Intermediate rails must also miss the body stroke.
+                // The first and last segments may touch their pin tips.
+                let interior = i > 0 && i + 2 < path.len();
+                !bodies.iter().any(|r| {
+                    let bounds = if interior {
+                        r.expanded(Length::new(100_000))
+                    } else {
+                        *r
+                    };
+                    segment_crosses_rect(p1, p2, &bounds)
+                }) && !points.iter().any(|x| point_on_segment(*x, p1, p2))
                     && !lines.iter().any(|line| {
                         segments_overlap((p1, p2), *line) || segments_cross((p1, p2), *line)
                     })
@@ -1107,12 +1116,10 @@ fn clean_route(
             return Ok(Some(corners));
         }
     }
-    // Two pins on adjacent sides of one symbol may both need an outward
-    // escape. A single rail cannot clear the body and the neighbouring pins.
-    // Only wrap the symbol for an explicitly requested continuous group.
+    // An explicit group may need a detour around a body (e.g. the
+    // return from the far pin of a crystal to an adjacent IC pin).
+    // Both pins must leave their symbols along the correct axes.
     if max_length.is_none()
-        && a.symbol == b.symbol
-        && a.is_horizontal() != b.is_horizontal()
         && [a, b]
             .iter()
             .all(|pin| pin.rotation.to_micro_deg() % 90_000_000 == 0)
@@ -1129,6 +1136,42 @@ fn clean_route(
                     let start = escape(a, first);
                     let end = escape(b, total - first);
                     if (start.is_on_grid(grid) && end.is_on_grid(grid)) != aligned {
+                        continue;
+                    }
+                    if a.is_horizontal() == b.is_horizontal() {
+                        // Search rails beyond both pins. Prefer short
+                        // escapes and exact page-grid intersections.
+                        let horizontal = a.is_horizontal();
+                        if segments_overlap((a.position, start), (end, b.position)) {
+                            continue;
+                        }
+                        let across = |point: Point| if horizontal { point.y } else { point.x };
+                        let turn = |p: Point, x: Length| {
+                            if horizontal {
+                                Point::new(p.x, x)
+                            } else {
+                                Point::new(x, p.y)
+                            }
+                        };
+                        for offset in 1..=12 {
+                            let distance = DEFAULT_STUB_LENGTH * offset;
+                            for x in [
+                                across(start).min(across(end)) - distance,
+                                across(start).max(across(end)) + distance,
+                            ] {
+                                let (u, v) = (turn(start, x), turn(end, x));
+                                if u == v
+                                    || segments_cross((a.position, start), (v, end))
+                                    || segments_cross((start, u), (end, b.position))
+                                {
+                                    continue;
+                                }
+                                let path = [start, u, v, end];
+                                if clear(&path) {
+                                    return Ok(Some(path.to_vec()));
+                                }
+                            }
+                        }
                         continue;
                     }
                     let corner = if a.is_horizontal() {

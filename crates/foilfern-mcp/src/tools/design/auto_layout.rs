@@ -27,6 +27,7 @@ fn anchor(component: &str, pin: &str, target: &str, orientation: AnchorStyle) ->
         component: component.into(),
         pin: pin.into(),
         target: target.into(),
+        bank_targets: vec![],
         distance: None,
         wire: true,
         orientation: Some(orientation),
