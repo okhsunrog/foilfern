@@ -1,0 +1,389 @@
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""Route a disposable placement, then verify the saved copper in KiCad 10.
+
+Run with uv and a Python that can import KiCad's pcbnew module. Input is
+a KiCad PCB with its sibling project. The tool never opens the original in
+a CAD editor. It copies it first, removes tracks, vias and copper pours,
+and retains the outline, footprints, rule areas and other fixed artwork.
+Exit status reflects new Foilfern errors and unresolved connections.
+Inherited issues and the optional external run are reported separately.
+"""
+
+import argparse
+import json
+import math
+import os
+import shutil
+import subprocess
+import time
+from collections import Counter
+from pathlib import Path
+
+import pcbnew as pcb
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def run(argv, cwd, timeout=600, stdin=None):
+    result = subprocess.run(
+        argv,
+        check=False,
+        cwd=cwd,
+        timeout=timeout,
+        input=stdin,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        raise RuntimeError(
+            f"{argv[0]} failed\n{result.stderr[-600:]}\n{result.stdout[-600:]}"
+        )
+    return result.stdout
+
+
+def copy_rules(source, target):
+    for suffix in (".kicad_pro", ".kicad_dru"):
+        rules = source.with_suffix(suffix)
+        if rules.exists():
+            shutil.copyfile(rules, target.with_suffix(suffix))
+
+
+def placement(source, output):
+    original = output / "control.kicad_pcb"
+    shutil.copyfile(source, original)
+    copy_rules(source, original)
+    board = pcb.LoadBoard(str(original))
+    for index in reversed(range(board.GetAreaCount())):
+        zone = board.GetArea(index)
+        if zone.IsOnCopperLayer() and not zone.GetIsRuleArea():
+            board.Delete(zone)
+    for track in list(board.GetTracks()):
+        board.Delete(track)
+    path = output / "placement.kicad_pcb"
+    pcb.SaveBoard(str(path), board)
+    copy_rules(source, path)
+    return path
+
+
+def verify(cli, path):
+    report = path.with_suffix(".drc.json")
+    run(
+        [
+            cli,
+            "pcb",
+            "drc",
+            "--format",
+            "json",
+            "--severity-error",
+            "--refill-zones",
+            "-o",
+            report,
+            path,
+        ],
+        path.parent,
+    )
+    data = json.loads(report.read_text())
+    signatures = Counter(
+        (issue["type"], tuple(sorted(item["uuid"] for item in issue["items"])))
+        for issue in data["violations"]
+        if issue["severity"] == "error" and not issue.get("excluded")
+    )
+    return len(data["unconnected_items"]), signatures
+
+
+def counters(signatures):
+    return dict(Counter(kind for kind, _ in signatures.elements()))
+
+
+def footprint_nets(board, devices):
+    """Match physical pins using the reference, pad number and center.
+
+    Net labels can change during conversion, e.g. KiCad overbar markup.
+    A name-only replacement can accidentally merge unrelated nets.
+    """
+    physical = {}
+    for footprint in board.GetFootprints():
+        for pad in footprint.Pads():
+            layer = pcb.F_Cu if pad.IsOnLayer(pcb.F_Cu) else pcb.B_Cu
+            pos = pad.ShapePos(layer)
+            key = (footprint.GetReference(), pad.GetNumber())
+            physical.setdefault(key, []).append((pos.x, pos.y, pad.GetNetCode()))
+    codes = {}
+    for device in devices:
+        for pad in device["pads"]:
+            net = pad.get("net")
+            if not net:
+                continue
+            key = (device["designator"], pad["name"])
+            point = position(pad)
+            matches = {
+                code
+                for x, y, code in physical.get(key, [])
+                if abs(x - point.x) <= 2 and abs(y - point.y) <= 2
+            }
+            require(
+                len(matches) == 1 and 0 not in matches,
+                f"Unmatched or ambiguous pad {key}",
+            )
+            code = matches.pop()
+            require(
+                codes.setdefault(net, code) == code, f"Conflicting source nets on {net}"
+            )
+    require(
+        len(set(codes.values())) == len(codes),
+        "Several imported nets map to one source net",
+    )
+    return codes
+
+
+def position(obj):
+    at = obj["position"]
+    return pcb.VECTOR2I(round(at["x"] * 1e6), -round(at["y"] * 1e6))
+
+
+def replay(source, target, saved):
+    board = pcb.LoadBoard(str(source))
+    require(not list(board.GetTracks()), "Source still contains tracks or vias")
+    require(
+        not any(
+            z.IsOnCopperLayer() and not z.GetIsRuleArea()
+            for z in (board.GetArea(i) for i in range(board.GetAreaCount()))
+        ),
+        "Source still contains pours",
+    )
+    codes = footprint_nets(board, saved["devices"])
+    layers = {"top_cu": pcb.F_Cu, "bot_cu": pcb.B_Cu}
+    for number in range(1, board.GetCopperLayerCount() - 1):
+        layers[f"in{number}_cu"] = getattr(pcb, f"In{number}_Cu")
+    length = 0.0
+    for trace in saved["traces"]:
+        start, end = position(trace["from"]), position(trace["to"])
+        length += math.hypot(end.x - start.x, end.y - start.y) / 1e6
+        if start == end:
+            # Native coincident-anchor links carry no track length.
+            # KiCad evaluates the existing pad-to-pad contact physically.
+            continue
+        track = pcb.PCB_TRACK(board)
+        track.SetStart(start)
+        track.SetEnd(end)
+        track.SetWidth(round(trace["width"] * 1e6))
+        track.SetLayer(layers[trace["layer"]])
+        track.SetNetCode(codes[trace["net"]])
+        board.Add(track)
+    for item in saved["vias"]:
+        require(
+            (item["start_layer"], item["end_layer"]) == ("top_cu", "bot_cu"),
+            "Only through vias are supported",
+        )
+        via = pcb.PCB_VIA(board)
+        via.SetPosition(position(item))
+        via.SetWidth(round(item["effective_size"] * 1e6))
+        via.SetDrill(round(item["effective_drill"] * 1e6))
+        via.SetLayerPair(pcb.F_Cu, pcb.B_Cu)
+        via.SetNetCode(codes[item["net"]])
+        board.Add(via)
+    pcb.SaveBoard(str(target), board)
+    copy_rules(source, target)
+    vias, actual = measure(target)
+    require(vias == len(saved["vias"]), "Via count changed on KiCad readback")
+    require(abs(actual - length) < 0.01, "Track length changed on KiCad readback")
+    return vias, round(actual, 3)
+
+
+def measure(path):
+    board = pcb.LoadBoard(str(path))
+    vias, actual = 0, 0.0
+    for track in board.GetTracks():
+        if isinstance(track, pcb.PCB_VIA):
+            vias += 1
+        else:
+            actual += track.GetLength() / 1e6
+    return vias, actual
+
+
+def freerouting(exe, cli, placed, baseline):
+    # Load *after* pairing the project file. Otherwise KiCad exports a
+    # DSN with its fallback dimensions instead of the board's rules.
+    root = placed.parent
+    dsn, ses = root / "placement.dsn", root / "external.ses"
+    board = pcb.LoadBoard(str(placed))
+    require(pcb.ExportSpecctraDSN(board, str(dsn)), "DSN export failed")
+    start = time.monotonic()
+    env = os.environ.copy()
+    env["JAVA_TOOL_OPTIONS"] = (
+        env.get("JAVA_TOOL_OPTIONS", "") + " -Djava.awt.headless=true"
+    )
+    with (root / "freerouting.log").open("w") as log:
+        proc = subprocess.run(
+            [exe, "-de", dsn, "-do", ses, "-mp", "100", "-mt", "4"],
+            check=False,
+            timeout=1200,
+            cwd=root,
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+    duration = time.monotonic() - start
+    require(
+        not proc.returncode and ses.exists(), "No session file. See freerouting.log"
+    )
+    replayed = pcb.LoadBoard(str(placed))
+    require(pcb.ImportSpecctraSES(replayed, str(ses)), "SES import failed")
+    result = root / "external.kicad_pcb"
+    pcb.SaveBoard(str(result), replayed)
+    copy_rules(placed, result)
+    left, errors = verify(cli, result)
+    vias, length = measure(result)
+    return {
+        "binary": str(exe),
+        "routing_s": round(duration, 2),
+        "unconnected_after": left,
+        "new_errors": counters(errors - baseline),
+        "resolved_errors": counters(baseline - errors),
+        "vias": vias,
+        "length_mm": round(length, 3),
+    }
+
+
+def request_for(placement_path):
+    project = json.loads(placement_path.with_suffix(".kicad_pro").read_text())
+    default = next(
+        c for c in project["net_settings"]["classes"] if c["name"] == "Default"
+    )
+    return {
+        "options": {
+            "trace_width": default["track_width"],
+            "via_size": default["via_diameter"],
+            "via_drill": default["via_drill"],
+        },
+        "automatic": {"max_time_ms": 300_000},
+    }
+
+
+def route(exe, placement_path, request):
+    root = placement_path.parent
+    args = [exe, "--workspace", root / "workspace"]
+
+    def invoke(tool, params=None, *, project=None, flags=()):
+        prefix = args + (["--project", project] if project else [])
+        raw = run([*prefix, "call", tool, json.dumps(params or {}), *flags], root, 1200)
+        rows = [json.loads(row) for row in raw.splitlines()]
+        require(all(not r["response"].get("isError") for r in rows), f"{tool} failed")
+        return rows[0]["response"]["structuredContent"]
+
+    build = invoke("server_info")["result"]["build"]
+    require(build["cargo_profile"] == "release", "Build the release binary first")
+    created = invoke(
+        "project_create",
+        {
+            "name": "Trial",
+            "directory": str(root / "native"),
+            "kicad_board": str(placement_path),
+            "kicad_routing": "placement",
+            "create_board": False,
+        },
+        flags=["--save"],
+    )
+    project = created["result"]["path"]
+    start = time.monotonic()
+    patch = root / "routes.ffpatch"
+    compare = invoke(
+        "routing_compare", request, project=project, flags=["--patch", patch]
+    )
+    elapsed = time.monotonic() - start
+    (root / "candidates.json").write_text(json.dumps(compare["result"], indent=2))
+    applied = invoke(
+        "routing_apply", project=project, flags=["--patch", patch, "--save"]
+    )
+    # Rebuild pours and read geometry in the same process after reopening.
+    batch = json.dumps([{"tool": "drc_run"}, {"tool": "board_get"}])
+    rows = run([*args, "--project", project, "batch", "-"], root, stdin=batch)
+    checked, saved = [
+        json.loads(row)["response"]["structuredContent"]["result"]
+        for row in rows.splitlines()
+    ]
+    entry = {
+        "binary": str(exe),
+        "build": build,
+        "import_warnings": len(created.get("warnings", [])),
+        "request": request,
+        "comparison_s": round(elapsed, 2),
+        "native_unconnected": len(saved["air_wires"]),
+        "native_errors": checked["errors"],
+        "native_new_errors": applied["result"]["validation"]["new_error_count"],
+    }
+    return saved, entry
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("board", type=Path)
+    parser.add_argument(
+        "output", type=Path, help="new directory for the disposable boards"
+    )
+    parser.add_argument("--mcp", type=Path, default=Path("target/release/foilfern-mcp"))
+    parser.add_argument("--kicad-cli", default="kicad-cli")
+    parser.add_argument(
+        "--freerouting",
+        type=Path,
+        help="optionally compare a local Freerouting executable",
+    )
+    parser.add_argument(
+        "--request",
+        type=Path,
+        help="routing_compare JSON, otherwise use Default class widths",
+    )
+    flags = parser.parse_args()
+    source = flags.board.resolve(strict=True)
+    require(source.suffix == ".kicad_pcb", "Supply the KiCad board file")
+    require(source.with_suffix(".kicad_pro").is_file(), "Missing sibling .kicad_pro")
+    root = flags.output.resolve()
+    root.mkdir(exist_ok=False, parents=True)
+    cli = shutil.which(flags.kicad_cli)
+    require(cli, "Missing kicad-cli")
+    version = run([cli, "version"], root).strip()
+    require(
+        version == pcb.GetBuildVersion(),
+        "Use the same KiCad version for pcbnew and kicad-cli",
+    )
+    placed = placement(source, root)
+    start, before = verify(cli, placed)
+    request = (
+        json.loads(flags.request.read_text()) if flags.request else request_for(placed)
+    )
+    saved, report = route(flags.mcp.resolve(strict=True), placed, request)
+    target = root / "routed.kicad_pcb"
+    vias, length = replay(placed, target, saved)
+    left, after = verify(cli, target)
+    report.update(
+        kicad=version,
+        unconnected_before=start,
+        unconnected_after=left,
+        vias=vias,
+        length_mm=length,
+        input_errors=counters(before),
+        new_errors=counters(after - before),
+        resolved_errors=counters(before - after),
+    )
+    if flags.freerouting:
+        report["freerouting"] = freerouting(
+            flags.freerouting.resolve(strict=True), cli, placed, before
+        )
+    print(json.dumps(report, indent=2))
+    return int(
+        bool(
+            left
+            or (after - before)
+            or report["native_unconnected"]
+            or report["native_new_errors"]
+        )
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

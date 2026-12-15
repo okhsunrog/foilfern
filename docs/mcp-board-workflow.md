@@ -333,6 +333,16 @@ Use `history`, `undo` and `redo` to recover whole tool steps. Prefer the
 intent tools over `mutation_apply`; use `mutation_schema` before the raw
 mutation escape hatch (its length fields use integer nanometers).
 
+## Verify a KiCad placement independently
+
+With KiCad 10's `pcbnew` available to Python and release `foilfern-mcp`,
+run `uv run scripts/check-kicad-routing.py board.kicad_pcb NEW_DIRECTORY`.
+The script pairs a disposable placement with its project rules, routes,
+reopens and replays the copper in KiCad. It compares DRC object IDs and
+reports new violations, opens, length and vias. Pass `--freerouting PATH`
+to compare a local executable on the same placement. Times include
+different stages and depend on machine load.
+
 ## Review builtin routing before applying it
 
 For a fixed placement without traces, vias or planes, start with one
