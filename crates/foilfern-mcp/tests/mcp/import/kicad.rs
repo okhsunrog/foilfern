@@ -69,6 +69,77 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn copper_text_is_fixed_geometry_on_each_face_after_placement_import() {
+    use foilfern_core::types::Layer;
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("ink.kicad_pcb");
+    let artwork = r#"
+    (title_block (rev "ON"))
+    (gr_text "VCC ${REVISION}" (at 14.5 10 0) (layer "F.Cu")
+      (effects (font (size 2.032 1.524) (thickness 0.3048))))
+    (gr_text "VCC ON" (at 14.5 10 90) (layer "B.Cu")
+      (effects (font (size 2.032 1.524) (thickness 0.3048)) (justify mirror)))
+    "#;
+    fs::write(&pcb, PCB.replace("(gr_rect", &format!("{artwork}(gr_rect"))).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "ink",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    reopen(&mut session, path);
+    let b = &session.project().unwrap().project().boards()[0];
+    // KiCad 10 TransformTextToPolySet, error tolerance 0.5 um. The back
+    // uses the same lettering, reflected about its anchor then rotated.
+    for (layer, expected) in [
+        (
+            Layer::TOP_COPPER,
+            [-4_361_536, -1_076_591, 4_143_829, 1_260_209],
+        ),
+        (
+            Layer::BOT_COPPER,
+            [-1_260_209, -4_143_829, 1_076_591, 4_361_536],
+        ),
+    ] {
+        let polygons = b
+            .polygons()
+            .values()
+            .filter(|p| p.layer() == layer)
+            .collect::<Vec<_>>();
+        assert!(!polygons.is_empty());
+        assert!(
+            polygons
+                .iter()
+                .all(|p| p.locked() && p.is_filled() && p.path().is_closed())
+        );
+        let mut bounds = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+        for v in polygons.iter().flat_map(|p| p.path().vertices()) {
+            let x = v.pos.x.to_nm() - 14_500_000;
+            let y = v.pos.y.to_nm() + 10_000_000;
+            bounds = [
+                bounds[0].min(x),
+                bounds[1].min(y),
+                bounds[2].max(x),
+                bounds[3].max(y),
+            ];
+        }
+        for (actual, reference) in bounds.into_iter().zip(expected) {
+            assert!(actual.abs_diff(reference) <= 1500, "{layer:?} {bounds:?}");
+        }
+    }
+    // A trace under a copper label must not survive as a clean crossing.
+    let (mut routed, _) = create(dir.path(), "cross", json!({"kicad_board":pcb})).unwrap();
+    assert!(!violations(&mut routed).is_empty());
+    let unresolved = PCB
+        .replace("(gr_rect", &format!("{artwork}(gr_rect"))
+        .replace("${REVISION}", "${UNKNOWN}");
+    fs::write(&pcb, unresolved).unwrap();
+    assert!(
+        matches!(create(dir.path(),"unknown",json!({"kicad_board":pcb})),Err(msg) if msg.contains("Unresolved field"))
+    );
+}
+
+#[test]
 fn preset_checks_finished_plated_slot_length_separately_from_width() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("slots.kicad_pcb");

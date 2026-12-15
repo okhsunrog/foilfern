@@ -1413,6 +1413,9 @@ upstream `librepcb-cli` 2.1.1 except for:
   are rejected. Standalone physical components have no inferred ERC roles.
 - Board import requires one closed outer contour. Curved tracks become
   straight segments. Plane outlines are filled with the native algorithm.
+  Copper board labels use fixed NewStroke outlines with up to 1 µm arc
+  flattening tolerance. They lose text editability. Embedded font caches,
+  knockout lettering and general markup on copper are unsupported.
   Verify thermal relief, clearance exceptions and any conversion warnings.
   Import does not certify fabrication equivalence or recover KiCad's
   complete design-rule language.

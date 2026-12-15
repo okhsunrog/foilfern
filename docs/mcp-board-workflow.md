@@ -65,6 +65,9 @@ can supply setup and net classes directly. Verify the resulting rules,
 especially annular rings inferred from the legacy minimum via and drill
 diameters. Use `planes_rebuild` before measuring connectivity after reopening.
 Native plane fills can differ from KiCad. Curved tracks are segmented.
+Board `gr_text` on copper survives all three modes as locked, filled
+NewStroke polygons. Check the artwork before release. Conversion resolves
+title-block fields on import and rejects unsupported fonts and markup.
 A KiCad run crossing a pad can require a split and an internal anchor link
 to represent the same connection in LibrePCB.
 

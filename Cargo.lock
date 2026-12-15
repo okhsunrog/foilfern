@@ -3331,6 +3331,7 @@ dependencies = [
  "foilfern-i18n",
  "foilfern-step",
  "html-escape",
+ "kicad_newstroke_font",
  "kurbo 0.13.1",
  "libm",
  "log",
@@ -5178,6 +5179,12 @@ name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
+
+[[package]]
+name = "kicad_newstroke_font"
+version = "0.1.0+6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f01ff077daf6801bfad038175fb72676d2fe4897f0d1de31004948ff0abd2a8f"
 
 [[package]]
 name = "ksni"

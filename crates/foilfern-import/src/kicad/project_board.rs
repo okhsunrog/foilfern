@@ -29,6 +29,7 @@ use super::types::{KiCadEdge, KiCadFootprint, KiCadLayer};
 use super::{Error, KiCadLibraryConverter, KiCadTypeConverter, Result};
 
 mod copper;
+mod copper_text;
 mod legacy;
 mod standalone;
 
@@ -203,6 +204,7 @@ impl BoardSource {
         board.set_settings(settings);
         let board = project.add_board(board, None)?;
         self.add_outline(project, board)?;
+        self.add_copper_text(project, board, log)?;
         for node in self.root.children_named("footprint") {
             let reference = property(node, "Reference")
                 .ok_or_else(|| invalid("KiCad footprint has no reference."))?;
