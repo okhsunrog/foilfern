@@ -328,6 +328,22 @@ layers. Whole-board requests default to negotiated routing. Read
 open connections around an inaccessible pad can shrink to a single gap.
 Use `negotiated: true` for the same search on an explicit subset.
 
+For a second strategy on a dense placement, `order: "regional"` estimates
+how many tracks and vias fit between regions before routing. One
+`routing_compare` request can evaluate it alongside the normal result.
+For a bare board, the first two automatic trials preserve trace and via
+dimensions and grid pitch. The second runs if gaps and time remain.
+
+```json
+{"options":{"trace_width":0.2,"via_size":0.6,"via_drill":0.3},
+ "automatic":{"max_trials":2,"keep":1}}
+```
+
+Read `automatic.attempts` to compare the discarded trial as well as the
+retained candidate. Check the per-trial `effort.regional_paths` and
+`effort.saturated_boundaries`. These count planned paths and saturated
+resources. Confirm the final air wires and DRC.
+
 Use `routing_prepare` with optional `board`, `nets`, `layers`, `trace_width`,
 `via_drill`, `via_size`, `grid_pitch` and `expected_revision`. It returns an
 opaque `candidate`, full validation and remaining connections without changing
@@ -372,7 +388,7 @@ that were open before search. Check `validation.after` for the final result.
 ```
 
 Use `routing_prepare.order` for a single known order. Manual comparison uses
-`orders` or `trials` instead. Omit both to try all three. Other options,
+`orders` or `trials` instead. Omit both to try the three default orders. Include `regional` explicitly for a manual comparison. Other options,
 including `critical_nets` and `expected_revision`, are shared.
 Compare the ranked candidates' DRC, open connections, via count and total
 trace length. Preview the recommended ID or choose another. Applying a

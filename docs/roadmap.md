@@ -134,7 +134,7 @@ Keep point-to-point repairs exact and count connectivity after reopening.
   across a change to the routing geometry.
 - [x] Prefer straight pad exits using the land geometry. Retain a relaxed
   fallback for obstructed exits and check the actual copper.
-- [ ] Plan region demand against free capacity across the board before
+- [x] Plan region demand against free capacity across the board before
   local searches. Compare resulting routes, vias and outstanding pairs on
   both charger placements and the native Cheap FOCer 2 control.
 

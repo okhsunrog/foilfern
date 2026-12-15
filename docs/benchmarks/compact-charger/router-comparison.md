@@ -209,3 +209,27 @@ from the first wire increased the remaining connections on all three
 boards in a development comparison. The retained variant keeps the
 fast conservative search for initial allocation and never moves a
 completed route in the final edge pass.
+
+## Regional capacity alternative
+
+The `regional` strategy allocates corridors between regions on the
+available layers. Saturated crossings have a higher cost for other nets.
+Automatic comparison tries this at the original resolution before finer
+grids on negotiated whole boards. The baseline remains eligible.
+
+| Same placement and matching edge rule | Closed out of 335 | Vias | Length (mm) |
+| --- | ---: | ---: | ---: |
+| A, ordinary | 326 | 114 | 1791.29 |
+| A, regional | 325 | 115 | 1788.96 |
+| B, ordinary | 325 | 128 | 1953.70 |
+| B, regional | 326 | 131 | 1966.49 |
+
+The two-candidate comparison kept the ordinary pass on A and the
+regional pass on B. Both reopened with nine missing connections, zero
+new clearance or assembly violations and zero drill contacts.
+The regional passes planned 179 and 188 requests respectively.
+KiCad reported no additional violations on the empty-board controls.
+
+The measured release `target/release/foilfern-mcp` built from `846a698`
+plus the regional changes had SHA-256
+`cbb5d07123e335d47cd59b70acbe541df2304ae1170e4718340ba7ed55a63013`.

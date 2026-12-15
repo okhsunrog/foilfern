@@ -26,6 +26,7 @@ mod directed;
 mod local_via;
 mod negotiation;
 mod pad_exit;
+pub(crate) mod regions;
 pub use local_via::{
     LocalViaBridge, LocalViaSite, find_escape_vias, find_local_via, find_spaced_escape_vias,
 };
@@ -136,6 +137,7 @@ pub(crate) struct Router<'p> {
     via_maps: BTreeMap<Length, Layered>,
     search: Search,
     congestion: Option<Congestion>,
+    plan: Option<regions::Plan>,
     wires: Vec<Wire>,
     /// Connectivity at the start of the search, before any removable route.
     fixed_components: Vec<usize>,
@@ -533,6 +535,7 @@ impl<'p> Router<'p> {
             via_maps: BTreeMap::new(),
             search: Search::default(),
             congestion: None,
+            plan: None,
             wires,
             fixed_components,
             routes: Vec::new(),
@@ -1203,7 +1206,14 @@ impl<'p> Router<'p> {
                 rasterize_via_item(&self.grid, fixed_vias.to_mut(), item, nm(clearance));
             }
         }
+        // A final exact retry must not inherit a coarse preference.
+        let guide = self
+            .plan
+            .as_ref()
+            .filter(|_| !self.exact_edges)
+            .and_then(|p| p.guide(wire, w));
         let query = Query {
+            guide: guide.as_ref(),
             edges: self.exact_edges.then(|| {
                 crate::search::Edges::new(&map.guard, &self.items, &self.routing, wire.net, h)
             }),
@@ -1824,6 +1834,12 @@ impl<'p> Router<'p> {
             self.via_maps.clear();
         }
         let mut failures = vec![AttemptFailures::default(); self.wires.len()];
+        if policy == RoutingOrder::Regional {
+            match regions::Plan::build(&mut self, stop) {
+                ControlFlow::Continue(plan) => self.plan = plan,
+                ControlFlow::Break(()) => return (self.into_result(&failures, true), true),
+            }
+        }
         let mut soft_tries = vec![0u32; self.wires.len()];
         let max = self.problem.rules.max_rip_ups;
         let mut queue: VecDeque<usize> = order.iter().copied().collect();

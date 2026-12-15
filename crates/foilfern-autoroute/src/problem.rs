@@ -282,6 +282,8 @@ pub enum RoutingOrder {
     ShortestFirst,
     LongestFirst,
     ConstrainedFirst,
+    /// Plan shared routing capacity before the detailed searches.
+    Regional,
 }
 
 impl RoutingRules {

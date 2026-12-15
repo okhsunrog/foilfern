@@ -343,6 +343,13 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 ## Routing and measurements available now
 
+- `routing_prepare.order: "regional"` allocates shared channels across
+  layers before detailed search. `routing_compare` can compare a
+  negotiated whole-board baseline and this strategy in two automatic
+  trials. The selected placements closed 326/335 on both charger layouts.
+  Planning helped B, while the ordinary search did better on A and the
+  controller. See the [comparison](benchmarks/compact-charger/router-comparison.md#regional-capacity-alternative).
+
 - Negotiated routing checks ambiguous grid edges exactly in a final
   strict pass. The [search cache](../crates/foilfern-autoroute/src/search/edges.rs)
   shares forward and reverse steps within one immutable attempt.

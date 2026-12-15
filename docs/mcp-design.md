@@ -199,7 +199,7 @@ and intentional PCB-only omissions are distinguished from missing models.
 Use `tools/list` for the tool inventory and request schemas.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `84`, including standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `84`, including regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1501,7 +1501,8 @@ claim a connection through a bridge that no longer exists.
 **Negotiated routing (API 83).** `routing_prepare` and
 `routing_compare.options` accept `negotiated`. A bare board has no traces,
 vias or planes. `routing_prepare` enables negotiation on such a board for
-a whole-board request with no order override. Automatic comparison enables
+a whole-board request with no order override or with `order: "regional"`.
+Automatic comparison enables
 it on bare boards. Use `negotiated: false` to opt out. Explicit comparison
 trials and routing subsets keep the earlier manual default. A negotiated
 search charges 3 mm per via by default. An explicit `via_cost`, including
@@ -1588,10 +1589,24 @@ in equivalent millimeters of trace, with a default of 2 mm. The same
 preference is available in comparisons, regional routing and post-edit
 continuation, and is shown in the rule provenance from `routing_diagnose`.
 
-API 81 adds `order` to `routing_prepare`. Select `longest_first`,
-`shortest_first` or `constrained_first` within each priority tier. Omit
-it for the existing automatic selection. For `routing_compare`, use the
-top-level `automatic`, `orders` or `trials` and omit `options.order`.
+Select `longest_first`, `shortest_first`, `constrained_first` or
+`regional` with `routing_prepare.order`. Omit it for automatic selection.
+For `routing_compare`, use the top-level `automatic`, `orders` or `trials`
+and omit `options.order`.
+
+`regional` estimates available track lanes along shared region boundaries
+on every allowed layer and space for through vias in each region. It
+allocates corridors first to critical nets, then by decreasing distance
+within a tier. Branches of a net share reservations. The detailed search
+starts with short connections. Crossing a saturated boundary reserved for
+another net costs more. A diagonal can use the less congested side of the
+corner. These preferences authorize no movement through blocked copper.
+Pairs within neighboring regions and per-net windows keep ordinary grid
+routing. The planner uses at most 32768 layer regions and two million
+coarse visits. Requests without a completed plan use the grid alone.
+`routing.effort.regional_paths` counts allocated demands and
+`saturated_boundaries` counts fully reserved track and via resources.
+Zero counters are omitted.
 
 Optional `refill_passes` (0–3, default 1 in automatic comparisons, 0 otherwise) allows further checked routing
 of open plane nets after the first fill. It is a top-level parameter of
@@ -1967,7 +1982,10 @@ pass. Explicit options, including false and zero, stay fixed.
 Every trial keeps the net and layer permissions, clearances, dimensions
 and priority tiers. It verifies source trace and via identity and geometry.
 
-Later trials can try three quarters of the actual initial pitch, twice the
+For a negotiated whole-board comparison with open connections and budget
+for another trial, the next candidate uses `regional` with the original
+pitch and costs. The initial result stays in the ranking. Later trials
+can try three quarters of the actual initial pitch, twice the
 default via cost and a bend cost of two grid steps. On boards with pours on
 allowed inner layers one variant doubles the travel cost there. An explicit
 layer-cost map suppresses that adjustment. Identical requests are skipped.

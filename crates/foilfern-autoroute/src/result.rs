@@ -156,6 +156,10 @@ pub struct RoutingStats {
     pub edge_recoveries: usize,
     /// Terminal launches aligned without an extra bend after the search.
     pub straightened_launches: usize,
+    /// Requests allocated a corridor before detailed routing.
+    pub regional_paths: usize,
+    /// Coarse crossings or via regions fully reserved by the plan.
+    pub saturated_boundaries: usize,
     /// Strict fallback searches using obstacle-aware distances.
     pub detour_searches: usize,
     /// Isolated pad-exit searches against the original geometry.

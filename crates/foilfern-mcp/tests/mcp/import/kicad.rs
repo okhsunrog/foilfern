@@ -121,6 +121,23 @@ fn standalone_copper_and_verified_net_tie_survive_reopen() {
     .result;
     assert_eq!(plan["validation"]["after"]["unrouted"], 0, "{plan}");
     assert_eq!(plan["validation"]["acceptable"], true, "{plan}");
+    let regional = routing::routing_prepare(
+        &mut empty,
+        serde_json::from_value(json!({
+            "order":"regional","layers":["top"]
+        }))
+        .unwrap(),
+    )
+    .unwrap()
+    .result;
+    assert_eq!(regional["request"]["order"], "regional");
+    assert_eq!(
+        regional["routing"]["effort"]["regional_paths"], 2,
+        "{regional}"
+    );
+    assert_eq!(regional["validation"]["after"]["unrouted"], 0);
+    assert_eq!(regional["validation"]["acceptable"], true);
+    assert_eq!(board(&empty)["traces"], json!([]));
 }
 
 #[test]

@@ -37,7 +37,8 @@ pub use placement::{RoutingPlacementArgs, finish_placement, prepare_placement, r
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoutingPrepareArgs {
-    /// Optional order within the priority tiers. Omit for routing_compare.
+    /// Optional strategy within priority tiers. "regional" plans channel
+    /// capacity across layers before detailed routing. Omit for routing_compare.
     pub order: Option<RoutingOrderArg>,
     /// Extra checked searches on selected plane nets after refill (0–3, default 1 in automatic comparisons, 0 otherwise).
     /// Supported by routing_prepare and routing_compare, not staged batches.
@@ -145,6 +146,8 @@ pub enum RoutingOrderArg {
     ShortestFirst,
     LongestFirst,
     ConstrainedFirst,
+    /// Plan shared routing capacity before the detailed searches.
+    Regional,
 }
 
 impl From<RoutingOrderArg> for RoutingOrder {
@@ -153,6 +156,7 @@ impl From<RoutingOrderArg> for RoutingOrder {
             RoutingOrderArg::ShortestFirst => Self::ShortestFirst,
             RoutingOrderArg::LongestFirst => Self::LongestFirst,
             RoutingOrderArg::ConstrainedFirst => Self::ConstrainedFirst,
+            RoutingOrderArg::Regional => Self::Regional,
         }
     }
 }
@@ -463,7 +467,7 @@ pub fn prepare_job(session: &Session, mut args: RoutingPrepareArgs) -> ToolResul
     let passes = args.refill_passes.unwrap_or(0);
     if args.negotiated.is_none()
         && args.nets.is_empty()
-        && args.order.is_none()
+        && matches!(args.order, None | Some(RoutingOrderArg::Regional))
         && bare_board(open.project(), &args)?
     {
         args.negotiated = Some(true);

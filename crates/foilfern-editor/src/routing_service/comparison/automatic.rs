@@ -260,6 +260,8 @@ impl Search {
             effort.edge_cache_hits += trial.effort.edge_cache_hits;
             effort.edge_recoveries += trial.effort.edge_recoveries;
             effort.straightened_launches += trial.effort.straightened_launches;
+            effort.regional_paths += trial.effort.regional_paths;
+            effort.saturated_boundaries += trial.effort.saturated_boundaries;
             effort.detour_searches += trial.effort.detour_searches;
             effort.exit_probes += trial.effort.exit_probes;
             effort.exit_retries += trial.effort.exit_retries;
@@ -363,6 +365,11 @@ fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<L
             requests.push(choice);
         }
     };
+    if seed.negotiated && seed.nets.is_none() {
+        // Compare capacity guidance at the original resolution before
+        // increasing the memory cost of finer grid trials.
+        add(&seed, RoutingOrder::Regional);
+    }
     if !inner.is_empty() {
         add(&outer, ConstrainedFirst);
     }
@@ -379,6 +386,25 @@ fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn negotiated_full_board_compares_a_plan_before_refining_the_grid() {
+        let seed = Autoroute {
+            order: Some(RoutingOrder::ShortestFirst),
+            negotiated: true,
+            ..Default::default()
+        };
+        let mut requests = vec![seed.clone()];
+        extend_requests(&mut requests, 100_000, &BTreeSet::new());
+        assert_eq!(requests[0], seed);
+        assert_eq!(
+            requests[1],
+            Autoroute {
+                order: Some(RoutingOrder::Regional),
+                ..seed
+            }
+        );
+    }
 
     #[test]
     fn variants_refine_the_resolved_grid_only_and_keep_every_physical_constraint() {

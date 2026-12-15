@@ -197,3 +197,13 @@ directed-exit changes had SHA-256
 The run used 588 searches and 114 rip-ups. It reports 277 endpoint
 refinements. The strict edge pass checked 421 segments and reused 1242
 cached answers.
+
+### Regional comparison
+
+[The regional alternative](../compact-charger/router-comparison.md#regional-capacity-alternative)
+on the same migrated placement produced **383/395**, 297 vias and
+3879.02 mm of tracks. The 12 opens matched between Foilfern and KiCad.
+There were no new KiCad errors, warnings or drilled lands. Fewer vias
+came at the expense of connectivity, so the 390/395 run wins this
+comparison. Keep the saved snapshot for comparisons. Importing the
+original KiCad 5 board directly uses different edge and hole rules.

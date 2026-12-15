@@ -3946,7 +3946,10 @@ fn automatic_comparison_respects_explicit_costs_switches_and_retention() {
     );
     assert_eq!(result["automatic"]["stop_reason"], "exhausted");
     let attempts = result["automatic"]["attempts"].as_array().unwrap();
-    assert_eq!(attempts.len(), 3);
+    assert_eq!(attempts.len(), 4);
+    assert_eq!(attempts[0]["order"], "shortest_first");
+    assert_eq!(attempts[1]["order"], "regional");
+    assert_eq!(attempts[1]["effort"]["regional_paths"], 2);
     for attempt in attempts {
         assert_eq!(attempt["grid_pitch_mm"], 0.2);
         assert_eq!(attempt["bend_cost_mm"], 0.0);

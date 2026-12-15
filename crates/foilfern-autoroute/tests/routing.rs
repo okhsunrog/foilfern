@@ -1536,3 +1536,35 @@ fn exact_edges_recover_a_narrow_slot_without_relaxing_the_rule() {
     narrow.rules.negotiated = true;
     assert!(!route(&narrow).unwrap().is_complete());
 }
+
+#[test]
+fn global_plan_preserves_geometry_and_connectivity_in_two_shared_passages() {
+    let mut p = RoutingProblem::new(
+        rect_outline(16., 12.),
+        vec![Layer::TOP_COPPER],
+        RoutingRules {
+            order: RoutingOrder::Regional,
+            negotiated: true,
+            trace_width: pos(0.20),
+            grid_pitch: Some(pos(0.1)),
+            ..Default::default()
+        },
+    );
+    for (i, y) in [5.0, 7.0].into_iter().enumerate() {
+        let a = smd(&mut p, net(i as u32 + 1), 1., y, 0.6, 0.6);
+        let b = smd(&mut p, net(i as u32 + 1), 15., y, 0.6, 0.6);
+        p.connect(a, b);
+    }
+    for (y, h) in [(2.3, 4.6), (6., 1.2), (9.7, 4.6)] {
+        p.obstacles.push(Obstacle::keepout(
+            Shape::rect(pt(8., y), mm(4.), mm(h)),
+            LayerScope::All,
+        ));
+    }
+    let result = route(&p).unwrap();
+    assert_eq!(result.stats.regional_paths, 2);
+    assert!(result.stats.saturated_boundaries > 0);
+    assert!(result.is_complete());
+    assert_eq!(result.routes, route(&p).unwrap().routes);
+    assert_clean(&p, &result);
+}

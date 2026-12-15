@@ -180,6 +180,8 @@ pub enum RoutingOrder {
     ShortestFirst,
     LongestFirst,
     ConstrainedFirst,
+    /// Plan shared routing capacity before the detailed searches.
+    Regional,
 }
 
 impl From<RoutingOrder> for foilfern_autoroute::RoutingOrder {
@@ -188,6 +190,7 @@ impl From<RoutingOrder> for foilfern_autoroute::RoutingOrder {
             RoutingOrder::ShortestFirst => Self::ShortestFirst,
             RoutingOrder::LongestFirst => Self::LongestFirst,
             RoutingOrder::ConstrainedFirst => Self::ConstrainedFirst,
+            RoutingOrder::Regional => Self::Regional,
         }
     }
 }
@@ -371,6 +374,11 @@ pub struct RoutingEffort {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub straightened_launches: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
+    pub regional_paths: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub saturated_boundaries: usize,
+
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub detour_searches: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub exit_probes: usize,
@@ -518,6 +526,9 @@ impl Autoroute {
                 edge_cache_hits: result.stats.edge_cache_hits,
                 edge_recoveries: result.stats.edge_recoveries,
                 straightened_launches: result.stats.straightened_launches,
+                regional_paths: result.stats.regional_paths,
+                saturated_boundaries: result.stats.saturated_boundaries,
+
                 detour_searches: result.stats.detour_searches,
                 exit_probes: result.stats.exit_probes,
                 exit_retries: result.stats.exit_retries,
