@@ -39,6 +39,7 @@ pub(super) struct BoardSource {
     path: FilePath,
     root: SExpression,
     codes: BTreeMap<String, String>,
+    mechanical_names: Vec<String>,
     rules: Value,
     pub(super) routing: super::BoardRouting,
 }
@@ -47,6 +48,7 @@ impl BoardSource {
     pub fn open(path: FilePath) -> Result<Self> {
         let mut root = read_root(&path, "kicad_pcb")?;
         legacy::normalize(&mut root)?;
+        let mechanical_names = identify_mounting_holes(&mut root)?;
         let rules_path = path.as_path().with_extension("kicad_pro");
         let rules = if rules_path.is_file() {
             let rules_path = FilePath::new(rules_path)
@@ -67,6 +69,7 @@ impl BoardSource {
             path,
             root,
             codes,
+            mechanical_names,
             rules,
             routing: super::BoardRouting::Reroute,
         })
@@ -186,6 +189,13 @@ impl BoardSource {
         instances: &BTreeMap<String, Instance>,
         log: &MessageLogger<'_>,
     ) -> Result<()> {
+        if !self.mechanical_names.is_empty() {
+            log.warning(&format!(
+                "Assigned unused references to {} unannotated mounting footprints ({}).",
+                self.mechanical_names.len(),
+                self.mechanical_names.join(", ")
+            ));
+        }
         let mut board = Board::new(Uuid::new_random(), ElementName::new("default")?, "default");
         let mut settings = board.settings().clone();
         settings.inner_layer_count = self
@@ -733,6 +743,73 @@ fn net_tie_names(raw: &str) -> Result<Vec<String>> {
         return Err(invalid("Empty net-tie pad number."));
     }
     Ok(names)
+}
+
+/// KiCad allows several unannotated mounting holes to share REF**.
+/// Rename only purely mechanical instances in the private parsed tree,
+/// before building any indexes. Keep every assigned reference reserved.
+fn identify_mounting_holes(root: &mut SExpression) -> Result<Vec<String>> {
+    let mut used: BTreeSet<_> = root
+        .children_named("footprint")
+        .filter_map(|f| property(f, "Reference"))
+        .map(CircuitIdentifier::clean)
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut assigned = Vec::new();
+    let mut next = 1;
+    for footprint in root
+        .as_list_mut()
+        .ok_or_else(|| invalid("Invalid KiCad board root."))?
+        .children_mut()
+        .iter_mut()
+        .filter(|n| n.name() == Ok("footprint"))
+    {
+        let Some(reference) = property(footprint, "Reference") else {
+            continue;
+        };
+        let placeholder = matches!(reference, "REF**" | "REF*") || reference.ends_with('?');
+        let mechanical = footprint.child("pad").is_some()
+            && footprint.children_named("pad").all(|pad| {
+                pad.child("@1")
+                    .is_some_and(|kind| kind.value() == Ok("np_thru_hole"))
+                    && pad
+                        .child("net/@0")
+                        .is_none_or(|net| matches!(net.value(), Ok("" | "0")))
+            });
+        if !placeholder || !mechanical {
+            if !seen.insert(CircuitIdentifier::clean(reference)) {
+                return Err(invalid(format!(
+                    "Duplicate KiCad footprint reference '{reference}'."
+                )));
+            }
+            continue;
+        }
+        let name = loop {
+            let name = format!("H{next}");
+            next += 1;
+            if used.insert(name.clone()) {
+                break name;
+            }
+        };
+        let field = footprint
+            .as_list_mut()
+            .ok_or_else(|| invalid("Invalid mounting footprint."))?
+            .children_mut()
+            .iter_mut()
+            .find(|field| {
+                let key = field.child("@0").and_then(|v| v.value().ok());
+                match field.name() {
+                    Ok("property") => key == Some("Reference"),
+                    Ok("fp_text") => key.is_some_and(|k| k.eq_ignore_ascii_case("reference")),
+                    _ => false,
+                }
+            })
+            .and_then(|field| field.child_mut("@1"))
+            .ok_or_else(|| invalid("Invalid mounting hole reference."))?;
+        field.set_value(&name)?;
+        assigned.push(name);
+    }
+    Ok(assigned)
 }
 
 fn closed_polygon(node: &SExpression) -> Result<Path> {

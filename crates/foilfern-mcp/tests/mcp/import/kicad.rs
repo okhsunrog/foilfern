@@ -69,6 +69,43 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
     (polygon (pts (xy 30 7) (xy 31 7) (xy 31 8) (xy 30 8)))))"#;
 
 #[test]
+fn mounting_holes_can_share_placeholders_but_electrical_parts_cannot() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("holes.kicad_pcb");
+    let mount = |x| {
+        format!(
+            r#"
+      (footprint "Mechanical:Hole" (layer "F.Cu") (at {x} 3)
+        (property "Reference" "REF**" (at 0 2 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1))))
+        (pad "" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2)
+          (layers "*.Cu" "*.Mask")))"#
+        )
+    };
+    let source = PCB
+        .replace("J1", "H1")
+        .replace("(gr_rect", &format!("{} {} (gr_rect", mount(6), mount(32)));
+    fs::write(&pcb, &source).unwrap();
+    let (mut session, path) = create(dir.path(), "mechanical", json!({"kicad_board":pcb})).unwrap();
+    reopen(&mut session, path);
+    let b = board(&session);
+    for name in ["H1", "H2", "H3", "NT1"] {
+        assert!(
+            b["devices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["designator"] == name),
+            "{name}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&pcb).unwrap(), source);
+    fs::write(&pcb, PCB.replace("NT1", "REF**").replace("J1", "REF**")).unwrap();
+    assert!(
+        matches!(create(dir.path(),"duplicate",json!({"kicad_board":pcb})),Err(msg) if msg.contains("Duplicate KiCad footprint reference"))
+    );
+}
+
+#[test]
 fn automatic_comparison_prices_existing_plated_access_and_respects_explicit_costs() {
     // All three pairs cross. With two layers one pair must change sides.
     let dir = tempfile::tempdir().unwrap();

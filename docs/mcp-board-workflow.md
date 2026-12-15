@@ -66,6 +66,8 @@ Mixed rounded and chamfered corners retain both shapes. A sibling
 can supply setup and net classes directly. Verify the resulting rules,
 especially annular rings inferred from the legacy minimum via and drill
 diameters. Use `planes_rebuild` before measuring connectivity after reopening.
+Unannotated mounting footprints with only unconnected non-plated holes
+receive free H references. Duplicate electrical designators stop import.
 Native plane fills can differ from KiCad. Curved tracks are segmented.
 Board `gr_text` on copper survives all three modes as locked, filled
 NewStroke polygons. Check the artwork before release. Conversion resolves
