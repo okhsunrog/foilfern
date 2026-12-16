@@ -18,8 +18,8 @@ use foilfern_core::project::{
 };
 use foilfern_core::serialization::{FromSExpression, SExpression};
 use foilfern_core::types::{
-    Angle, CircuitIdentifier, ElementName, Layer, Length, Point, PositiveLength, UnsignedLength,
-    Uuid,
+    Angle, BoundedUnsignedRatio, CircuitIdentifier, ElementName, Layer, Length, Point,
+    PositiveLength, Ratio, UnsignedLength, UnsignedRatio, Uuid,
 };
 use foilfern_core::utils::message_logger::MessageLogger;
 use serde_json::Value;
@@ -414,6 +414,39 @@ impl BoardSource {
         ] {
             if let Some(value) = rules[key].as_f64() {
                 setter(drc, unsigned(value)?);
+            }
+        }
+        // KiCad stores a preferred drill/diameter pair. Express the
+        // Default class in native annular-ring rules, so it survives
+        // save/reopen without a hidden width override in the router.
+        if let Some(class) = defaults
+            && let Some(drill) = optional_length(class, "via_drill")?
+            && let Some(size) = optional_length(class, "via_diameter")?
+        {
+            if size <= drill {
+                log.warning("Skipped a KiCad via diameter no larger than its drill.");
+            } else {
+                let bore = drill.to_nm();
+                let minimum = rules["min_via_diameter"]
+                    .as_f64()
+                    .map(unsigned)
+                    .transpose()?
+                    .unwrap_or_default();
+                let difference = size.to_nm().max(minimum.to_nm()) - bore;
+                let ring = UnsignedLength::new(Length::new(difference / 2 + difference % 2))?
+                    .max(drc.min_pth_annular_ring());
+                // Round down in ppm and let the minimum reproduce the
+                // original diameter, rounding odd nanometers outward.
+                let ppm = i128::from(ring.to_nm()) * 1_000_000 / i128::from(bore);
+                let ratio = UnsignedRatio::new(Ratio::new(ppm.min(i128::from(i32::MAX)) as i32))?;
+                let upper = settings
+                    .design_rules
+                    .via_annular_ring()
+                    .max_value()
+                    .max(ring);
+                settings
+                    .design_rules
+                    .set_via_annular_ring(BoundedUnsignedRatio::new(ratio, ring, upper)?);
             }
         }
         Ok(())

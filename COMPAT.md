@@ -1064,6 +1064,11 @@ Rendering only; no file is affected.
 - Whole-board negotiated routing resolves equal-distance air-wire ties
   by anchor geometry so fresh imports can reuse a routing decision. The displayed
   air wires and DRC still follow upstream registration order.
+- KiCad's Default via diameter and drill map to native via annular-ring
+  settings. The imported drill uses at least the specified outer diameter
+  and board minima. Other drill sizes follow the proportional rule with
+  that ring as its minimum. Other classes' distinct diameter preferences
+  cannot all be represented by this single native rule.
 - When the end of one KiCad track touches the side of another on the
   same net and layer, an exact projection can supply the native junction.
   An off-axis link requires proof that a minimum-width trace is contained

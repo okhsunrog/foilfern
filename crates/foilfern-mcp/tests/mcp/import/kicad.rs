@@ -1718,6 +1718,42 @@ fn a_plane_may_reach_only_the_edge_of_a_via() {
 }
 
 #[test]
+fn via_preferences_reopen_as_native_rules_without_weakening_board_minima() {
+    use foilfern_core::geometry::Via;
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("input.kicad_pcb");
+    fs::write(&pcb, PCB).unwrap();
+    for (name, diameter, minimum, annulus, expected) in [
+        ("usual", 0.6, 0.6, 0.15, 600_000),
+        ("ring", 0.6, 0.5, 0.2, 700_000),
+        ("floor", 0.55, 0.65, 0.12, 650_000),
+        ("larger", 0.8, 0.5, 0.12, 800_000),
+        ("odd", 0.600001, 0.5, 0.12, 600_002),
+        ("invalid", 0.3, 0.3, 0.12, 700_000),
+    ] {
+        let rules = json!({
+            "net_settings":{"classes":[{"name":"Default","via_drill":0.3,"via_diameter":diameter}]},
+            "board":{"design_settings":{"rules":{"min_via_diameter":minimum,"min_via_annular_width":annulus}}}
+        });
+        fs::write(pcb.with_extension("kicad_pro"), rules.to_string()).unwrap();
+        let (mut session, path) = create(
+            dir.path(),
+            name,
+            json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+        )
+        .unwrap();
+        reopen(&mut session, path);
+        let b = &session.project().unwrap().project().boards()[0];
+        let design = b.design_rules();
+        let size = Via::calc_size_from_rules(
+            design.default_via_drill_diameter(),
+            &design.via_annular_ring(),
+        );
+        assert_eq!(size.to_nm(), expected, "{name}");
+    }
+}
+
+#[test]
 fn board_rules_and_mechanical_keepouts_survive_a_standalone_import() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("input.kicad_pcb");
