@@ -18,6 +18,7 @@ import dataclasses
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import shutil
@@ -109,12 +110,14 @@ def read_drills(file):
         drills = ExcellonFile.open(file)
     for obj in drills.objects:
         parts = list(obj.to_primitives(MM))
-        require(
-            len(parts) == 1 and isinstance(parts[0], gp.Circle),
-            f"Only round drills supported in {file.name}",
-        )
+        require(len(parts) == 1, f"Unsupported drill shape in {file.name}")
         p = parts[0]
-        yield (p.x, p.y, 2 * p.r)
+        if isinstance(p, gp.Circle):
+            yield [(p.x, p.y)], 2 * p.r
+        elif isinstance(p, gp.Line) and (p.x1, p.y1) != (p.x2, p.y2):
+            yield [(p.x1, p.y1), (p.x2, p.y2)], p.width
+        else:
+            raise ValueError(f"Unsupported drill path in {file.name}")
 
 
 def artwork(files, board):
@@ -147,8 +150,8 @@ def artwork(files, board):
             start, end = int(fields[0]), int(fields[1])
             require(1 <= start < end <= count, "Invalid drill span")
             plated |= function == "Plated"
-            for x, y, d in read_drills(file):
-                holes.append(Hole(x, y, d, start, end, function == "Plated"))
+            for path, diameter in read_drills(file):
+                holes.append(Hole(path, diameter, start, end, function == "Plated"))
         elif function in ("Soldermask", "Paste"):
             key = (function, fields[0])
             require(
@@ -166,47 +169,103 @@ def artwork(files, board):
     return copper, holes, surfaces, hashes
 
 
+def midpoint(path):
+    return tuple((a + b) / 2 for a, b in zip(path[0], path[-1]))
+
+
 @dataclasses.dataclass
 class Hole:
-    x: float
-    y: float
+    path: list[tuple[float, float]]
     diameter: float
     start: int
     end: int
     plated: bool
 
+    def center(self):
+        return midpoint(self.path)
+
     def shape(self):
-        return Point(self.x, self.y).buffer(self.diameter / 2, quad_segs=64)
+        axis = Point(self.path[0]) if len(self.path) == 1 else LineString(self.path)
+        return axis.buffer(self.diameter / 2, quad_segs=64)
 
 
-def match_drills(board, holes):
-    """Require a bijection. Reject missing, duplicate and unexpected plated hits."""
+def match_drills(board, holes, sites):
+    """Match round vias and plated pad holes one to one, including straight slots."""
     count = board["copper_layers"]
     layers = {
         "top_cu": 1,
         "bot_cu": count,
         **{f"in{n}_cu": n + 1 for n in range(1, count - 1)},
     }
-    by_center = sh.STRtree([Point(h.x, h.y) for h in holes])
-    matches = {}
-    for via in board["vias"]:
-        center = Point(via["position"]["x"], via["position"]["y"])
-        # Excellon coordinates are rounded separately on each axis to 1 um.
-        ids = [
-            int(i)
-            for i in by_center.query(center, predicate="dwithin", distance=0.000708)
-            if holes[i].plated
-            and abs(holes[i].diameter - via["effective_drill"]) <= GRID
-            and holes[i].start == layers[via["start_layer"]]
-            and holes[i].end == layers[via["end_layer"]]
-        ]
+    # Excellon rounds each axis to micrometers. The additional nanometer
+    # covers rounding when mapping local hole coordinates to the board.
+    tolerance = 0.000709
+    by_center = sh.STRtree([Point(h.center()) for h in holes])
+    used = set()
+
+    def claim(path, diameter, first, last):
+        center = Point(midpoint(path))
+        ids = []
+        for i in by_center.query(center, predicate="dwithin", distance=tolerance):
+            hole = holes[i]
+            if (
+                not hole.plated
+                or abs(hole.diameter - diameter) > GRID
+                or hole.start != first
+                or hole.end != last
+                or len(hole.path) != len(path)
+            ):
+                continue
+            # Excellon can reverse the slot. Matching just its center
+            # would also accept the wrong length or direction.
+            if any(
+                all(math.dist(a, b) <= tolerance for a, b in zip(path, orientation))
+                for orientation in (hole.path, hole.path[::-1])
+            ):
+                ids.append(int(i))
         require(
-            len(ids) == 1 and ids[0] not in matches,
+            len(ids) == 1 and ids[0] not in used,
             f"Missing or ambiguous plated drill at {center}",
         )
-        matches[ids[0]] = via
-    require(len(matches) == sum(h.plated for h in holes), "Unexpected plated drill")
-    return matches
+        used.add(ids[0])
+        return ids[0]
+
+    vias = {}
+    pads = {}
+    for via in board["vias"]:
+        center = via["position"]
+        index = claim(
+            [(center["x"], center["y"])],
+            via["effective_drill"],
+            layers[via["start_layer"]],
+            layers[via["end_layer"]],
+        )
+        vias[index] = via
+    for i, (pad, mirrored) in enumerate(sites):
+        for drill in pad["holes"]:
+            path = drill["path"]
+            require(
+                len(path) == (2 if drill["slot"] else 1)
+                and all(not p.get("arc_deg") for p in path),
+                "Only round drills and single straight slots are supported",
+            )
+            # Native hole paths are relative to the pad. Apply the
+            # placement's mirror first, then its absolute pad rotation.
+            angle = math.radians(pad["rotation"])
+            c, s = math.cos(angle), math.sin(angle)
+            points = []
+            for p in path:
+                x, y = (-p["x"] if mirrored else p["x"]), p["y"]
+                points.append(
+                    (
+                        pad["position"]["x"] + x * c - y * s,
+                        pad["position"]["y"] + x * s + y * c,
+                    )
+                )
+            index = claim(points, drill["diameter"], 1, count)
+            pads.setdefault(i, []).append(index)
+    require(len(used) == sum(h.plated for h in holes), "Unexpected plated drill")
+    return vias, pads
 
 
 class Connectivity:
@@ -269,14 +328,22 @@ class Connectivity:
 
 
 def check(board, files):
-    pads = [p for d in board["devices"] for p in d["pads"]] + board["standalone_pads"]
-    require(pads, "No pad sites to compare")
+    sites = [
+        (pad, device["side"] == "bottom")
+        for device in board["devices"]
+        for pad in device["pads"]
+    ] + [(p, False) for p in board["standalone_pads"]]
+    require(sites, "No pad sites to compare")
     require(
-        all(p["side"] in ("top", "bottom") and not p["holes"] for p in pads),
-        "This check covers surface pads and round vias only",
+        all(
+            (p["side"] == "tht" and p["holes"])
+            or (p["side"] in ("top", "bottom") and not p["holes"])
+            for p, _ in sites
+        ),
+        "Unsupported pad side or missing plated hole",
     )
     copper, holes, surfaces, hashes = artwork(files, board)
-    matches = match_drills(board, holes)
+    matches, pad_holes = match_drills(board, holes, sites)
     graph = Connectivity(copper, holes)
     groups = collections.defaultdict(list)
     by_net = collections.defaultdict(set)
@@ -292,14 +359,18 @@ def check(board, files):
         groups[root].append((net, label))
         by_net[net].add(root)
 
-    for i, pad in enumerate(pads):
+    for i, (pad, _) in enumerate(sites):
         label = pad.get("pad") or f"pad-{pad['uuid']}"
         terminal_ids.add(label)
         if pad["net"] is None:
             nc += 1
         net = ("nc", i) if pad["net"] is None else ("net", pad["net"])
-        face = 1 if pad["side"] == "top" else board["copper_layers"]
-        attach(graph.terminal(pad["position"], face), net, label)
+        if i in pad_holes:
+            for index in pad_holes[i]:
+                attach({graph.root(v) for v in graph.barrels[index]}, net, label)
+        else:
+            face = 1 if pad["side"] == "top" else board["copper_layers"]
+            attach(graph.terminal(pad["position"], face), net, label)
     for i, via in matches.items():
         name = via["net"]
         attach(
@@ -336,14 +407,16 @@ def check(board, files):
             and image.intersects(graph.holes[i])
             and image.intersection(graph.holes[i]).area > 0
             for i, h in enumerate(holes)
-            if h.plated
+            if i in matches
         )
     return {
         "ok": not (opens or shorts or missing or graph.missing_barrels),
         "board": board["uuid"],
         "copper_layers": len(copper),
-        "plated_drills": len(matches),
-        "pad_sites": len(pads),
+        "plated_drills": sum(h.plated for h in holes),
+        "via_drills": len(matches),
+        "pad_drills": sum(map(len, pad_holes.values())),
+        "pad_sites": len(sites),
         "terminals": len(terminal_ids),
         "isolated_pad_sites": nc,
         "named_nets": sum(k == "net" for k, name in by_net),
@@ -540,9 +613,56 @@ M30
             require("plated drill" in str(exc), str(exc))
         else:
             raise ValueError("Missed shifted hole")
+
+        # Reuse the same artwork with a plated pad instead of a via. The
+        # slot is off center, rotated and mirrored, with reversed file
+        # endpoints. Both its axis and its length must match.
+        plot(2, "X3000000Y1000000D02*X5000000Y1000000D01*")
+        board["vias"].clear()
+        drill = {"diameter": 0.3, "slot": False, "path": [{"x": 0, "y": 0}]}
+        pad = {
+            "pad": "J1.1",
+            "net": "A",
+            "side": "tht",
+            "holes": [drill],
+            "position": {"x": 3, "y": 1},
+            "rotation": 90,
+        }
+        board["devices"] = [{"side": "bottom", "pads": [pad]}]
+        drills(3)
+        through = verify()
+        require(
+            through["ok"] and through["pad_drills"] == 1 and not through["via_drills"],
+            "Through pad did not connect the copper faces",
+        )
+        drill.update(slot=True, path=[{"x": 0.1, "y": 0}, {"x": 0.1, "y": 0.2}])
+        pad.update(position={"x": 3.1, "y": 1.1})
+        file = folder / "holes.drl"
+        source = file.read_text()
+        file.write_text(source.replace("X3.0Y1.0", "X2.9Y1.0G85X3.1Y1.0"))
+        require(verify()["ok"], "Straight plated slot did not connect")
+        for hit in ("X3.0Y1.0", "X2.95Y1.0G85X3.05Y1.0", "X3.0Y0.9G85X3.0Y1.1"):
+            file.write_text(source.replace("X3.0Y1.0", hit))
+            try:
+                verify()
+            except ValueError as exc:
+                require("plated drill" in str(exc), str(exc))
+            else:
+                raise ValueError(f"Missed slot substitution {hit}")
     return {
         "ok": True,
-        "controls": ["connected", "open", "short", "missing_annulus", "shifted_drill"],
+        "controls": [
+            "connected",
+            "open",
+            "short",
+            "missing_annulus",
+            "shifted_drill",
+            "through_pad",
+            "plated_slot",
+            "round_for_slot",
+            "wrong_slot_length",
+            "wrong_slot_direction",
+        ],
     }
 
 
