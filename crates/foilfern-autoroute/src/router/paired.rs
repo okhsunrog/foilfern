@@ -313,6 +313,7 @@ fn separate(lanes: &[Vec<P>; 2], minimum: i64) -> bool {
 }
 
 struct Candidate {
+    crossovers: Vec<bool>,
     runs: [Vec<Run>; 2],
     /// The second route may have been requested in the reverse direction.
     reverse_n: bool,
@@ -341,6 +342,7 @@ impl Candidate {
                     i
                 };
                 crate::PairTransition {
+                    crossover: self.crossovers.get(i).copied().unwrap_or_default(),
                     layers: std::array::from_fn(|k| {
                         router.problem.copper_layers[router.routing[steps[k].layer]]
                     }),
@@ -714,6 +716,7 @@ impl Router<'_> {
                     continue;
                 }
                 best = Some(Candidate {
+                    crossovers: Vec::new(),
                     runs: runs.map(|run| vec![run]),
                     reverse_n: false,
                     lengths,

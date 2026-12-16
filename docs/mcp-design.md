@@ -1682,7 +1682,10 @@ successful pair has a `coupled` object with `layer`, `lengths_nm`
 (including launches), `skew_nm` (absolute length difference) and
 `trunk_nm`. `detour:true` records a paired path search. `transitions`
 lists layer changes in traversal order of the first net, each with
-`layers` and two `centers_nm` in net order. A single change also
+`layers` and two `centers_nm` in net order. A transition with
+`crossover:true` changes the relative lane order. Its staggered vias
+let the traces cross in projection on two different layers. The first
+lane remains on its original net through every change. A single change also
 reports `via_centers_nm`. Lengths sum whole nanometers per segment
 after truncation and exclude via barrels. Missing pairs count as
 unmet preferences after connectivity checks in comparisons. Inspect

@@ -122,6 +122,8 @@ pub struct CoupledSection {
 /// follow the traversal direction of the first net.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CoupledTransition {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crossover: bool,
     pub layers: [Layer; 2],
     pub centers_nm: [Point; 2],
 }
@@ -659,6 +661,7 @@ impl Autoroute {
                         .transitions
                         .iter()
                         .map(|change| CoupledTransition {
+                            crossover: change.crossover,
                             layers: change.layers,
                             centers_nm: change.centers,
                         })

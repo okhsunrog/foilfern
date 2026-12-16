@@ -855,6 +855,73 @@ fn constrained_pad_escape_routes_before_a_shorter_crossing() {
 }
 
 #[test]
+fn staggered_pair_crosses_in_projection_only_on_opposite_layers() {
+    for flip in [false, true] {
+        let mut p = RoutingProblem::new(
+            rect_outline(32., 14.),
+            two_layers(),
+            RoutingRules {
+                via_cost: mm(1.0),
+                ..Default::default()
+            },
+        );
+        let nets = [net(1), net(2)];
+        for (i, n) in nets.into_iter().enumerate() {
+            let row = f64::from(u8::from(i == usize::from(flip)));
+            let a = smd(&mut p, n, 3., 6. + row, 1.2, 0.4);
+            let b = smd(&mut p, n, 29., 7. - row, 1.2, 0.4);
+            p.pad_terminals.extend([a, b]);
+            if i == 0 {
+                p.connect(a, b);
+            } else {
+                p.connect(b, a);
+            }
+        }
+        p.add_obstacle(Obstacle::keepout(
+            Shape::rect(pt(15., 7.), mm(2.), mm(14.)),
+            LayerScope::single(Layer::TOP_COPPER),
+        ));
+        p.pair_preferences.push(foilfern_autoroute::PairPreference {
+            nets,
+            gap: pos(0.25),
+        });
+        let r = route(&p).unwrap();
+        assert_eq!(r.paired.len(), 1, "{r:?}");
+        assert_clean(&p, &r);
+        assert!(r.is_complete());
+        let pair = &r.paired[0];
+        let changes = &pair.transitions;
+        assert_eq!(changes.len(), 2, "{pair:?}");
+        assert_eq!(
+            changes.iter().filter(|t| t.crossover).count(),
+            1,
+            "{pair:?}"
+        );
+        assert!(
+            pair.lengths_nm[0].abs_diff(pair.lengths_nm[1]) < 10_000,
+            "{pair:?}"
+        );
+        assert_eq!(r.vias().count(), 4);
+        for change in changes {
+            for (n, at) in nets.into_iter().zip(change.centers) {
+                let route = r.routes.iter().find(|r| r.net == n).unwrap();
+                assert!(route.vias.iter().any(|v| v.position == at));
+                for layer in change.layers {
+                    assert!(
+                        route
+                            .segments
+                            .iter()
+                            .any(|s| s.layer == layer && (s.start == at || s.end == at))
+                    );
+                }
+            }
+        }
+        p.rules.no_vias.insert(nets[1]);
+        assert!(route(&p).unwrap().paired.is_empty());
+    }
+}
+
+#[test]
 fn blocked_path_is_reported_as_unrouted() {
     // A keepout wall on all layers splits the board.
     let mut p = RoutingProblem::new(

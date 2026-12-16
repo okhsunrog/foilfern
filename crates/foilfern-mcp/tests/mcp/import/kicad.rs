@@ -561,9 +561,18 @@ fn shared_escape_trial_replays_an_off_grid_bga_exit_and_explains_a_blocked_one()
 
 #[test]
 fn coupled_search_uses_two_verified_transitions_to_bypass_a_top_side_keepout() {
+    verify_pair_bypass(false);
+}
+
+#[test]
+fn staggered_crossover_reverses_the_lane_order_and_preserves_net_identity() {
+    verify_pair_bypass(true);
+}
+
+fn verify_pair_bypass(crossed: bool) {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("bypass.kicad_pcb");
-    let source = pair_source("F", 8).replace(
+    let mut source = pair_source("F", if crossed { 5 } else { 8 }).replace(
         "(gr_rect",
         r#"
        (zone (net 0) (layer "F.Cu") (hatch edge 0.508)
@@ -572,6 +581,14 @@ fn coupled_search_uses_two_verified_transitions_to_bypass_a_top_side_keepout() {
             (polygon (pts (xy 10 0)(xy 12 0)(xy 12 16)(xy 10 16))))
        (gr_rect"#,
     );
+    if crossed {
+        let start = source.rfind("J2").unwrap();
+        let second = source[start..]
+            .replace("D+", "TEMP")
+            .replace("D-", "D+")
+            .replace("TEMP", "D-");
+        source.replace_range(start.., &second);
+    }
     fs::write(&pcb, source).unwrap();
     let (mut session, path) = create(
         dir.path(),
@@ -594,6 +611,11 @@ fn coupled_search_uses_two_verified_transitions_to_bypass_a_top_side_keepout() {
     assert_eq!(response["routing"]["effort"]["pair_detours"], 1);
     let changes = geo["transitions"].as_array().unwrap();
     assert_eq!(changes.len(), 2);
+    assert_eq!(
+        changes.iter().filter(|t| t["crossover"] == true).count(),
+        usize::from(crossed),
+        "{geo}"
+    );
     assert_eq!(changes[0]["layers"], json!(["top_cu", "bot_cu"]));
     assert_eq!(changes[1]["layers"], json!(["bot_cu", "top_cu"]));
     assert!(geo.get("via_centers_nm").is_none());

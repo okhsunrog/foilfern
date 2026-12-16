@@ -233,6 +233,8 @@ pub struct EscapePlan {
 /// Both nets use through vias, including between internal routing layers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairTransition {
+    /// Staggered vias swap relative lane order across two copper layers.
+    pub crossover: bool,
     pub layers: [Layer; 2],
     pub centers: [Point; 2],
 }

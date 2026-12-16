@@ -33,6 +33,8 @@ struct Context<'a, 'p> {
     clearance: i64,
     via_offset: i64,
     via_run: i64,
+    cross_run: i64,
+    cross_offset: i64,
     allow_vias: bool,
     bend: i64,
     via_cost: i64,
@@ -81,6 +83,16 @@ impl<'a, 'p> Context<'a, 'p> {
         let step = ((half + grid - 1) / grid) * grid;
         let via_offset = half.max(min / 2 + min % 2);
         let via_run = ((via_offset - half + width.to_nm() + step - 1) / step) * step;
+        // Each staggered via also clears the opposite straight rail.
+        // Leave one track width between a flare and the nearest bend.
+        let margin = rules
+            .guarded(foilfern_core::types::Length::new(clearance))
+            .to_nm();
+        let cross_offset = via_offset.max(
+            router.rules.via_radius.ceil() as i64 + (width.to_nm() + 1) / 2 + margin - half + 1,
+        );
+        let span = cross_offset * 2 - half + width.to_nm() * 2;
+        let cross_run = ((span + step - 1) / step) * step;
         let layers = (0..router.routing.len())
             .filter(|&layer| wires.iter().all(|w| router.layer_allowed(w.net, layer)))
             .collect::<Vec<_>>();
@@ -99,6 +111,8 @@ impl<'a, 'p> Context<'a, 'p> {
             clearance,
             via_offset,
             via_run,
+            cross_run,
+            cross_offset,
             allow_vias,
             bend: rules
                 .bend_cost
@@ -142,7 +156,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let keep =
             self.router.rules.via_radius + self.width.to_nm() as f64 / 2. + self.clearance as f64;
         for i in [0, 1] {
-            let via = m.lanes[i][2];
+            let via = m.exit(i)[0];
             if self
                 .router
                 .items
@@ -155,8 +169,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 return false;
             }
         }
-        self.lanes_clear(a.layer, &m.path(0)[..3], &m.path(1)[..3])
-            && self.lanes_clear(b.layer, &m.path(0)[2..], &m.path(1)[2..])
+        self.lanes_clear(a.layer, m.entry(0), m.entry(1))
+            && self.lanes_clear(b.layer, m.exit(0), m.exit(1))
     }
 
     fn cost(&self, layer: usize, length: i64) -> i64 {
@@ -187,19 +201,33 @@ impl<'a, 'p> Context<'a, 'p> {
             }]
         });
         let mut trunk = 0i64;
+        let mut crossovers = Vec::new();
         for w in poses.windows(2) {
-            let m = Move::new(self, w[0], w[1]);
+            let crossed = w[0].hand != w[1].hand;
+            let m = if crossed {
+                self.crossover(w[0], w[1])?
+            } else {
+                Move::new(self, w[0], w[1])
+            };
             if m.change {
-                trunk = trunk.saturating_add(2 * (self.via_run - (self.via_offset - self.half)));
+                crossovers.push(crossed);
+                let straight = if crossed {
+                    self.cross_run
+                        - (self.cross_offset + self.width.to_nm())
+                        - (self.cross_offset - self.half)
+                } else {
+                    self.via_run - (self.via_offset - self.half)
+                };
+                trunk = trunk.saturating_add(2 * straight);
             } else {
                 let [a, b] = m.lengths();
                 trunk = trunk.saturating_add(a.min(b));
             }
             for (i, lane) in runs.iter_mut().enumerate() {
                 if m.change {
-                    lane.last_mut()?.points.extend_from_slice(&m.path(i)[1..3]);
+                    lane.last_mut()?.points.extend_from_slice(&m.entry(i)[1..]);
                     lane.push(Run {
-                        points: m.path(i)[2..].to_vec(),
+                        points: m.exit(i).to_vec(),
                         layer: w[1].layer,
                         width: self.width,
                     });
@@ -243,6 +271,7 @@ impl<'a, 'p> Context<'a, 'p> {
             + 4 * i128::from(lengths[0].abs_diff(lengths[1]))
             + i128::from(self.via_cost) * (runs[0].len() - 1) as i128;
         let c = Candidate {
+            crossovers,
             runs,
             reverse_n,
             lengths,

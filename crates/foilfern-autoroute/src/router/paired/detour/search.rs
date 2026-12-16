@@ -13,13 +13,21 @@ struct Step {
 fn estimate(p: Pose, goals: &[(Pose, i64)], via_cost: i64) -> i64 {
     goals
         .iter()
-        .filter(|(other, _)| p.hand == other.hand)
         .map(|(other, tail)| {
             let dx = p.p.x.abs_diff(other.p.x) as i64;
             let dy = p.p.y.abs_diff(other.p.y) as i64;
             let octile = dx.max(dy) + dx.min(dy) * 414 / 1000;
-            let via = if p.layer != other.layer { via_cost } else { 0 };
-            octile + via + tail
+            let via = if p.layer != other.layer {
+                via_cost
+            } else if p.hand != other.hand {
+                2 * via_cost
+            } else {
+                0
+            };
+            // Only bias the spatial distance. Overpricing future vias in
+            // the heuristic makes an immediate change back to the original
+            // face artificially attractive, before reaching an obstacle.
+            octile + (octile + tail) / 2 + via + tail
         })
         .min()
         .unwrap_or(i64::MAX)
@@ -44,9 +52,7 @@ impl Queue {
         if remaining == i64::MAX {
             return;
         }
-        let total = step
-            .cost
-            .saturating_add(remaining.saturating_add(remaining / 2));
+        let total = step.cost.saturating_add(remaining);
         let index = self.steps.len();
         self.best.insert(step.pose, index);
         self.steps.push(step);
@@ -68,6 +74,17 @@ impl Queue {
 }
 
 impl Context<'_, '_> {
+    /// Both stagger directions reach the same pose. The search world
+    /// stays immutable until the whole candidate passes final checking,
+    /// so reconstruction can repeat this deterministic choice.
+    pub(super) fn crossover(&self, from: Pose, to: Pose) -> Option<Move> {
+        [0, 1]
+            .into_iter()
+            .map(|early| Move::crossover(self, from, to, early))
+            .filter(|edge| self.allows(from, to, edge))
+            .min_by_key(|edge| self.reference_price(edge, from, to))
+    }
+
     fn reference_price(&self, movement: &Move, from: Pose, to: Pose) -> i64 {
         let mut penalty = 0i64;
         for i in [0, 1] {
@@ -76,9 +93,9 @@ impl Context<'_, '_> {
             };
             let path = movement.path(i);
             let extra = if movement.change {
-                cost.trace_nm(from.layer, &path[..3])
-                    .saturating_add(cost.trace_nm(to.layer, &path[2..]))
-                    .saturating_add(cost.transition_nm(from.layer, to.layer, path[2]))
+                cost.trace_nm(from.layer, movement.entry(i))
+                    .saturating_add(cost.trace_nm(to.layer, movement.exit(i)))
+                    .saturating_add(cost.transition_nm(from.layer, to.layer, movement.exit(i)[0]))
             } else {
                 cost.trace_nm(from.layer, path)
             };
@@ -164,9 +181,17 @@ impl Context<'_, '_> {
                 if !queue.improves(pose, next) {
                     return;
                 }
-                let edge = Move::new(self, from, pose);
+                let crossed = from.hand != pose.hand;
+                let edge = if crossed {
+                    let Some(edge) = self.crossover(from, pose) else {
+                        return;
+                    };
+                    edge
+                } else {
+                    Move::new(self, from, pose)
+                };
                 let next = next.saturating_add(self.reference_price(&edge, from, pose));
-                if queue.improves(pose, next) && self.allows(from, pose, &edge) {
+                if queue.improves(pose, next) && (crossed || self.allows(from, pose, &edge)) {
                     queue.push(
                         Step {
                             pose,
@@ -197,11 +222,23 @@ impl Context<'_, '_> {
                     if layer == from.layer {
                         continue;
                     }
+                    let spread = self.via_offset - self.half;
+                    let travel = self.via_run + spread * 414 / 1000;
                     let price = self
                         .via_cost
-                        .saturating_add(self.cost(from.layer, self.via_run))
-                        .saturating_add(self.cost(layer, self.via_run));
+                        .saturating_add(self.cost(from.layer, travel))
+                        .saturating_add(self.cost(layer, travel))
+                        .saturating_add(if spread > 0 { self.bend } else { 0 });
                     visit(from.switch(layer, self.via_run), price);
+                    let mut crossing = from.switch(layer, self.cross_run);
+                    crossing.hand = -crossing.hand;
+                    let travel = self.cross_run + self.cross_offset * 414 / 1000;
+                    let price = self
+                        .via_cost
+                        .saturating_add(self.cost(from.layer, travel))
+                        .saturating_add(self.cost(layer, travel))
+                        .saturating_add(self.bend.saturating_mul(3));
+                    visit(crossing, price);
                 }
             }
         }

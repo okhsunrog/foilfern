@@ -72,9 +72,10 @@ impl Pose {
 /// A lane consists of one step, a mitered bend or a spread and return
 /// across a pair of through holes. Identical endpoints are skipped.
 pub(super) struct Move {
-    pub lanes: [[P; 5]; 2],
+    lanes: [[P; 7]; 2],
     pub change: bool,
-    pub count: usize,
+    via_index: [usize; 2],
+    count: usize,
 }
 
 impl Move {
@@ -93,11 +94,14 @@ impl Move {
                     a.point(k, side * s),
                     a.point(k + flare, side * ctx.half),
                     end[i],
+                    end[i],
+                    end[i],
                 ]
             });
             Self {
                 lanes,
                 change: true,
+                via_index: [2, 2],
                 count: 5,
             }
         } else if a.heading != b.heading {
@@ -110,20 +114,74 @@ impl Move {
                 let (s, t) = (start[i], end[i]);
                 let d = ((t.x - s.x) * ey - (t.y - s.y) * ex) * det;
                 let corner = P::new(s.x + dx * d, s.y + dy * d);
-                [s, corner, t, t, t]
+                [s, corner, t, t, t, t, t]
             });
             Self {
                 lanes,
                 change: false,
+                via_index: [0, 0],
                 count: 3,
             }
         } else {
             Self {
-                lanes: [0usize, 1].map(|i| [start[i], end[i], end[i], end[i], end[i]]),
+                lanes: [0usize, 1]
+                    .map(|i| [start[i], end[i], end[i], end[i], end[i], end[i], end[i]]),
                 change: false,
+                via_index: [0, 0],
                 count: 2,
             }
         }
+    }
+
+    /// Change the order of the lanes without interchanging nets. The
+    /// earlier via takes one lane to the new layer before the crossing.
+    /// The other lane stays on the original layer through the crossing.
+    /// Both lanes have the same lengths and the same number of bends.
+    pub fn crossover(ctx: &Context<'_, '_>, a: Pose, b: Pose, early: usize) -> Self {
+        let side = if early == 0 { -a.hand } else { a.hand };
+        let h = ctx.half;
+        let s = ctx.cross_offset;
+        let f = s - h;
+        let k = ctx.cross_run;
+        let spread = s + ctx.width.to_nm();
+        let point = |u, v| a.point(k + u, side * v);
+        let mut lanes = [[a.p; 7]; 2];
+        lanes[early] = [
+            point(-k, h),
+            point(-spread - f, h),
+            point(-spread, s),
+            point(-spread + f, h),
+            point(-h, h),
+            point(h, -h),
+            point(k, -h),
+        ];
+        lanes[1 - early] = [
+            point(-k, -h),
+            point(-h, -h),
+            point(h, h),
+            point(spread - f, h),
+            point(spread, s),
+            point(spread + f, h),
+            point(k, h),
+        ];
+        debug_assert_eq!(lanes.each_ref().map(|p| p[0]), a.centers(ctx));
+        debug_assert_eq!(lanes.each_ref().map(|p| p[6]), b.centers(ctx));
+        let mut via_index = [4, 4];
+        via_index[early] = 2;
+        Self {
+            lanes,
+            change: true,
+            via_index,
+            count: 7,
+        }
+    }
+
+    pub fn entry(&self, lane: usize) -> &[P] {
+        &self.path(lane)[..=self.via_index[lane]]
+    }
+
+    pub fn exit(&self, lane: usize) -> &[P] {
+        &self.path(lane)[self.via_index[lane]..]
     }
 
     pub fn path(&self, lane: usize) -> &[P] {
