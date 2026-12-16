@@ -305,6 +305,9 @@ pub struct RoutingCompareArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutomaticArgs {
+    /// Infer dense-board fanout, bounded neck-downs, and USB preferences
+    /// on a whole unrouted multilayer placement. Defaults to true.
+    pub adapt: Option<bool>,
     /// Maximum checked alternatives (1–8, default 5).
     pub max_trials: Option<usize>,
     /// Soft budget in milliseconds checked between trials (1–300000, default 120000).
@@ -317,9 +320,10 @@ pub struct AutomaticArgs {
 }
 
 impl AutomaticArgs {
-    fn options(self, adaptive_via_cost: bool) -> AutomaticRouting {
+    fn options(self, adaptive_via_cost: bool, eligible: bool) -> AutomaticRouting {
         let defaults = AutomaticRouting::default();
         AutomaticRouting {
+            adapt: eligible && self.adapt.unwrap_or(true),
             max_trials: self.max_trials.unwrap_or(defaults.max_trials),
             max_time: self
                 .max_time_ms
@@ -839,6 +843,7 @@ pub fn prepare_comparison_job(
     }
     let mut options = args.options;
     let mut adaptive_via_cost = false;
+    let eligible = options.negotiated != Some(false) && options.refill_passes != Some(0);
     if args.automatic.is_some() {
         if args.trials.is_some() || args.orders.is_some() {
             return Err(ToolError::invalid(
@@ -886,7 +891,7 @@ pub fn prepare_comparison_job(
             .prepare_automatic_comparison(
                 &open.editor,
                 command,
-                automatic.options(adaptive_via_cost),
+                automatic.options(adaptive_via_cost, eligible),
             )
             .and_then(|job| job.with_refill_passes(passes))
             .map(|job| job.with_trace_preferences(trace_preferences))

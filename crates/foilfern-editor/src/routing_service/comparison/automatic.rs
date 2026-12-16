@@ -19,8 +19,13 @@ use crate::routing_service::{
 use crate::routing_validation::RoutingSnapshot;
 use crate::{Error, ProjectEditor};
 
+mod adaptive;
+use adaptive::InferredSettings;
+
 #[derive(Debug, Clone, Copy)]
 pub struct AutomaticRouting {
+    /// Let the initial search infer a strategy from an unwired board.
+    pub adapt: bool,
     pub max_trials: usize,
     pub max_time: Duration,
     pub keep: usize,
@@ -34,6 +39,7 @@ pub struct AutomaticRouting {
 impl Default for AutomaticRouting {
     fn default() -> Self {
         Self {
+            adapt: true,
             max_trials: 5,
             max_time: Duration::from_secs(120),
             keep: 1,
@@ -73,6 +79,8 @@ impl RoutingService {
 
 #[derive(Debug, Serialize)]
 pub struct AutomaticReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inferred: Option<InferredSettings>,
     pub max_trials: usize,
     pub max_time_ms: u128,
     pub keep: usize,
@@ -316,6 +324,7 @@ fn excessive_detour(base: &AddedCopper, alternative: &AddedCopper, via_cost_mm: 
 
 pub(super) struct Search {
     options: AutomaticRouting,
+    inferred: Option<InferredSettings>,
     started: Instant,
     original: Copper,
     inner_planes: BTreeSet<Layer>,
@@ -399,6 +408,7 @@ impl Search {
         };
         Ok(Self {
             options,
+            inferred: None,
             coarse_pitch,
             adaptive,
             plated_span,
@@ -414,6 +424,19 @@ impl Search {
             lost_plane_nets: BTreeSet::new(),
             stop: None,
         })
+    }
+
+    pub(super) fn adapt(
+        &mut self,
+        project: &Project,
+        board: BoardId,
+        request: &mut Autoroute,
+    ) -> Result<(), RoutingError> {
+        self.inferred = adaptive::configure(&mut self.options, project, board, request)?;
+        if self.inferred.is_some() {
+            self.preferred_outer = false;
+        }
+        Ok(())
     }
 
     pub(super) fn initial_requests(&self, mut request: Autoroute, board: &Board) -> Vec<Autoroute> {
@@ -565,7 +588,8 @@ impl Search {
         }
         let selected_unrouted = entry.selected_unrouted.unwrap_or(entry.after.unrouted);
         let unmet_preferences = entry.unmet_preferences();
-        let can_optimize = request.optimize_vias.is_none()
+        let can_optimize = self.inferred.is_none()
+            && request.optimize_vias.is_none()
             && self.options.keep == 1
             && added.vias > 0
             && request.nets.is_none()
@@ -609,7 +633,9 @@ impl Search {
         let complete = entry.acceptable
             && selected_unrouted == 0
             && entry.regressed_nets == 0
-            && unmet_preferences == 0
+            // Inferred pair hints do not require a fully coupled trunk.
+            // Keep the actual fallback visible in the evidence.
+            && (unmet_preferences == 0 || (self.inferred.is_some() && entry.trace_preferences.iter().all(|t|t.met)))
             && !excessive_detour;
         if complete && info.validation.new_warning_count == 0 {
             self.solutions += 1;
@@ -776,6 +802,7 @@ impl Search {
 
     pub(super) fn report(self) -> AutomaticReport {
         AutomaticReport {
+            inferred: self.inferred,
             max_trials: self.options.max_trials,
             max_time_ms: self.options.max_time.as_millis(),
             keep: self.options.keep,

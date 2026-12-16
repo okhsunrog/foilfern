@@ -283,9 +283,6 @@ impl RoutingComparisonJob {
         let started = Instant::now();
         let source = &mut self.source;
         let board = resolve_board(source.sandbox.project(), self.request.board)?.id();
-        let critical = self
-            .request
-            .critical_net_ids(source.sandbox.project(), board)?;
         let before = source.capture_before(board)?;
         let (mut requests, mut automatic, keep) = match self.plan {
             ComparisonPlan::Explicit(trials) => {
@@ -301,13 +298,14 @@ impl RoutingComparisonJob {
                 (requests, None, keep)
             }
             ComparisonPlan::Automatic(options) => {
-                let search = Search::new(
+                let mut search = Search::new(
                     options,
                     started,
                     source.sandbox.project(),
                     board,
                     &self.request,
                 )?;
+                search.adapt(source.sandbox.project(), board, &mut self.request)?;
                 let order = if self.request.pad_escape {
                     RoutingOrder::ConstrainedFirst
                 } else {
@@ -326,6 +324,13 @@ impl RoutingComparisonJob {
                 )
             }
         };
+        // The adaptive setup can introduce critical nets. Measure exactly
+        // the priority set used by the attempts, including on later trials.
+        let critical = requests
+            .first()
+            .map(|r| r.critical_net_ids(source.sandbox.project(), board))
+            .transpose()?
+            .unwrap_or_default();
         let mut candidates = Vec::with_capacity(keep);
         let mut index = 0;
         while let Some(request) = requests.get(index).cloned() {

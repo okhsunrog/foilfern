@@ -1,0 +1,330 @@
+//! Infer a starting strategy from an unwired board with congested pad
+//! rows and internal reference pours. Explicit requests, regional repairs
+//! and existing inter-device traces keep their original settings.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use foilfern_core::geometry::TraceAnchor;
+use foilfern_core::project::{
+    BoardId, NetSignalId, Project,
+    board::{Board, RoutingPreferences},
+};
+use foilfern_core::types::{Layer, Length, Point, PositiveLength};
+use serde::Serialize;
+
+use super::{AutomaticRouting, Pours};
+use crate::commands::{
+    Autoroute, NetRef, PadNeckDown, ReturnPathPreference, RoutingPairPreference, resolve_board,
+};
+use crate::routing_service::RoutingError;
+
+#[derive(Debug, Serialize)]
+pub struct InferredSettings {
+    crowded_rows: usize,
+    reference_net: String,
+    reference_layers: Vec<String>,
+    pairs: Vec<[String; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    neck_down_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_neck_length_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection_width_mm: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct Land {
+    position: Point,
+    short: i64,
+    net: NetSignalId,
+}
+
+/// Gap between adjacent lands versus one trace plus two clearances.
+/// Three consecutive obstructed intervals constitute a congested row.
+/// Counting only axis-aligned rows and the shorter pad dimension avoids
+/// inferring pressure from a long pad oriented along the other axis.
+fn rows(lands: &mut [Land], space: i64) -> usize {
+    let mut count = 0;
+    for vertical in [false, true] {
+        let coordinates = |p: Point| if vertical { (p.x, p.y) } else { (p.y, p.x) };
+        lands.sort_by_key(|p| coordinates(p.position));
+        let mut run = 0usize;
+        for pair in lands.windows(2) {
+            let (line, a) = coordinates(pair[0].position);
+            let (other, b) = coordinates(pair[1].position);
+            let pitch = i128::from(b.to_nm()) - i128::from(a.to_nm());
+            let lands = i128::from(pair[0].short) + i128::from(pair[1].short);
+            if line == other
+                && pitch > 0
+                && pair[0].net != pair[1].net
+                && 2 * pitch < lands + 2 * i128::from(space)
+            {
+                run += 1;
+                if run == 3 {
+                    count += 1;
+                }
+            } else {
+                run = 0;
+            }
+        }
+    }
+    count
+}
+
+// A KiCad placement can contain coincident pad links, internal land
+// connections or a retained thermal via. A trace between two parts or a
+// routed branch takes the board out of the automatic placement path.
+fn placement(board: &Board) -> bool {
+    board.net_segments().values().all(|seg| {
+        seg.junctions().is_empty()
+            && seg
+                .traces()
+                .values()
+                .all(|trace| match (trace.p1(), trace.p2()) {
+                    (
+                        TraceAnchor::FootprintPad { device: a, .. },
+                        TraceAnchor::FootprintPad { device: b, .. },
+                    ) => a == b,
+                    (TraceAnchor::FootprintPad { .. }, TraceAnchor::Via(_))
+                    | (TraceAnchor::Via(_), TraceAnchor::FootprintPad { .. }) => true,
+                    _ => false,
+                })
+    })
+}
+
+/// Restrict inference to USB data pairs. Generic P/N, rail, LED and
+/// connector names are ambiguous. Keep the hierarchical prefix intact.
+fn companion(name: &str) -> Option<String> {
+    let upper = name.to_ascii_uppercase();
+    let leaf = upper.rsplit('/').next()?;
+    for (plus, minus) in [("D+", "D-"), ("DP", "DM"), ("D_P", "D_N")] {
+        if let Some(prefix) = leaf.strip_suffix(plus)
+            && ((prefix.is_empty() && plus == "D+") || prefix.starts_with("USB"))
+        {
+            return Some(format!("{}{minus}", upper.strip_suffix(plus)?));
+        }
+    }
+    None
+}
+
+pub(super) fn configure(
+    options: &mut AutomaticRouting,
+    project: &Project,
+    id: BoardId,
+    request: &mut Autoroute,
+) -> Result<Option<InferredSettings>, RoutingError> {
+    if !options.adapt
+        || request.nets.is_some()
+        || request.region.is_some()
+        || request.layers.is_some()
+        || !request.layer_cost_percent.is_empty()
+        || !request.critical_nets.is_empty()
+        || !request.pair_preferences.is_empty()
+        || request.return_path.is_some()
+        || request.trace_width.is_some()
+        || request.neck_down.is_some()
+        || !request.avoid_courtyards.is_empty()
+        || !request.avoid_surface_courtyards.is_empty()
+        || !request.avoid_plane_nets.is_empty()
+        || options.plane_fanout == Some(false)
+    {
+        return Ok(None);
+    }
+    let board = resolve_board(project, Some(id))?;
+    if !placement(board) {
+        return Ok(None);
+    }
+    let pours = Pours::inspect(board);
+    let mut grounds = BTreeMap::<NetSignalId, BTreeSet<Layer>>::new();
+    for (&layer, &net) in &pours.large {
+        if layer.is_inner()
+            && project.circuit().net_signal(net).is_some_and(|s| {
+                matches!(
+                    s.name()
+                        .as_str()
+                        .trim_start_matches('/')
+                        .to_ascii_uppercase()
+                        .as_str(),
+                    "GND" | "0V" | "VSS"
+                )
+            })
+        {
+            grounds.entry(net).or_default().insert(layer);
+        }
+    }
+    if grounds.len() != 1 {
+        return Ok(None);
+    }
+    let Some((ground, reference_layers)) = grounds.pop_first() else {
+        return Ok(None);
+    };
+    let design = board.design_rules();
+    let drc = &board.settings().drc_settings;
+    let base = design.default_trace_width().to_nm();
+    let spacing = drc.min_copper_copper_clearance().to_nm();
+    let space = base.saturating_add(spacing.saturating_mul(2));
+    let mut dense = 0;
+    let mut owners = BTreeMap::<NetSignalId, BTreeSet<_>>::new();
+    let mut names = BTreeMap::new();
+    let mut ambiguous = BTreeSet::new();
+    for device in board.devices().values() {
+        let mut lands = vec![];
+        for pad in device
+            .pads(project.library(), project.circuit())
+            .map_err(crate::Error::from)?
+        {
+            let Some(net) = pad.net() else { continue };
+            let Some(signal) = project.circuit().net_signal(net) else {
+                continue;
+            };
+            let key = signal.name().as_str().to_ascii_uppercase();
+            if names
+                .insert(key.clone(), net)
+                .is_some_and(|prev| prev != net)
+            {
+                ambiguous.insert(key);
+            }
+            owners.entry(net).or_default().insert(device.component());
+            let pad_data = pad.properties();
+            if !pad_data.is_tht() {
+                lands.push(Land {
+                    net,
+                    position: pad.position(),
+                    short: pad_data.width().min(pad_data.height()).to_nm(),
+                });
+            }
+        }
+        dense += rows(&mut lands, space);
+    }
+    if dense == 0 {
+        return Ok(None);
+    }
+    let prefs = RoutingPreferences::read(project, board).map_err(crate::Error::from)?;
+    let mut pairs = Vec::new();
+    let mut selected = BTreeSet::new();
+    for (name, &a) in &names {
+        let Some(mate) = companion(name) else {
+            continue;
+        };
+        let Some(&b) = names.get(&mate) else { continue };
+        if ambiguous.contains(name)
+            || ambiguous.contains(&mate)
+            || owners[&a].len() < 2
+            || owners[&b].len() < 2
+            || owners[&a].is_disjoint(&owners[&b])
+        {
+            continue;
+        }
+        let (Some(first), Some(second)) = (
+            project.circuit().net_signal(a),
+            project.circuit().net_signal(b),
+        ) else {
+            continue;
+        };
+        if first.net_class() != second.net_class() {
+            continue;
+        }
+        let class = project.circuit().net_class(first.net_class());
+        let width = class
+            .and_then(|c| c.default_trace_width())
+            .unwrap_or_else(|| design.default_trace_width());
+        let minimum = class.map_or(spacing, |c| {
+            spacing.max(c.min_copper_copper_clearance().to_nm())
+        });
+        let target = prefs
+            .pair_gaps
+            .get(&first.net_class())
+            .copied()
+            .unwrap_or(width);
+        let gap = PositiveLength::new(Length::new(target.to_nm().max(minimum)))
+            .map_err(crate::Error::from)?;
+        request
+            .pair_preferences
+            .push(RoutingPairPreference { nets: [a, b], gap });
+        selected.extend([a, b]);
+        pairs.push([first, second].map(|s| s.name().to_string()));
+    }
+    let drill = request
+        .via_drill
+        .unwrap_or_else(|| design.default_via_drill_diameter());
+    let floor = drc.min_copper_width().to_nm();
+    if floor > 0 && floor < base {
+        let width = PositiveLength::new(Length::new(floor.max(base - base / 4)))
+            .map_err(crate::Error::from)?;
+        let max_length =
+            PositiveLength::new(Length::new(drill.to_nm().saturating_mul(5).min(1_500_000)))
+                .map_err(crate::Error::from)?;
+        request.neck_down = Some(PadNeckDown { width, max_length });
+    }
+    if !selected.is_empty() {
+        request.critical_nets = selected.iter().copied().map(NetRef::Id).collect();
+        request.pair_detours.get_or_insert(false);
+        request.return_path = Some(Box::new(ReturnPathPreference {
+            reference_net: ground,
+            reference_layers: reference_layers.clone(),
+            signal_nets: selected,
+            contact_radius: PositiveLength::new(Length::new(1_500_000))
+                .map_err(crate::Error::from)?,
+            full_width: true,
+            guide: Some(true),
+        }));
+    }
+    request.negotiated = true;
+    request.via_cost.get_or_insert(Length::new(3_000_000));
+    let mut layers = board.copper_layers().into_iter().collect::<Vec<_>>();
+    layers.sort_by_key(|l| l.copper_number());
+    request.layers = Some(layers);
+    options.plane_fanout = Some(true);
+    Ok(Some(InferredSettings {
+        crowded_rows: dense,
+        reference_net: crate::commands::net_name(project, Some(ground)),
+        reference_layers: reference_layers.iter().map(|l| l.id().to_owned()).collect(),
+        pairs,
+        neck_down_mm: request.neck_down.map(|n| n.width.to_mm()),
+        max_neck_length_mm: request.neck_down.map(|n| n.max_length.to_mm()),
+        connection_width_mm: prefs.connection_width.map(|w| w.to_mm()),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use foilfern_core::types::Uuid;
+    #[test]
+    fn usb_detection_does_not_promote_supply_and_generic_pairs() {
+        for (name, expected) in [
+            ("D+", "D-"),
+            ("USB_DP", "USB_DM"),
+            ("/I/O/usb1_d+", "/I/O/USB1_D-"),
+            ("USBD_P", "USBD_N"),
+        ] {
+            assert_eq!(companion(name).as_deref(), Some(expected));
+        }
+        for name in ["D-", "DP", "LED+", "V+", "AUX_P", "/USB/CAN_P", "USB_VBUS+"] {
+            assert!(companion(name).is_none());
+        }
+    }
+    #[test]
+    fn pressure_is_geometric_and_rows_require_distinct_neighbors() {
+        for vertical in [false, true] {
+            let mut pads: Vec<_> = (0..4)
+                .map(|i| {
+                    let p = i * 500_000;
+                    Land {
+                        position: if vertical {
+                            Point::from_nm(0, p)
+                        } else {
+                            Point::from_nm(p, 0)
+                        },
+                        short: 250_000,
+                        net: NetSignalId(Uuid::new_random()),
+                    }
+                })
+                .collect();
+            assert_eq!(rows(&mut pads, 250_000), 0);
+            assert_eq!(rows(&mut pads, 500_000), 1);
+            pads[3].net = pads[2].net;
+            assert_eq!(rows(&mut pads, 500_000), 0);
+        }
+    }
+}

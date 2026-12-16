@@ -199,7 +199,7 @@ and intentional PCB-only omissions are distinguished from missing models.
 Use `tools/list` for the tool inventory and request schemas.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `85`, including joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `86`, including placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1521,6 +1521,24 @@ meet the net, layer, clearance and region constraints. A shared net name or
 plane contact does not join these search endpoints. Explicit branch repairs
 continue to require their two requested anchors.
 
+With `routing_compare` and `{"automatic":{}}`, the first attempt can
+adapt to a multilayer placement with crowded rows and a single large
+internal ground reference. The detector accepts local pad links and
+via escapes. It skips inter-device traces, junctions, selected nets,
+explicit layer sets, declared widths, critical nets, pairs, reference
+requests and avoidance regions. `automatic.adapt:false` disables inference.
+
+`automatic.inferred` reports the congested rows, reference layers, detected
+USB data pairs, optional launch width and length, and the imported KiCad
+connection-width threshold. Inference enables internal plane access and
+negotiation. A short launch may use 75% of the default width or the
+applicable minimum, whichever is larger, for up to five drill diameters
+(capped at 1.5 mm). The usual width and clearance checks still apply.
+Recognized USB pairs use the imported class gap when available, otherwise
+a track width, subject to clearance. Analytic alignment is tried first.
+An inferred pair is a preference. Confirm the saved geometry in
+`pair_results`, including any partial or independent solutions.
+
 When a generated trace is displaced, the router checks whether retained
 branches still reach both requested endpoints through earlier copper.
 This includes branches ending on pads that were reachable only through
@@ -1534,7 +1552,8 @@ vias or planes. `routing_prepare` enables negotiation on such a board for
 a whole-board request with no order override or with `regional`,
 `joint_escapes` or `deferred_repair`.
 Automatic comparison enables
-it on bare boards. Use `negotiated: false` to opt out. Explicit comparison
+it on bare boards and can infer it on dense multilayer placements.
+Use `negotiated: false` to opt out. Explicit comparison
 trials and routing subsets keep the earlier manual default. A negotiated
 search charges 3 mm per via by default. An explicit `via_cost`, including
 zero, wins. This cost does not change via dimensions.

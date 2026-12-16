@@ -1164,6 +1164,103 @@ fn automatic_comparison_prices_existing_plated_access_and_respects_explicit_cost
 }
 
 #[test]
+fn automatic_setup_follows_geometry_and_preserves_explicit_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("dense.kicad_pcb");
+    let mut source = String::from(
+        r#"(kicad_pcb (version 20260206)
+        (general (thickness 1.6))
+        (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal))
+        (gr_rect (start 0 0) (end 18 12) (layer "Edge.Cuts"))
+        (zone (net "GND") (layer "In1.Cu")
+          (connect_pads yes (clearance 0.3)) (min_thickness 0.2)
+          (polygon (pts (xy 0 0) (xy 18 0) (xy 18 12) (xy 0 12))))"#,
+    );
+    for (name, x) in [("J1", 3), ("J2", 15)] {
+        source.push_str(&format!(r#"
+        (footprint "Test:J" (layer "F.Cu") (at {x} 5) (attr smd)
+        (property "Reference" "{name}" (at 0 3 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" smd rect (at 0 0) (size 0.7 0.24) (layers "F.Cu" "F.Mask") (net "USB_DP"))
+        (pad "2" smd rect (at 0 0.5) (size 0.7 0.24) (layers "F.Cu" "F.Mask") (net "USB_DM"))
+        (pad "3" smd rect (at 0 1.0) (size 0.7 0.24) (layers "F.Cu" "F.Mask") (net "LED+"))
+        (pad "4" smd rect (at 0 1.5) (size 0.7 0.24) (layers "F.Cu" "F.Mask") (net "LED-"))
+        (pad "5" thru_hole circle (at 0 -2) (size 1.4 1.4) (drill 0.5) (layers "*.Cu" "*.Mask") (net "GND")))"#));
+    }
+    source.push(')');
+    fs::write(&pcb, source).unwrap();
+    fs::write(
+        pcb.with_extension("kicad_pro"),
+        r#"{
+      "net_settings":{"classes":[{"name":"Default","clearance":0.15,"track_width":0.2,
+        "via_drill":0.3,"via_diameter":0.6,"diff_pair_gap":0.24}]},
+      "board":{"design_settings":{"rules":{"min_copper_edge_clearance":0.4,"min_clearance":0.15,
+          "min_connection":0.2,"min_track_width":0.15,"min_via_annular_width":0.15}}}
+    }"#,
+    )
+    .unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "dense",
+        json!({"kicad_board":pcb,"kicad_routing":"reroute"}),
+    )
+    .unwrap();
+    reopen(&mut session, path);
+    let initial = board(&session);
+    let compare = |session: &mut Session, opts: Value, automatic: Value| {
+        let job = routing::prepare_comparison_job(
+            session,
+            serde_json::from_value(json!({"options":opts,"automatic":automatic})).unwrap(),
+        )
+        .unwrap();
+        let data = routing::finish_comparison(session, routing::run_comparison_job(job).unwrap())
+            .unwrap()
+            .result;
+        let candidate = &data["candidates"][0]["candidate"];
+        let preview = routing::routing_preview(
+            session,
+            serde_json::from_value(json!({"candidate":candidate})).unwrap(),
+        )
+        .unwrap()
+        .result;
+        (data, preview["request"].clone())
+    };
+    let (data, request) = compare(&mut session, json!({}), json!({}));
+    let inference = &data["automatic"]["inferred"];
+    assert_eq!(inference["reference_net"], "GND", "{data}");
+    assert_eq!(inference["pairs"], json!([["USB_DP", "USB_DM"]]));
+    assert_eq!(inference["neck_down_mm"], 0.15);
+    assert_eq!(inference["connection_width_mm"], 0.2);
+    assert_eq!(request["pair_preferences"][0]["gap"], 240_000);
+    assert_eq!(request["negotiated"], true);
+    assert_eq!(request["layers"].as_array().unwrap().len(), 4);
+    assert_eq!(request["critical_nets"].as_array().unwrap().len(), 2);
+    assert!(data["recommended"].is_string());
+    assert_eq!(data["automatic"]["attempts"].as_array().unwrap().len(), 1);
+    let (manual, request) = compare(
+        &mut session,
+        json!({"trace_width":0.18,"negotiated":false,"layers":["top"]}),
+        json!({"max_trials":1}),
+    );
+    assert!(manual["automatic"].get("inferred").is_none());
+    assert_eq!(request["trace_width"], 180_000);
+    assert_eq!(request["layers"], json!(["top_cu"]));
+    assert_ne!(request["negotiated"], true);
+    let (disabled, _) = compare(
+        &mut session,
+        json!({}),
+        json!({"adapt":false,"max_trials":1}),
+    );
+    assert!(disabled["automatic"].get("inferred").is_none());
+    let (local, _) = compare(
+        &mut session,
+        json!({"nets":["LED+"]}),
+        json!({"max_trials":1}),
+    );
+    assert!(local["automatic"].get("inferred").is_none());
+    assert_eq!(board(&session), initial);
+}
+
+#[test]
 fn inner_tracks_see_the_full_unconnected_plated_land_after_import() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("inner.kicad_pcb");
