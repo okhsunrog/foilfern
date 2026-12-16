@@ -113,6 +113,19 @@ pub struct RoutingPairResult {
     /// Exact inner-layer overlap after independent routing and validation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aligned_span: Option<Box<AlignedSpan>>,
+    /// Measured across all trace centerlines, including branches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjustment: Option<Box<PairAdjustment>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PairAdjustment {
+    pub paths: usize,
+    pub before_lengths_nm: [i64; 2],
+    pub lengths_nm: [i64; 2],
+    pub skew_nm: u64,
+    pub before_parallel_nm: i64,
+    pub parallel_nm: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -691,6 +704,7 @@ impl Autoroute {
                     });
                 RoutingPairResult {
                     aligned_span: None,
+                    adjustment: None,
                     section,
                     nets: request.nets.map(|id| resolve::net_name(p, Some(id))),
                     gap_nm: request.gap.to_nm(),

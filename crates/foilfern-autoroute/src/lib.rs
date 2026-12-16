@@ -89,7 +89,8 @@ pub use result::{
 };
 pub use router::{FilledRegion, PlaneTap, TapLead, coarsened_grid_pitch, plane_taps};
 pub use router::{
-    LocalViaBridge, LocalViaSite, find_escape_vias, find_local_via, find_spaced_escape_vias,
+    LocalViaBridge, LocalViaSite, PairMeasure, PairPath, PairRefinement, find_escape_vias,
+    find_local_via, find_spaced_escape_vias, refine_pair,
 };
 
 static_assertions::assert_impl_all!(RoutingProblem: Send, Sync);

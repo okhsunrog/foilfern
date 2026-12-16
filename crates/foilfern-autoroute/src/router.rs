@@ -24,8 +24,10 @@ use crate::search::{DirFactors, NEUTRAL, Query, STEP, Search, SearchFailure, TUR
 
 mod aperture;
 mod taps;
+mod tuning;
 mod width;
 pub use taps::{FilledRegion, PlaneTap, TapLead, plane_taps};
+pub use tuning::{PairMeasure, PairPath, PairRefinement, refine_pair};
 mod directed;
 mod local_via;
 mod minimize;

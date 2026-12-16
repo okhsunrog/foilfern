@@ -5,6 +5,7 @@ use std::time::Instant;
 
 mod alignment;
 mod automatic;
+mod finish;
 pub use automatic::AutomaticRouting;
 use automatic::{AutomaticReport, Search};
 
@@ -362,6 +363,7 @@ impl RoutingComparisonJob {
                 && search.has_time()
             {
                 alignment::polish(search, &mut trial.sandbox, board, &mut details, &mut after)?;
+                finish::polish(search, &mut trial.sandbox, board, &mut details, &mut after)?;
             }
             let non_connectivity_errors = after.non_connectivity_errors();
             let critical_unrouted = after.unrouted_on(&critical);

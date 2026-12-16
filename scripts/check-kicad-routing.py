@@ -473,9 +473,56 @@ def check_alignment(pair, span, saved):
     )
 
 
+def check_adjustment(pair, saved):
+    """Measure overlap again from the saved tracks, in both directions."""
+    result = pair["adjustment"]
+    lengths = []
+    overlap = []
+    for net, mate in (pair["nets"], pair["nets"][::-1]):
+        total = common = 0
+        for trace in saved["traces"]:
+            if trace["net"] != net:
+                continue
+            a, b = position(trace["from"]), position(trace["to"])
+            x, y = b.x - a.x, b.y - a.y
+            total += math.isqrt(x * x + y * y)
+            if (not x and not y) or (x and y and abs(x) != abs(y)):
+                continue
+            dx, dy = (x > 0) - (x < 0), (y > 0) - (y < 0)
+            scale = math.hypot(dx, dy)
+            intervals = []
+            for other in saved["traces"]:
+                if other["net"] != mate or other["layer"] != trace["layer"]:
+                    continue
+                p, q = position(other["from"]), position(other["to"])
+                if dx * (p.y - q.y) != dy * (p.x - q.x):
+                    continue
+                distance = abs(dx * (a.y - p.y) - dy * (a.x - p.x)) / scale
+                pitch = pair["gap_nm"] + 5e5 * (other["width"] + trace["width"])
+                if abs(distance - pitch) > 1.00001:
+                    continue
+                low, high = sorted(dx * (v.x - a.x) + dy * (v.y - a.y) for v in (p, q))
+                intervals.append((max(low, 0), min(high, dx * x + dy * y)))
+            end = 0
+            for low, high in sorted(intervals):
+                if high > max(end, low):
+                    common += round((high - max(end, low)) / scale)
+                    end = high
+        lengths.append(total)
+        overlap.append(common)
+    require(
+        lengths == result["lengths_nm"]
+        and abs(lengths[0] - lengths[1]) == result["skew_nm"]
+        and min(overlap) == result["parallel_nm"],
+        f"Adjusted pair changed on reopening for {pair['nets']}",
+    )
+
+
 def check_pairs(pairs, saved):
     """Verify whole pairs and any explicitly reported sections after reopening."""
     for pair in pairs:
+        if pair.get("adjustment"):
+            check_adjustment(pair, saved)
         section = pair.get("section")
         if "aligned_span" in pair:
             require(

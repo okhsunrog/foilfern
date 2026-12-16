@@ -1701,6 +1701,14 @@ trace widths and total path lengths stay fixed. A refill and full validation
 check the edit before it can enter the patch. `aligned_span` reports the
 layer, both segments in net order and their projected `overlap_nm`.
 It makes no claim about the rest of the two nets.
+A following lead adjustment can bring new surface runs closer to the
+same pitch. Vias, branch points, pad anchors, trace widths and any existing
+copper remain fixed. `adjustment` records before and after trace lengths
+for the entire nets, including branches. `parallel_nm` counts overlapping
+parallel centerlines at the requested gap within 1 nm, taking the smaller
+of the two disjoint projection totals. It is a geometric measurement.
+The checker recomputes both lengths and the overlap from the reopened board.
+
 
 When searching for a trunk, Foilfern first checks shared turns, launch length adjustments and coordinated
 through vias at opposite pad rows. For pairs left over, weighted A*
