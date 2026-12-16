@@ -231,6 +231,10 @@ pub struct DesignDocument {
     anchors: Vec<PinAnchor>,
     /// Place components and establish board requirements in the same patch.
     board_layout: Option<board_layout::BoardLayout>,
+    /// auto_layout fallback: labeled parts placed near the pin that their
+    /// failed anchor targeted, by document key.
+    #[serde(skip)]
+    near_pins: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -738,10 +742,12 @@ pub(crate) fn prepare(
     // retry starts from empty ones and the caller's nets.
     let nets = doc.add_nets.clone();
     let mut degraded = BTreeMap::<String, String>::new();
+    // Inferred wire groups that could not be drawn; their pins keep labels.
+    let mut unwired = BTreeMap::<String, String>::new();
     let mut evidence = Vec::new();
     let mut placement_error: Option<ToolError> = None;
     loop {
-        if !degraded.is_empty() {
+        if !degraded.is_empty() || !unwired.is_empty() {
             doc.anchors.clear();
             doc.wire_groups.clear();
             doc.add_nets.clone_from(&nets);
@@ -753,6 +759,8 @@ pub(crate) fn prepare(
             Ok(inferred) => inferred,
             Err(err) => return Err(placement_error.unwrap_or(err)),
         };
+        doc.wire_groups
+            .retain(|group| !unwired.contains_key(&group.net));
         let mut best: Option<PreparedPreview> = None;
         let mut selected = 0;
         let mut error: Option<ToolError> = None;
@@ -795,8 +803,19 @@ pub(crate) fn prepare(
                     json!({"component":key,"reason":"no_clear_anchor","error":message})
                 }))
                 .collect();
-            result.output.result["auto_layout"] =
-                json!({"selected":selected,"candidates":evidence,"labeled":labeled});
+            let unwired_nets: Vec<_> = unwired
+                .iter()
+                .map(|(net, message)| json!({"net":net,"error":message}))
+                .collect();
+            result.output.result["auto_layout"] = json!({"selected":selected,"candidates":evidence,
+                "labeled":labeled,"unwired_nets":unwired_nets});
+            if !unwired.is_empty() {
+                let nets: Vec<_> = unwired.keys().map(String::as_str).collect();
+                result.output = result.output.warn(format!(
+                    "auto_layout could not draw the inferred wires of {} and labeled those pins instead. Inspect auto_layout.unwired_nets.",
+                    nets.join(", ")
+                ));
+            }
             if !degraded.is_empty() {
                 let keys: Vec<_> = degraded.keys().map(String::as_str).collect();
                 result.output = result.output.warn(format!(
@@ -807,6 +826,43 @@ pub(crate) fn prepare(
             return Ok(result);
         }
         let error = error.unwrap_or_else(|| ToolError::invalid("No automatic layout candidate."));
+        if let Some(net) = error
+            .details
+            .as_ref()
+            .and_then(|d| d["wire_group_net"].as_str())
+            .filter(|net| !unwired.contains_key(*net))
+            .map(str::to_owned)
+        {
+            unwired.insert(net, error.message.clone());
+            placement_error.get_or_insert(error);
+            continue;
+        }
+        // Remember where each failed part wanted to go.
+        for conflict in error
+            .details
+            .as_ref()
+            .and_then(|d| d["anchor_conflicts"].as_array())
+            .into_iter()
+            .flatten()
+        {
+            let Some(target) = conflict["target"].as_str() else {
+                continue;
+            };
+            let keys: Vec<&str> = match conflict["failed"].as_str() {
+                Some(key) => vec![key],
+                None => conflict["components"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|key| key.as_str())
+                    .collect(),
+            };
+            for key in keys {
+                doc.near_pins
+                    .entry(key.to_owned())
+                    .or_insert_with(|| target.to_owned());
+            }
+        }
         // Placement conflicts list the parts of each failed anchor group.
         let failed: Vec<String> = error
             .details
@@ -835,6 +891,69 @@ pub(crate) fn prepare(
         }
         placement_error.get_or_insert(error);
     }
+}
+
+/// Moves the new symbols of `component` to free space just outside the
+/// placed pin `target` (key.pin), where a failed anchor wanted them.
+fn place_near_pin(
+    tx: &mut Transaction<'_>,
+    page: SchematicId,
+    bindings: &BTreeMap<&str, ComponentInstanceId>,
+    component: ComponentInstanceId,
+    target: &str,
+) -> ToolResult<()> {
+    let p = tx.project();
+    let sheet = p
+        .schematic(page)
+        .ok_or_else(|| ToolError::not_found("Schematic not found."))?;
+    let symbols: Vec<_> = sheet
+        .symbols()
+        .values()
+        .filter(|symbol| symbol.component() == component)
+        .map(|symbol| symbol.id())
+        .collect();
+    let near = near_pin_point(p, page, bindings, target)?;
+    for symbol in symbols {
+        tx.run(foilfern_editor::commands::PlaceSymbolNear { symbol, near })?;
+    }
+    Ok(())
+}
+
+/// A point just outside the placed pin `target` (key.pin), if it resolves.
+fn near_pin_point(
+    p: &Project,
+    page: SchematicId,
+    bindings: &BTreeMap<&str, ComponentInstanceId>,
+    target: &str,
+) -> ToolResult<Option<Point>> {
+    let Ok(pin) = placed_pin(p, page, bindings, target) else {
+        return Ok(None);
+    };
+    let sheet = p
+        .schematic(page)
+        .ok_or_else(|| ToolError::not_found("Schematic not found."))?;
+    let Some(view) = sheet.symbols()[&pin.symbol]
+        .pins(p.view())?
+        .into_iter()
+        .find(|view| view.uuid() == pin.pin)
+    else {
+        return Ok(None);
+    };
+    // A pin points into its symbol; the free side is the opposite way.
+    let outward = (view.rotation() + Angle::DEG180).mapped_to_0_360deg();
+    let (dx, dy) = if outward == Angle::DEG0 {
+        (1, 0)
+    } else if outward == Angle::DEG90 {
+        (0, 1)
+    } else if outward == Angle::DEG180 {
+        (-1, 0)
+    } else if outward == Angle::DEG270 {
+        (0, -1)
+    } else {
+        return Ok(None);
+    };
+    let reach = Length::new(10_160_000);
+    Ok(Some(view.position() + Point::new(reach * dx, reach * dy)))
 }
 
 /// Designators for legend diagnostics in other tool modules.
@@ -1484,6 +1603,29 @@ fn prepare_one(
                 Some(tx.project().schematic(page).ok_or_else(|| ToolError::not_found("Schematic not found."))?
                     .net_segments().keys().copied().collect())
             } else { None };
+            // With auto_layout, new parts without an anchor (connectors and
+            // labeled fallbacks) make room for the anchors and are placed
+            // after them: beside the pin a failed anchor targeted, or in the
+            // first free row position.
+            let anchored_keys: BTreeSet<&str> =
+                doc.anchors.iter().map(|a| a.component.as_str()).collect();
+            let floating: Vec<&str> = if doc.auto_layout {
+                doc.add_components
+                    .iter()
+                    .filter(|(key, spec)| {
+                        spec.position.is_none()
+                            && created.contains(key.as_str())
+                            && !anchored_keys.contains(key.as_str())
+                    })
+                    .map(|(key, _)| key.as_str())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let floating_ids: BTreeSet<_> = floating
+                .iter()
+                .filter_map(|key| bindings.get(key).copied())
+                .collect();
             place_anchors(
                 tx,
                 page,
@@ -1495,9 +1637,19 @@ fn prepare_one(
                 &block_members,
                 &grouped,
                 wire_edits.iter().map(|(command, ..)| command),
+                &floating_ids,
                 &mut reviewed,
                 &mut added,
             )?;
+            for key in &floating {
+                let Some(&id) = bindings.get(key) else {
+                    continue;
+                };
+                match doc.near_pins.get(*key) {
+                    Some(target) => place_near_pin(tx, page, &bindings, id, target)?,
+                    None => place_near_pin(tx, page, &bindings, id, "")?,
+                }
+            }
             // Clear all managed old routes before routing from the final block
             // positions. Their stretched geometry must not obstruct one another.
             if block_moved {
@@ -1512,7 +1664,17 @@ fn prepare_one(
             }
             for (command, change, _, _) in wire_edits {
                 if command.segments_to_replace(tx.project())?.is_some() {
-                    tx.run(command)?;
+                    // auto_layout can fall back to labels for an inferred
+                    // group it cannot draw. Say which net failed.
+                    let net = change["net"].clone();
+                    tx.run(command).map_err(|error| {
+                        let error = ToolError::from(error);
+                        if doc.auto_layout {
+                            error.with_details(json!({"wire_group_net": net}))
+                        } else {
+                            error
+                        }
+                    })?;
                     added.push(change);
                 }
             }
@@ -2371,6 +2533,7 @@ fn place_anchors<'a>(
     block_members: &BTreeSet<ComponentInstanceId>,
     grouped: &BTreeSet<ComponentSignalRef>,
     automatic_groups: impl Iterator<Item = &'a WireGroup> + Clone,
+    floating: &BTreeSet<ComponentInstanceId>,
     reviewed: &mut BTreeSet<ComponentInstanceId>,
     added: &mut Vec<serde_json::Value>,
 ) -> ToolResult<()> {
@@ -2407,10 +2570,12 @@ fn place_anchors<'a>(
             None => groups.push((anchor.target.as_str(), vec![anchor])),
         }
     }
+    // Floating parts are placed after the anchors and do not block them.
     let awaiting: BTreeSet<_> = anchors
         .iter()
         .filter(|a| created.contains(a.component.as_str()))
         .map(|a| bindings[a.component.as_str()])
+        .chain(floating.iter().copied())
         .collect();
     let mut pending: BTreeSet<_> = tx
         .project()
@@ -2423,7 +2588,34 @@ fn place_anchors<'a>(
         .collect();
     let mut conflicts = vec![];
     let mut failed = BTreeSet::new();
+    // An inferred bank ends at its last member, so parts with more pins
+    // than a two-terminal shunt (a tactile switch) go last: their second
+    // pin on the facing edge then lies beyond the end of the wire.
+    {
+        let p = tx.project();
+        let sheet = p
+            .schematic(page)
+            .ok_or_else(|| ToolError::not_found("Schematic not found."))?;
+        let pin_count = |anchor: &PinAnchor| {
+            bindings
+                .get(anchor.component.as_str())
+                .and_then(|component| {
+                    sheet
+                        .symbols()
+                        .values()
+                        .find(|symbol| symbol.component() == *component)
+                })
+                .and_then(|symbol| symbol.pins(p.view()).ok())
+                .map_or(0, |pins| pins.len())
+        };
+        for (_, members) in &mut groups {
+            if members.iter().all(|a| a.flexible) {
+                members.sort_by_cached_key(|a| pin_count(a));
+            }
+        }
+    }
     let rows = auto_layout::support_rows(tx.project(), page, bindings, anchors, flip)?;
+    let balanced = auto_layout::across_sides(tx.project(), page, bindings, anchors)?;
     groups.sort_by_key(|(target, _)| rows.get(target).map(|r| r.0));
     let mut groups = groups.into_iter();
     while let Some((target_ref, members)) = groups.next() {
@@ -2502,7 +2694,10 @@ fn place_anchors<'a>(
                 .first()
                 .map(|side| side.direction())
                 .unwrap_or(if horizontal { (0, -1) } else { (1, 0) });
-            let mut side = if flip { (-side.0, -side.1) } else { side };
+            let side = if flip { (-side.0, -side.1) } else { side };
+            // Neighbouring inferred banks on one edge hang apart in both
+            // reflections; the choice depends on geometry, not the flip.
+            let mut side = balanced.get(target_ref).copied().unwrap_or(side);
             let net_of = |signal: ComponentSignalRef| {
                 p.circuit()
                     .component_instance(signal.component)

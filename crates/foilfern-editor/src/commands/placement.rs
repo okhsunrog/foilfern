@@ -643,6 +643,145 @@ impl Command for AutoPlaceSymbols {
     }
 }
 
+/// Moves one symbol with the wire stubs that connect only to it: to the
+/// free position nearest to `near` (its room rect centre, on the 2.54 mm
+/// grid, within about 100 mm), or without `near` to the first free row
+/// position as [`AutoPlaceSymbols`] does. Keeps the pin room, margin,
+/// rotation and mirroring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaceSymbolNear {
+    pub symbol: SymbolId,
+    pub near: Option<Point>,
+}
+
+impl Command for PlaceSymbolNear {
+    type Output = Point;
+
+    fn text(&self) -> String {
+        tr!("CmdMoveSelectedSchematicItems", "Move Schematic Items")
+    }
+
+    fn execute(self, tx: &mut Transaction<'_>) -> Result<Point> {
+        let margin = Length::new(2_540_000);
+        let schematic = super::schematic::symbol_schematic(tx.project(), self.symbol)?;
+        let exclude = BTreeSet::from([self.symbol]);
+        let p = tx.project();
+        let sheet = p
+            .schematic(schematic)
+            .ok_or_else(|| Error::not_found("Schematic", schematic))?;
+        let sym = sheet
+            .symbols()
+            .get(&self.symbol)
+            .ok_or_else(|| Error::not_found("Symbol", self.symbol))?;
+        // Wire stubs owned by this symbol alone move with it.
+        let own: Vec<NetSegmentId> = sheet
+            .net_segments()
+            .values()
+            .filter(|segment| {
+                let pins = segment.connected_pins();
+                !pins.is_empty()
+                    && pins.iter().all(|(owner, _)| *owner == self.symbol)
+                    && segment.connected_bus_junctions().is_empty()
+            })
+            .map(|segment| segment.id())
+            .collect();
+        let owned: BTreeSet<_> = own.iter().copied().collect();
+        let obstacles = schematic_obstacles_except(p, schematic, &exclude, &owned, true)?;
+        let mut placed = symbol_room_rect(p, schematic, self.symbol)?;
+        for id in &own {
+            for rect in segment_obstacles(p, sheet, &sheet.net_segments()[id]) {
+                placed =
+                    Rect::bounding([placed.min, placed.max, rect.min, rect.max]).unwrap_or(placed);
+            }
+        }
+        let from = sym.position();
+        let local = placed.translated(Point::ORIGIN - from);
+        let origin = self
+            .near
+            .and_then(|near| nearest_free_position(local, &obstacles, margin, near))
+            .unwrap_or_else(|| free_position(local, &obstacles, margin));
+        let delta = origin - from;
+        tx.run(MoveSymbol {
+            symbol: self.symbol,
+            position: Some(origin),
+            rotation: None,
+            mirrored: None,
+        })?;
+        for id in own {
+            let segment = foilfern_core::project::NetSegmentRef {
+                schematic,
+                segment: id,
+            };
+            let current = tx
+                .project()
+                .schematic(schematic)
+                .and_then(|sheet| sheet.net_segments().get(&id))
+                .ok_or_else(|| Error::not_found("Net segment", id))?;
+            let mutations: Vec<_> = current
+                .junctions()
+                .values()
+                .map(
+                    |junction| foilfern_core::project::SchematicMutation::SetNetPointPosition {
+                        segment,
+                        junction: junction.uuid(),
+                        position: junction.position() + delta,
+                    },
+                )
+                .chain(current.labels().values().cloned().map(|mut label| {
+                    label.set_position(label.position() + delta);
+                    foilfern_core::project::SchematicMutation::UpdateNetLabel { segment, label }
+                }))
+                .map(foilfern_core::project::Mutation::Schematic)
+                .collect();
+            tx.apply_all(mutations)?;
+        }
+        Ok(origin)
+    }
+}
+
+/// The grid origin closest to `near` (by the rect centre) whose rect with
+/// `margin` is clear, searching square rings outwards.
+fn nearest_free_position(
+    local: Rect,
+    obstacles: &[Rect],
+    margin: Length,
+    near: Point,
+) -> Option<Point> {
+    let grid = Length::new(2_540_000);
+    let centre = Point::new(
+        (local.min.x + local.max.x) / 2,
+        (local.min.y + local.max.y) / 2,
+    );
+    let base = near - centre;
+    for ring in 0..=40i64 {
+        let mut best: Option<(i128, Point)> = None;
+        for dx in -ring..=ring {
+            for dy in -ring..=ring {
+                if dx.abs().max(dy.abs()) != ring {
+                    continue;
+                }
+                let origin = Point::new(
+                    snap(base.x + grid * dx, grid),
+                    snap(base.y + grid * dy, grid),
+                );
+                let r = local.translated(origin).expanded(margin);
+                if obstacles.iter().any(|o| o.intersects(&r)) {
+                    continue;
+                }
+                let offset = origin + centre - near;
+                let d = i128::from(offset.x.to_nm()).pow(2) + i128::from(offset.y.to_nm()).pow(2);
+                if best.is_none_or(|(old, _)| d < old) {
+                    best = Some((d, origin));
+                }
+            }
+        }
+        if let Some((_, origin)) = best {
+            return Some(origin);
+        }
+    }
+    None
+}
+
 /// Natural string order ("R2" < "R10").
 pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     let key = |s: &str| {

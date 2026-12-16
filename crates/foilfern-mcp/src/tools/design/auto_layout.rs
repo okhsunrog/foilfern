@@ -428,6 +428,83 @@ pub(super) fn infer(
     Ok((plans, labeled))
 }
 
+/// Hang inferred banks at neighbouring pins of one symbol edge away from
+/// each other: each across group takes the side of the larger gap to the
+/// next anchored pin along that edge. Edges with one group, explicit
+/// anchors and explicit sides keep the default.
+pub(super) fn across_sides<'a>(
+    p: &super::Project,
+    page: super::SchematicId,
+    bindings: &BTreeMap<&str, super::ComponentInstanceId>,
+    anchors: &'a [PinAnchor],
+) -> ToolResult<BTreeMap<&'a str, (i64, i64)>> {
+    use super::Angle;
+    let mut targets = BTreeMap::<&str, Vec<&PinAnchor>>::new();
+    for a in anchors {
+        targets.entry(a.target.as_str()).or_default().push(a);
+    }
+    let sheet = p
+        .schematic(page)
+        .ok_or_else(|| ToolError::not_found("Schematic not found."))?;
+    // Edge (symbol, pin angle) -> (position along the edge, target).
+    let mut edges = BTreeMap::<_, Vec<(i64, &str)>>::new();
+    for (target, members) in &targets {
+        let across = members.iter().all(|a| {
+            a.flexible
+                && a.side.is_none()
+                && match a.orientation {
+                    Some(AnchorStyle::Across) => true,
+                    None => members.len() > 1,
+                    _ => false,
+                }
+        });
+        if !across {
+            continue;
+        }
+        let pin = super::placed_pin(p, page, bindings, target)?;
+        let Some(view) = sheet.symbols()[&pin.symbol]
+            .pins(p.view())?
+            .into_iter()
+            .find(|view| view.uuid() == pin.pin)
+        else {
+            continue;
+        };
+        let rotation = view.rotation().mapped_to_0_360deg();
+        let horizontal = rotation == Angle::DEG0 || rotation == Angle::DEG180;
+        let position = view.position();
+        let along = if horizontal {
+            position.y.to_nm()
+        } else {
+            position.x.to_nm()
+        };
+        edges
+            .entry((pin.symbol, rotation.to_micro_deg()))
+            .or_default()
+            .push((along, *target));
+    }
+    let mut sides = BTreeMap::new();
+    for ((_, angle), mut pins) in edges {
+        if pins.len() < 2 {
+            continue;
+        }
+        pins.sort_unstable();
+        let horizontal = angle % 180_000_000 == 0;
+        for (i, &(along, target)) in pins.iter().enumerate() {
+            let below = i.checked_sub(1).map_or(i64::MAX, |j| along - pins[j].0);
+            let above = pins.get(i + 1).map_or(i64::MAX, |next| next.0 - along);
+            let positive = above >= below;
+            let side = match (horizontal, positive) {
+                (true, true) => (0, 1),
+                (true, false) => (0, -1),
+                (false, true) => (1, 0),
+                (false, false) => (-1, 0),
+            };
+            sides.insert(target, side);
+        }
+    }
+    Ok(sides)
+}
+
 /// Sort direct shunts by physical pin order, independently of document
 /// keys. The pin nearest the row turns first so the bends do not cross.
 pub(super) fn support_rows<'a>(

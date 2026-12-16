@@ -7099,3 +7099,71 @@ async fn stdio_design_anchors_place_parts_beside_pins() {
     assert_eq!(wired, 1 + 12 - fallback.len(), "{hub}");
     client.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn stdio_auto_layout_labels_an_inferred_wire_group_it_cannot_draw() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--workspace").arg(tmp.path().join("ws"));
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call_ok(&client, "server_info", json!({})).await;
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    call_ok(&client, "library_rescan", json!({})).await;
+    call_ok(
+        &client,
+        "project_create",
+        json!({"name":"Unwired","create_board":false}),
+    )
+    .await;
+    let find = |query: &'static str| {
+        let client = &client;
+        async move {
+            call_ok(
+                client,
+                "library_search",
+                json!({"query":query,"kind":"device"}),
+            )
+            .await["elements"][0]
+                .clone()
+        }
+    };
+    let (demo, cap) = (find("Demo Device").await, find("C-0805").await);
+    let part = |device: &Value, name: &str, connections: Value| {
+        json!({"designator":name,"library_component":device["component"]["uuid"],
+            "device":device["uuid"],"value":"x","connections":connections})
+    };
+    // Pins 1 and 3 of the fixed part share X around pin 2 and its shunt.
+    let mut fixed = part(&demo, "U1", json!({"1":"X","2":"Y","3":"X"}));
+    fixed["position"] = json!({"x":101.6,"y":101.6});
+    let document = json!({"version":1,"schematic":"Main","auto_layout":true,
+        "add_components":{"u":fixed,"c":part(&cap,"C1",json!({"1":"Y","2":"GND"}))}});
+    let reply = call(&client, "design_preview", document).await;
+    assert_ne!(reply.is_error, Some(true), "{:?}", reply.content);
+    let envelope = reply.structured_content.unwrap();
+    let preview = &envelope["result"];
+    let unwired = preview["auto_layout"]["unwired_nets"].as_array().unwrap();
+    assert!(unwired.iter().any(|n| n["net"] == "X"), "{preview}");
+    assert!(
+        envelope["warnings"].as_array().unwrap().iter().any(|w| w
+            .as_str()
+            .unwrap()
+            .contains("could not draw the inferred wires of X")),
+        "{envelope}"
+    );
+    let x = preview["connectivity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|net| net["net"] == "X")
+        .unwrap();
+    let pins: usize = x["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["pins"].as_array().unwrap().len())
+        .sum();
+    assert_eq!(pins, 2, "{x}");
+    client.cancel().await.unwrap();
+}

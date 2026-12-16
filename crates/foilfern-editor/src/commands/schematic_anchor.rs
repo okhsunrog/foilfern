@@ -197,45 +197,6 @@ impl PlaceAtPin {
                 (-side.0, -side.1)
             }
         };
-        tx.run(MoveSymbol {
-            symbol: self.symbol,
-            position: None,
-            rotation: Some(Angle::DEG0),
-            mirrored: Some(false),
-        })?;
-        let (_, unrotated) = self.facing_pin(tx)?;
-        // A placed pin's outward direction is its rotation plus 180 degrees.
-        let rotation = (angle_of(facing) + Angle::DEG180 - unrotated)
-            .rounded(Angle::DEG90)
-            .mapped_to_0_360deg();
-        // Arrange in a horizontal frame, then rotate the symbol and fields
-        // together. Upright text beside a vertical part can block the next
-        // parallel branch even when both symbol bodies fit.
-        let vertical_series =
-            matches!(self.orientation, AnchorOrientation::Series) && outward.0 == 0;
-        tx.run(MoveSymbol {
-            symbol: self.symbol,
-            position: None,
-            rotation: Some(if vertical_series {
-                rotation - Angle::DEG90
-            } else {
-                rotation
-            }),
-            mirrored: None,
-        })?;
-        arrange_symbol_fields(tx, self.schematic, self.symbol)?;
-        if vertical_series {
-            tx.run(MoveSymbol {
-                symbol: self.symbol,
-                position: None,
-                rotation: Some(rotation),
-                mirrored: None,
-            })?;
-        }
-        if matches!(self.orientation, AnchorOrientation::Across { .. }) {
-            fields_away_from(tx, self.schematic, self.symbol, outward)?;
-        }
-
         let mut excluded = BTreeSet::from([self.symbol, self.target.0]);
         excluded.extend(self.group.iter().copied());
         excluded.extend(pending.iter().copied());
@@ -248,11 +209,26 @@ impl PlaceAtPin {
                 true,
             )?);
         }
+        // Stubs of pending symbols move with them later and do not block.
+        let pending_segments: BTreeSet<NetSegmentId> = tx
+            .project()
+            .schematic(self.schematic)
+            .ok_or_else(|| Error::not_found("Schematic", self.schematic))?
+            .net_segments()
+            .values()
+            .filter(|segment| {
+                let pins = segment.connected_pins();
+                !pins.is_empty()
+                    && pins.iter().all(|(owner, _)| pending.contains(owner))
+                    && segment.connected_bus_junctions().is_empty()
+            })
+            .map(|segment| segment.id())
+            .collect();
         let mut obstacles = schematic_obstacles_except(
             tx.project(),
             self.schematic,
             &excluded,
-            &BTreeSet::new(),
+            &pending_segments,
             false,
         )?;
         let sheet = tx
@@ -275,61 +251,127 @@ impl PlaceAtPin {
             _ => None,
         };
         let mut blockers = Vec::new();
-        for step in 0..=self.max_steps {
-            let distance = self.distance + grid * step as i64;
-            let wanted = Point::new(
-                target_position.x + distance * outward.0,
-                target_position.y + distance * outward.1,
-            );
-            let wanted = row.map_or(wanted, |delta| wanted + delta);
-            let (current, _) = self.facing_pin(tx)?;
-            let position = self.symbol_position(tx)? + (wanted - current);
+        // A mirrored part can move a second pin of the facing edge beyond
+        // the end of its connection. Try it only after such a conflict.
+        for mirrored in [false, true] {
+            let mut own_pin_conflict = false;
             tx.run(MoveSymbol {
                 symbol: self.symbol,
-                position: Some(position),
-                rotation: None,
+                position: None,
+                rotation: Some(Angle::DEG0),
+                mirrored: Some(mirrored),
+            })?;
+            let (_, unrotated) = self.facing_pin(tx)?;
+            // A placed pin's outward direction is its rotation plus 180 degrees.
+            let rotation = (angle_of(facing) + Angle::DEG180 - unrotated)
+                .rounded(Angle::DEG90)
+                .mapped_to_0_360deg();
+            // Arrange in a horizontal frame, then rotate the symbol and fields
+            // together. Upright text beside a vertical part can block the next
+            // parallel branch even when both symbol bodies fit.
+            let vertical_series =
+                matches!(self.orientation, AnchorOrientation::Series) && outward.0 == 0;
+            tx.run(MoveSymbol {
+                symbol: self.symbol,
+                position: None,
+                rotation: Some(if vertical_series {
+                    rotation - Angle::DEG90
+                } else {
+                    rotation
+                }),
                 mirrored: None,
             })?;
-            let bounds = placed_symbol_rect(tx.project(), self.schematic, self.symbol, true)?;
-            // A row has no straight connection. Check its body here and
-            // let the wire router check the actual path around obstacles.
-            let corridor = if row.is_some() {
-                bounds
-            } else {
-                corridor(target_position, wanted, outward)
-            };
-            let blocked = target_body.intersects(&bounds)
-                || group_bounds.iter().any(|member| member.intersects(&bounds))
-                || obstacles
-                    .iter()
-                    .any(|obstacle| obstacle.intersects(&bounds) || obstacle.intersects(&corridor));
-            if blocked {
-                if step == 0 || step == self.max_steps {
-                    let mut ignored = pending.clone();
-                    ignored.insert(self.symbol);
-                    let mut named =
-                        named_obstacles(tx.project(), self.schematic, &ignored, &BTreeSet::new())?;
-                    named.retain(|(rect, _)| *rect != target_body);
-                    named.push((
-                        target_body,
-                        format!("{} body", target_name(tx, self.target.0)),
-                    ));
-                    for name in describe_blockers(&named, &[bounds, corridor]) {
-                        if !blockers.contains(&name) {
-                            blockers.push(name);
-                        }
+            arrange_symbol_fields(tx, self.schematic, self.symbol)?;
+            if vertical_series {
+                tx.run(MoveSymbol {
+                    symbol: self.symbol,
+                    position: None,
+                    rotation: Some(rotation),
+                    mirrored: None,
+                })?;
+            }
+            if matches!(self.orientation, AnchorOrientation::Across { .. }) {
+                fields_away_from(tx, self.schematic, self.symbol, outward)?;
+            }
+
+            for step in 0..=self.max_steps {
+                let distance = self.distance + grid * step as i64;
+                let wanted = Point::new(
+                    target_position.x + distance * outward.0,
+                    target_position.y + distance * outward.1,
+                );
+                let wanted = row.map_or(wanted, |delta| wanted + delta);
+                let (current, _) = self.facing_pin(tx)?;
+                let position = self.symbol_position(tx)? + (wanted - current);
+                tx.run(MoveSymbol {
+                    symbol: self.symbol,
+                    position: Some(position),
+                    rotation: None,
+                    mirrored: None,
+                })?;
+                let bounds = placed_symbol_rect(tx.project(), self.schematic, self.symbol, true)?;
+                // A row has no straight connection. Check its body here and
+                // let the wire router check the actual path around obstacles.
+                let corridor = if row.is_some() {
+                    bounds
+                } else {
+                    corridor(target_position, wanted, outward)
+                };
+                // The straight connection must not run over another pin of
+                // this part, e.g. the second pin on a tactile switch edge.
+                let own_pin = if row.is_some() {
+                    None
+                } else {
+                    self.other_pin_on(tx, target_position, wanted)?
+                };
+                if let Some(name) = &own_pin {
+                    own_pin_conflict = true;
+                    let note = format!("its own pin {name} on the connection");
+                    if !blockers.contains(&note) {
+                        blockers.push(note);
                     }
                 }
-                continue;
+                let blocked = own_pin.is_some()
+                    || target_body.intersects(&bounds)
+                    || group_bounds.iter().any(|member| member.intersects(&bounds))
+                    || obstacles.iter().any(|obstacle| {
+                        obstacle.intersects(&bounds) || obstacle.intersects(&corridor)
+                    });
+                if blocked {
+                    if step == 0 || step == self.max_steps {
+                        let mut ignored = pending.clone();
+                        ignored.insert(self.symbol);
+                        let mut named = named_obstacles(
+                            tx.project(),
+                            self.schematic,
+                            &ignored,
+                            &BTreeSet::new(),
+                        )?;
+                        named.retain(|(rect, _)| *rect != target_body);
+                        named.push((
+                            target_body,
+                            format!("{} body", target_name(tx, self.target.0)),
+                        ));
+                        for name in describe_blockers(&named, &[bounds, corridor]) {
+                            if !blockers.contains(&name) {
+                                blockers.push(name);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                return Ok(PinPlacement {
+                    position,
+                    rotation,
+                    distance,
+                    pin: wanted,
+                    target: target_position,
+                    removed_stub,
+                });
             }
-            return Ok(PinPlacement {
-                position,
-                rotation,
-                distance,
-                pin: wanted,
-                target: target_position,
-                removed_stub,
-            });
+            if !own_pin_conflict {
+                break;
+            }
         }
         let last = self.distance + grid * self.max_steps as i64;
         Err(Error::InvalidArgument(format!(
@@ -361,6 +403,38 @@ impl PlaceAtPin {
             .find(|pin| pin.uuid() == self.pin)
             .map(|pin| (pin.position(), pin.rotation()))
             .ok_or_else(|| Error::not_found("Pin", self.pin))
+    }
+
+    /// Name of a pin of the placed symbol other than the facing pin which
+    /// lies on the straight connection from `from` to `to`, ends included.
+    fn other_pin_on(&self, tx: &Transaction<'_>, from: Point, to: Point) -> Result<Option<String>> {
+        let segment = Rect::bounding([from, to]).unwrap_or(Rect { min: from, max: to });
+        let sheet = tx
+            .project()
+            .schematic(self.schematic)
+            .ok_or_else(|| Error::not_found("Schematic", self.schematic))?;
+        let symbol = sheet
+            .symbols()
+            .get(&self.symbol)
+            .ok_or_else(|| Error::not_found("Symbol", self.symbol))?;
+        Ok(symbol
+            .pins(tx.project().view())?
+            .into_iter()
+            .filter(|pin| pin.uuid() != self.pin)
+            .find(|pin| {
+                // Inclusive: a pin on the target pin end also touches.
+                let at = pin.position();
+                (segment.min.x..=segment.max.x).contains(&at.x)
+                    && (segment.min.y..=segment.max.y).contains(&at.y)
+            })
+            .map(|pin| {
+                let name = pin.name().to_string();
+                if name.is_empty() {
+                    pin.uuid().to_string()
+                } else {
+                    name
+                }
+            }))
     }
 
     fn symbol_position(&self, tx: &Transaction<'_>) -> Result<Point> {

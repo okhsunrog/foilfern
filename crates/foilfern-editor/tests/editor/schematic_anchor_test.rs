@@ -460,3 +460,73 @@ fn wire_group_escapes_both_pins_around_a_symbol_corner() {
     editor.undo().unwrap();
     assert!(editor.project().schematics()[0].net_segments().is_empty());
 }
+
+#[test]
+fn across_part_keeps_its_other_pins_off_the_connection() {
+    // The Demo Component has several pins on one edge, like a tactile
+    // switch. Hanging it across a wire must not put a second pin of that
+    // edge on the straight connection, on either side of the wire.
+    for side in [(0, 1), (0, -1)] {
+        let (_tmp, mut editor) = setup();
+        let schematic = editor.project().schematics()[0].id();
+        let demo = add_demo(&mut editor);
+        let r = add(&mut editor, lib::resistor(), lib::r0805(), mm(-50.8, 0.0));
+        // Pin 1 ends a column of pins, so the others can lie beyond it.
+        let (_, _, facing) = pin(editor.project(), &demo, "1");
+        let (target, _, target_pin) = pin(editor.project(), &r, "2");
+        let placed = editor
+            .execute(PlaceAtPin {
+                schematic,
+                symbol: demo.symbols[0],
+                pin: facing,
+                target: (r.symbols[0], target_pin),
+                distance: mm(7.62, 0.0).x,
+                max_steps: 12,
+                orientation: AnchorOrientation::Across { side },
+                group: Default::default(),
+            })
+            .unwrap_or_else(|e| panic!("side {side:?}: {e}"));
+        let (min_x, max_x) = (target.x.min(placed.pin.x), target.x.max(placed.pin.x));
+        let (min_y, max_y) = (target.y.min(placed.pin.y), target.y.max(placed.pin.y));
+        let sheet = &editor.project().schematics()[0];
+        for other in sheet.symbols()[&demo.symbols[0]]
+            .pins(editor.project().view())
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.uuid() != facing)
+        {
+            let at = other.position();
+            let on_connection = (min_x..=max_x).contains(&at.x) && (min_y..=max_y).contains(&at.y);
+            assert!(
+                !on_connection,
+                "side {side:?}: pin {} at {at:?}",
+                other.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn across_middle_pin_reports_its_own_pins_on_the_connection() {
+    // A pin between two pins of the same edge cannot hang across a wire.
+    let (_tmp, mut editor) = setup();
+    let schematic = editor.project().schematics()[0].id();
+    let demo = add_demo(&mut editor);
+    let r = add(&mut editor, lib::resistor(), lib::r0805(), mm(-50.8, 0.0));
+    let (_, _, facing) = pin(editor.project(), &demo, "2");
+    let (_, _, target_pin) = pin(editor.project(), &r, "2");
+    let error = editor
+        .execute(PlaceAtPin {
+            schematic,
+            symbol: demo.symbols[0],
+            pin: facing,
+            target: (r.symbols[0], target_pin),
+            distance: mm(7.62, 0.0).x,
+            max_steps: 4,
+            orientation: AnchorOrientation::Across { side: (0, 1) },
+            group: Default::default(),
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("its own pin"), "{error}");
+}

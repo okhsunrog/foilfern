@@ -3186,7 +3186,21 @@ reaches the fixed part only through labeled parts (for example CC
 resistors on a connector-only net) is labeled with `no_path`; a branch
 with no connection to any other part still rejects the document. New
 parts with a position are created before automatically placed ones, so
-automatic placement avoids the fixed symbol. Other inference errors, such as a
+automatic placement avoids the fixed symbol.
+
+Also since API 90, inferred banks of across parts at neighbouring pins of
+one symbol edge hang away from each other: each takes the side of the
+larger gap to the next anchored pin on that edge, in both reflections. An
+across part never leaves another of its pins on its straight connection;
+a part such as a tactile switch, with two pins on the facing edge, is
+mirrored when that moves the second pin beyond the end of the wire, and
+inferred banks place parts with more pins last. When an inferred wire
+group between pins cannot be drawn, those pins keep labeled stubs, the
+net is listed in `auto_layout.unwired_nets` with the routing error and a
+warning names it. New parts without an anchor (connectors and labeled
+fallbacks) do not block anchor placement; afterwards they move with their
+own stubs, a `no_clear_anchor` fallback to the free space nearest the pin
+its anchor targeted, the others to the first free row position. Other inference errors, such as a
 branch with no path to the fixed part, still reject the document.
 
 Before scoring a newly wired candidate, the planner can slide overlapping
