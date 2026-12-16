@@ -77,19 +77,34 @@ fn rows(lands: &mut [Land], space: i64) -> usize {
 fn placement(board: &Board) -> bool {
     board.net_segments().values().all(|seg| {
         seg.junctions().is_empty()
-            && seg
-                .traces()
-                .values()
-                .all(|trace| match (trace.p1(), trace.p2()) {
-                    (
-                        TraceAnchor::FootprintPad { device: a, .. },
-                        TraceAnchor::FootprintPad { device: b, .. },
-                    ) => a == b,
-                    (TraceAnchor::FootprintPad { .. }, TraceAnchor::Via(_))
-                    | (TraceAnchor::Via(_), TraceAnchor::FootprintPad { .. }) => true,
-                    _ => false,
-                })
+            && local_links(seg.traces().values().map(|trace| [trace.p1(), trace.p2()]))
     })
+}
+
+fn local_links(links: impl Iterator<Item = [TraceAnchor; 2]>) -> bool {
+    let mut owner = None;
+    for link in links {
+        let local = match link {
+            [
+                TraceAnchor::FootprintPad { device: a, .. },
+                TraceAnchor::FootprintPad { device: b, .. },
+            ] if a == b => a,
+            [
+                TraceAnchor::FootprintPad { device, .. },
+                TraceAnchor::Via(_),
+            ]
+            | [
+                TraceAnchor::Via(_),
+                TraceAnchor::FootprintPad { device, .. },
+            ] => device,
+            _ => return false,
+        };
+        // A shared via can itself be the connection between two parts.
+        if owner.replace(local).is_some_and(|id| id != local) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Restrict inference to USB data pairs. Generic P/N, rail, LED and
@@ -290,6 +305,27 @@ pub(super) fn configure(
 mod tests {
     use super::*;
     use foilfern_core::types::Uuid;
+    #[test]
+    fn sharing_a_via_between_packages_is_routed_copper() {
+        let pad = |device| TraceAnchor::FootprintPad {
+            device,
+            pad: Uuid::new_random(),
+        };
+        let first = Uuid::new_random();
+        let other = Uuid::new_random();
+        let via = TraceAnchor::Via(Uuid::new_random());
+        assert!(local_links(
+            [[pad(first), via], [via, pad(first)]].into_iter()
+        ));
+        assert!(!local_links(
+            [[via, pad(other)], [pad(first), via]].into_iter()
+        ));
+        assert!(!local_links([[pad(first), pad(other)]].into_iter()));
+        assert!(!local_links(
+            [[via, TraceAnchor::Via(Uuid::new_random())]].into_iter()
+        ));
+    }
+
     #[test]
     fn usb_detection_does_not_promote_supply_and_generic_pairs() {
         for (name, expected) in [

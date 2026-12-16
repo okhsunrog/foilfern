@@ -203,3 +203,41 @@ impl DeserializeObject for BoardZoneData {
         )?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Point;
+
+    #[test]
+    fn pad_permission_requires_the_exact_imported_zone() {
+        let mut rules = ZonePadPermissions::default();
+        let line = Path::line(
+            Point::from_nm(0, 0),
+            Point::from_nm(5, 5),
+            crate::types::Angle::DEG0,
+        );
+        let id = Uuid::new_random();
+        let zone = |uuid| {
+            BoardZoneData::new(
+                uuid,
+                BTreeSet::from([Layer::TOP_COPPER]),
+                ZoneRules::NO_COPPER,
+                line.clone(),
+                false,
+            )
+            .unwrap()
+        };
+        let mut z = zone(id);
+        rules.allow_pads(&z);
+        let copy: ZonePadPermissions =
+            serde_json::from_slice(&serde_json::to_vec(&rules).unwrap()).unwrap();
+        assert!(copy.permits_pads(&z));
+        assert!(!copy.permits_pads(&zone(Uuid::new_random())));
+        z.set_layers(BTreeSet::from([Layer::BOT_COPPER])).unwrap();
+        assert!(!copy.permits_pads(&z));
+        z = zone(id);
+        z.set_outline(line.translated(Point::from_nm(1, 0)));
+        assert!(!copy.permits_pads(&z));
+    }
+}
