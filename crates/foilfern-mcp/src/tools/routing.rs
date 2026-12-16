@@ -313,6 +313,8 @@ pub struct AutomaticArgs {
     /// Soft budget in milliseconds checked between trials (1–300000, default 120000).
     pub max_time_ms: Option<u64>,
     /// Number of candidate slots to reserve and clean solutions to seek (1–3, default 1).
+    /// With 2–3 a whole plane-free board also returns via/length tradeoffs
+    /// labeled in candidates[].tradeoff.
     pub keep: Option<usize>,
     /// Before routing, connect surface lands to inner pours. By default
     /// retry nets that lost connectivity in a previous trial. Whole board only.

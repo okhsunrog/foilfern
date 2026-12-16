@@ -149,6 +149,13 @@ pub struct ComparisonEntry {
     pub thermal_relief: Option<relief::Review>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_path: Option<crate::commands::ReturnPathSummary>,
+    /// Exceeds the automatic detour budget; kept only as an alternative.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub excessive_detour: bool,
+    /// Roles among comparable automatic alternatives (`keep` above one):
+    /// `fewest_vias`, `shortest` or `balanced`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tradeoff: Vec<&'static str>,
 }
 
 impl ComparisonEntry {
@@ -165,6 +172,28 @@ impl ComparisonEntry {
                 .count()
     }
 
+    /// Everything in the rank except the via and detour tradeoff.
+    fn quality(&self) -> impl Ord + '_ {
+        (
+            !self.acceptable,
+            self.new_error_count,
+            self.non_connectivity_errors,
+            (self.regressed_nets, self.thermal_risks()),
+            self.critical_unrouted,
+            self.selected_unrouted,
+            self.after.unrouted,
+            self.unmet_preferences(),
+            self.new_warnings,
+            self.return_path
+                .as_ref()
+                .map(|r| (r.penalty_nm, r.total_nm)),
+        )
+    }
+
+    fn length(&self) -> f64 {
+        self.trace_length_mm.unwrap_or(f64::INFINITY)
+    }
+
     fn rank(&self) -> impl Ord + '_ {
         (
             !self.acceptable,
@@ -179,9 +208,78 @@ impl ComparisonEntry {
             self.return_path
                 .as_ref()
                 .map(|r| (r.penalty_nm, r.total_nm)),
+            self.excessive_detour,
             self.vias,
         )
     }
+}
+
+/// Keep the ranked best candidate plus the extremes of the via/length
+/// tradeoff among candidates of equal quality, then label their roles.
+/// `candidates` is sorted by rank.
+fn select_tradeoffs(candidates: &mut Vec<(RoutingCandidate, ComparisonEntry)>, keep: usize) {
+    if candidates.is_empty() {
+        return;
+    }
+    let comparable: Vec<usize> = (0..candidates.len())
+        .filter(|&i| candidates[i].1.quality() == candidates[0].1.quality())
+        .collect();
+    let by = |key: &dyn Fn(&ComparisonEntry) -> (usize, f64)| {
+        comparable.iter().copied().min_by(|&a, &b| {
+            let (ka, kb) = (key(&candidates[a].1), key(&candidates[b].1));
+            ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
+        })
+    };
+    let fewest = by(&|e| (e.vias, e.length()));
+    let shortest = by(&|e| (0, e.length()));
+    // Another comparable candidate is at least as good in both measures.
+    let dominated: Vec<bool> = (0..candidates.len())
+        .map(|i| {
+            let a = &candidates[i].1;
+            comparable.iter().any(|&j| {
+                let b = &candidates[j].1;
+                j != i
+                    && b.vias <= a.vias
+                    && b.length() <= a.length()
+                    && (b.vias < a.vias || b.length() < a.length())
+            })
+        })
+        .collect();
+    let mut chosen = vec![0];
+    for index in [shortest, fewest].into_iter().flatten() {
+        if chosen.len() < keep && !chosen.contains(&index) {
+            chosen.push(index);
+        }
+    }
+    let (front, rest): (Vec<usize>, Vec<usize>) =
+        comparable.iter().copied().partition(|&i| !dominated[i]);
+    for index in front.into_iter().chain(rest).chain(0..candidates.len()) {
+        if chosen.len() < keep && !chosen.contains(&index) {
+            chosen.push(index);
+        }
+    }
+    let mut kept = Vec::with_capacity(chosen.len());
+    let mut slots: Vec<_> = std::mem::take(candidates).into_iter().map(Some).collect();
+    for &index in &chosen {
+        let (candidate, mut entry) = slots[index].take().expect("indices are distinct");
+        if comparable.contains(&index) {
+            if Some(index) == fewest {
+                entry.tradeoff.push("fewest_vias");
+            }
+            if Some(index) == shortest {
+                entry.tradeoff.push("shortest");
+            }
+            if entry.tradeoff.is_empty() {
+                entry.tradeoff.push(if dominated[index] {
+                    "dominated"
+                } else {
+                    "balanced"
+                });
+            }
+        }
+        kept.push((candidate, entry));
+    }
+    *candidates = kept;
 }
 
 impl RoutingService {
@@ -254,6 +352,7 @@ impl RoutingService {
                 entry.acceptable
                     && entry.regressed_nets == 0
                     && entry.thermal_risks() == 0
+                    && !entry.excessive_detour
                     && (trials.automatic.is_none() || entry.after.unrouted < trials.before.unrouted)
             })
             .map(|entry| entry.candidate);
@@ -400,7 +499,9 @@ impl RoutingComparisonJob {
                 .transpose()?;
             let candidate = trial.freeze(board, details, before.clone(), after)?;
             let info = candidate.info();
-            let entry = ComparisonEntry {
+            let mut entry = ComparisonEntry {
+                excessive_detour: false,
+                tradeoff: Vec::new(),
                 rule_adjustments: match &info.details {
                     RoutingCandidateDetails::Builtin { routing, .. } => {
                         routing.rule_adjustments.clone()
@@ -434,14 +535,17 @@ impl RoutingComparisonJob {
                 trace_preferences,
             };
             let retain = if let (Some(search), Some(added)) = (&mut automatic, added) {
-                search.record(
+                let within_budget = search.record(
                     &mut requests,
                     &entry,
                     info,
                     added,
                     trial_start.elapsed(),
                     search.selected_gaps(&before),
-                )
+                );
+                entry.excessive_detour = !within_budget;
+                // Several slots also show longer alternatives, never recommended.
+                within_budget || keep > 1
             } else {
                 true
             };
@@ -456,10 +560,15 @@ impl RoutingComparisonJob {
                         .total_cmp(&b.trace_length_mm.unwrap_or(f64::INFINITY))
                 })
             });
-            candidates.truncate(keep);
+            if automatic.is_none() || keep == 1 {
+                candidates.truncate(keep);
+            }
             if automatic.as_ref().is_some_and(Search::stopped) {
                 break;
             }
+        }
+        if automatic.is_some() && keep > 1 {
+            select_tradeoffs(&mut candidates, keep);
         }
         Ok(RoutingTrials {
             automatic: automatic.map(Search::report),

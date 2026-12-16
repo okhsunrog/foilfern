@@ -1550,6 +1550,43 @@ fn automatic_comparison_samples_fewer_vias_within_the_detour_budget() {
         }
         assert!(data["recommended"].is_string());
     }
+
+    // Several slots return labeled alternatives of the via/length tradeoff.
+    let job = routing::prepare_comparison_job(
+        &session,
+        serde_json::from_value(json!({
+            "options":{"trace_width":0.2,"grid_pitch":0.2,"via_size":0.6,"via_drill":0.3},
+            "automatic":{"keep":3,"max_trials":8}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let data = routing::finish_comparison(&mut session, routing::run_comparison_job(job).unwrap())
+        .unwrap()
+        .result;
+    let attempts = data["automatic"]["attempts"].as_array().unwrap();
+    assert_eq!(attempts[1]["order"], "constrained_first", "{attempts:?}");
+    let candidates = data["candidates"].as_array().unwrap();
+    assert!((2..=3).contains(&candidates.len()), "{data}");
+    assert_eq!(candidates[0]["candidate"], data["recommended"]);
+    assert!(candidates[0].get("excessive_detour").is_none());
+    let role = |name: &str| {
+        candidates
+            .iter()
+            .find(|c| c["tradeoff"].as_array().unwrap().iter().any(|r| r == name))
+            .unwrap_or_else(|| panic!("no {name} candidate in {data}"))
+    };
+    let length = |c: &Value| c["trace_length_mm"].as_f64().unwrap();
+    let vias = |c: &Value| c["vias"].as_u64().unwrap();
+    let shortest = role("shortest");
+    let fewest = role("fewest_vias");
+    assert!(candidates.iter().all(|c| length(shortest) <= length(c)));
+    assert!(candidates.iter().all(|c| vias(fewest) <= vias(c)));
+    assert!(
+        candidates
+            .iter()
+            .all(|c| !c["tradeoff"].as_array().unwrap().is_empty())
+    );
     assert_eq!(board(&session), before);
 }
 

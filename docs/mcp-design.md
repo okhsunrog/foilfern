@@ -2404,10 +2404,22 @@ layer changes once a clean solution still has new vias. The steps are `constrain
 the price, then `shortest_first` and `constrained_first` at four times
 it, each with `optimize_vias`. Each step is measured against the first
 clean solution and its price with the same detour rule. Steps stop at
-`max_trials`, the time limit, a solution without new vias, `keep` above
-one, a net selection or pair preferences. Ranking then prefers the fewest
-vias among retained candidates, so check `automatic.attempts` for the
-length each step added.
+`max_trials`, the time limit, a solution without new vias, a net
+selection or pair preferences. Ranking then prefers the fewest vias among
+retained candidates, so check `automatic.attempts` for the length each
+step added.
+
+With `keep` of two or three (API 89) the steps start right after the
+first clean solution, before other strategies. A step beyond the detour
+budget is kept as an alternative with `excessive_detour: true` and is
+never recommended. The result keeps the ranked best candidate first, then
+the shortest and the fewest-via candidates of the same quality (equal
+checks, opens, preferences and warnings), then other nondominated ones,
+then the rest by rank. Each candidate of that quality lists its roles in
+`tradeoff`: `fewest_vias`, `shortest`, `balanced` (neither, but not
+beaten in both measures) or `dominated` (another candidate is at least as
+short with no more vias). Choose among them with `routing_preview` or
+`routing_apply` according to the board's purpose.
 
 `automatic.stop_reason` reports `target_reached`, `no_selected_gaps`,
 `trial_limit`, `time_limit` or `exhausted`. Each retained candidate's

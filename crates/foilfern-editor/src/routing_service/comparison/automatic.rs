@@ -851,6 +851,14 @@ impl Search {
             {
                 requests.insert(count, retry);
             }
+            // With several slots the tradeoff alternatives come before
+            // further clean solutions from other strategies.
+            if self.options.keep > 1
+                && complete
+                && let Some(next) = self.via_ladder(requests)
+            {
+                requests.insert(count, next);
+            }
             None
         };
         !excessive_detour
@@ -868,7 +876,6 @@ impl Search {
             (RoutingOrder::ConstrainedFirst, 4),
         ];
         if !self.adaptive
-            || self.options.keep != 1
             || self.selected.is_some()
             || self.attempts.len() >= self.options.max_trials
             || !self.has_time()
