@@ -51,7 +51,38 @@ def copy_rules(source, target):
             shutil.copyfile(rules, target.with_suffix(suffix))
 
 
-def placement(source, output, *, retain_pours=False):
+def pad_vias(board, selectors):
+    """Match only existing same-net through drills by center on a named land."""
+    pads = {}
+    for footprint in board.GetFootprints():
+        for pad in footprint.Pads():
+            key = f"{footprint.GetReference()}.{pad.GetNumber()}"
+            if key in selectors:
+                require(key not in pads, f"Ambiguous pad {key}")
+                require(pad.GetNetCode() > 0, f"Unconnected pad {key}")
+                require(pad.GetAttribute() == pcb.PAD_ATTRIB_SMD, f"Expected SMD pad {key}")
+                pads[key] = pad
+    for key in selectors:
+        require(key in pads, f"Pad not present on board: {key}")
+    found = set()
+    matched = set()
+    for via in board.GetTracks():
+        if not isinstance(via, pcb.PCB_VIA):
+            continue
+        for key, pad in pads.items():
+            if pad.GetNetCode() != via.GetNetCode() or not pad.HitTest(via.GetPosition()):
+                continue
+            require(
+                via.GetViaType() == pcb.VIATYPE_THROUGH,
+                f"Only through vias are supported on {key}",
+            )
+            matched.add(key)
+            found.add(via.m_Uuid.AsString())
+    require(matched == set(selectors), "A selected pad has no matching through via")
+    return found
+
+
+def placement(source, output, *, retain_pours=False, keep_pad_vias=()):
     original = output / "control.kicad_pcb"
     shutil.copyfile(source, original)
     copy_rules(source, original)
@@ -60,8 +91,10 @@ def placement(source, output, *, retain_pours=False):
         zone = board.GetArea(index)
         if not retain_pours and zone.IsOnCopperLayer() and not zone.GetIsRuleArea():
             board.Delete(zone)
+    fixed = pad_vias(board, keep_pad_vias) if keep_pad_vias else set()
     for track in list(board.GetTracks()):
-        board.Delete(track)
+        if track.m_Uuid.AsString() not in fixed:
+            board.Delete(track)
     path = output / "placement.kicad_pcb"
     pcb.SaveBoard(str(path), board)
     copy_rules(source, path)
@@ -180,9 +213,11 @@ def copper(items):
     return counts
 
 
-def replay(source, target, saved, *, retain_pours=False):
+def replay(source, target, saved, *, retain_pours=False, keep_pad_vias=()):
     board = pcb.LoadBoard(str(source))
-    require(not list(board.GetTracks()), "Source still contains tracks or vias")
+    fixed = pad_vias(board, keep_pad_vias) if keep_pad_vias else set()
+    require(len(board.GetTracks()) == len(fixed), "Unexpected tracks or vias on input")
+    remaining = copper(board.GetTracks())
     require(
         retain_pours or not any(
             z.IsOnCopperLayer() and not z.GetIsRuleArea()
@@ -220,7 +255,12 @@ def replay(source, target, saved, *, retain_pours=False):
         via.SetDrill(round(item["effective_drill"] * 1e6))
         via.SetLayerPair(pcb.F_Cu, pcb.B_Cu)
         via.SetNetCode(codes[item["net"]])
-        board.Add(via)
+        key = next(iter(copper([via])))
+        if remaining[key]:
+            remaining[key] -= 1
+        else:
+            board.Add(via)
+    require(not +remaining, "Native routing changed a fixed through via")
     expected = copper(board.GetTracks())
     pcb.SaveBoard(str(target), board)
     copy_rules(source, target)
@@ -425,7 +465,7 @@ def check_pairs(pairs, saved):
         )
 
 
-def route(exe, placement_path, request, *, retain_pours=False):
+def route(exe, placement_path, request, *, retain_pours=False, keep_pad_vias=()):
     root = placement_path.parent
     args = [exe, "--workspace", root / "workspace"]
 
@@ -438,13 +478,14 @@ def route(exe, placement_path, request, *, retain_pours=False):
 
     build = invoke("server_info")["result"]["build"]
     require(build["cargo_profile"] == "release", "Build the release binary first")
+    mode = "reroute" if retain_pours else "placement"
     created = invoke(
         "project_create",
         {
             "name": "Trial",
             "directory": str(root / "native"),
             "kicad_board": str(placement_path),
-            "kicad_routing": "reroute" if retain_pours else "placement",
+            "kicad_routing": "preserve" if keep_pad_vias else mode,
             "create_board": False,
         },
         flags=["--save"],
@@ -512,6 +553,13 @@ def main():
         action="store_true",
         help="Keep copper zones, remove tracks and vias, inherit net-class widths",
     )
+    parser.add_argument(
+        "--keep-pad-vias",
+        action="append",
+        default=[],
+        metavar="REF.PAD",
+        help="Retain existing same-net through vias centered inside this SMD pad. Repeat for more pads.",
+    )
     flags = parser.parse_args()
     source = flags.board.resolve(strict=True)
     require(source.suffix == ".kicad_pcb", "Supply the KiCad board file")
@@ -525,7 +573,8 @@ def main():
         version == pcb.GetBuildVersion(),
         "Use the same KiCad version for pcbnew and kicad-cli",
     )
-    placed = placement(source, root, retain_pours=flags.retain_pours)
+    geometry = dict(retain_pours=flags.retain_pours, keep_pad_vias=flags.keep_pad_vias)
+    placed = placement(source, root, **geometry)
     start, before = verify(cli, placed)
     request = (
         json.loads(flags.request.read_text())
@@ -533,14 +582,16 @@ def main():
         else request_for(placed, retain_pours=flags.retain_pours)
     )
     saved, report = route(
-        flags.mcp.resolve(strict=True), placed, request, retain_pours=flags.retain_pours
+        flags.mcp.resolve(strict=True), placed, request, **geometry
     )
     target = root / "routed.kicad_pcb"
-    vias, length = replay(placed, target, saved, retain_pours=flags.retain_pours)
+    vias, length = replay(placed, target, saved, **geometry)
     left, after = verify(cli, target)
     report.update(
         kicad=version,
         retained_pours=flags.retain_pours,
+        retained_pad_vias=flags.keep_pad_vias,
+        input_vias=measure(placed)[0],
         unconnected_before=start,
         unconnected_after=left,
         vias=vias,

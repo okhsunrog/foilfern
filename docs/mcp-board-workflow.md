@@ -343,7 +343,12 @@ reports new violations, opens, length and vias. By default this test
 removes copper pours and uses the Default class dimensions. Add
 `--retain-pours` to remove only tracks and vias, inherit net-class
 widths and check the new copper against the original refilled zones.
-A supplied request selects its own options in both modes. With `--request FILE`,
+Use `--keep-pad-vias U1.33` to retain existing same-net through vias
+whose centers lie on that SMD pad. Repeat for other lands. This preserves
+the existing holes with no other tracks, uses native pad contacts and
+checks the retained net, position and dimensions on readback. The report
+separates input via count from total vias. A supplied request selects its
+own options in both modes. With `--request FILE`,
 it checks paired lengths, skew and layer against the reopened tracks.
 Pass `--freerouting PATH` for the same placement. A Freerouting timeout
 retains the native results, reports `status: "timeout"` and exits with
