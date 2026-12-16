@@ -1899,6 +1899,8 @@ that net early access to internal planes, before routing the signals
 that might split surface fills. `automatic.plane_fanout:true` tries this
 on every trial for inner plane nets. It requires a whole-board search
 and a nonzero refill budget. Set it to false to disable early connections.
+An inferred strategy without a data pair may use a remaining trial for
+via cleanup. It retains the original result for comparison after refill.
 See `initial_plane_taps` in the attempt and the preview's `refill` report
 for the count when used.
 

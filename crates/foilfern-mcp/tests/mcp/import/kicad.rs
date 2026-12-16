@@ -1243,6 +1243,71 @@ fn reroute_thermal_keeps_only_complete_same_land_arrays_and_no_old_tracks() {
 }
 
 #[test]
+fn automatic_plane_launch_clears_the_row_and_remains_after_via_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("fingers.kicad_pcb");
+    let source = r#"(kicad_pcb (version 20260206)
+        (general (thickness 1.6))
+        (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal))
+        (gr_rect (start 0 0) (end 18 12) (layer "Edge.Cuts"))
+        (zone (net "GND") (layer "In1.Cu") (connect_pads yes (clearance 0.3)) (min_thickness 0.2)
+          (polygon (pts (xy 0 0) (xy 18 0) (xy 18 12) (xy 0 12))))
+        (footprint "Test:J" (layer "F.Cu") (at 4 5) (attr smd)
+          (property "Reference" "J1" (at 0 3 0) (layer "F.SilkS") (effects (font (size 1 1))))
+          (pad "1" smd rect (at 0 0) (size 0.3 1.9) (layers "F.Cu" "F.Mask") (net "A"))
+          (pad "2" smd rect (at 0.5 0) (size 0.3 1.9) (layers "F.Cu" "F.Mask") (net "GND"))
+          (pad "3" smd rect (at 1.0 0) (size 0.3 1.9) (layers "F.Cu" "F.Mask") (net "B"))
+          (pad "4" smd rect (at 1.5 0) (size 0.3 1.9) (layers "F.Cu" "F.Mask") (net "C"))
+          (pad "5" thru_hole circle (at 10 0) (size 1.5 1.5) (drill 0.5) (layers "*.Cu" "*.Mask") (net "GND"))))"#;
+    fs::write(&pcb, source).unwrap();
+    let pro = json!({"net_settings":{"classes":[
+        {"name":"Default","clearance":0.127,"track_width":0.3,"via_drill":0.2,"via_diameter":0.42},
+        {"name":"Power","clearance":0.127,"track_width":0.5,"via_drill":0.2,"via_diameter":0.42}],
+        "netclass_patterns":[{"netclass":"Power","pattern":"GND"}]},
+        "board":{"design_settings":{"rules":{"min_track_width":0.127,"min_via_annular_width":0.1,"min_clearance":0.127}}}});
+    fs::write(pcb.with_extension("kicad_pro"), pro.to_string()).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "fingers",
+        json!({"kicad_board":pcb,"kicad_routing":"reroute_thermal"}),
+    )
+    .unwrap();
+    reopen(&mut session, path.clone());
+    let initial = board(&session);
+    let job = routing::prepare_comparison_job(
+        &session,
+        serde_json::from_value(json!({"automatic":{"max_trials":2}})).unwrap(),
+    )
+    .unwrap();
+    let data = routing::finish_comparison(&mut session, routing::run_comparison_job(job).unwrap())
+        .unwrap()
+        .result;
+    let attempts = data["automatic"]["attempts"].as_array().unwrap();
+    assert_eq!(data["automatic"]["inferred"]["max_neck_length_mm"], 1.337);
+    assert_eq!(attempts.len(), 2, "{data}");
+    assert_eq!(attempts[0]["optimize_vias"], false);
+    assert_eq!(attempts[1]["optimize_vias"], true);
+    for a in attempts {
+        assert_eq!(a["initial_plane_taps"], 1);
+        assert_eq!(a["unrouted"], 0);
+        assert_eq!(a["new_errors"], 0);
+    }
+    assert_eq!(board(&session), initial);
+    routing::routing_apply(
+        &mut session,
+        serde_json::from_value(json!({"candidate":data["recommended"]})).unwrap(),
+    )
+    .unwrap();
+    reopen(&mut session, path);
+    let saved = board(&session);
+    assert_eq!(saved["air_wires"], json!([]));
+    assert_eq!(saved["vias"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["traces"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["traces"][0]["width"], 0.375);
+    assert_eq!(saved["traces"][0]["net"], "GND");
+}
+
+#[test]
 fn retained_surface_pours_probe_only_enabled_thermal_contacts() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("surface.kicad_pcb");

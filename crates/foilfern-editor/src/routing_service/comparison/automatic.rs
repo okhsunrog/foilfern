@@ -627,7 +627,10 @@ impl Search {
         }
         let selected_unrouted = entry.selected_unrouted.unwrap_or(entry.after.unrouted);
         let unmet_preferences = entry.unmet_preferences();
-        let can_optimize = self.inferred.is_none()
+        // Preserve the alternative with direct plane access. A second
+        // pass can recover ground around the taps by shortening signals.
+        // Leave the inferred pair and its checked breakouts intact.
+        let can_optimize = (self.inferred.is_none() || request.pair_preferences.is_empty())
             && request.optimize_vias.is_none()
             && self.options.keep == 1
             && added.vias > 0
