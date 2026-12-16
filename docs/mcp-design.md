@@ -1936,6 +1936,13 @@ finished fills and return paths after routing.
 
 #### Widen a path after a narrow escape
 
+The builtin `neck_down` option takes `width` and `max_length` in mm.
+After searching, Foilfern tries the nominal width on each reduced pad
+launch and then the default track width if it lies between the two.
+This pass checks existing and newly routed copper, leaves device positions
+and centerlines alone, and skips scoped regions and paired lanes. Review
+`routing.trace_width_profile` for the reductions that remain.
+
 Each explicit trace may specify `segment_widths` in mm, ordered from
 `from` to `to`. Give one width for each segment, including the last one
 to the endpoint. This works in the copper template for placement trials too.

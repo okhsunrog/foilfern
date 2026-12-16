@@ -463,7 +463,8 @@ via count and total trace length, retains exact candidates, and recommends a
 candidate without applying it. See [routing_compare](mcp-design.md#reviewed-builtin-routing).
 
 The optional `neck_down` rule lets a short pad escape use a smaller width
-before joining a full-width grid path. The preview reports the reduced
+before joining a full-width grid path. Final cleanup restores a wider
+launch where the finished geometry permits it. The preview reports the reduced
 segments and lengths by net. See [the mixed-width STM32 replay](mcp-routing-reliability.md#short-pad-escapes-on-a-wide-net).
 
 The opt-in congestion history records contested grid tiles after successful

@@ -24,6 +24,7 @@ use crate::search::{DirFactors, NEUTRAL, Query, STEP, Search, SearchFailure, TUR
 
 mod aperture;
 mod taps;
+mod width;
 pub use taps::{FilledRegion, PlaneTap, TapLead, plane_taps};
 mod directed;
 mod local_via;
@@ -2270,6 +2271,9 @@ impl<'p> Router<'p> {
         }
         if !cancelled && problem.rules.negotiated {
             self.straighten_launches(stop);
+        }
+        if !cancelled {
+            self.restore_widths(stop);
         }
         self.verify_all(&mut failures);
         (self.into_result(&failures, cancelled), cancelled)
