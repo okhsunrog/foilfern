@@ -4541,6 +4541,75 @@ fn automatic_comparison_respects_explicit_costs_switches_and_retention() {
 }
 
 #[test]
+fn candidates_name_connections_left_open_by_the_final_plane_fill() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut session, _) = plane_crossing_session(temp.path());
+    // Routing B on the bottom layer cuts the strip pour of A.
+    let out = routing::routing_prepare(
+        &mut session,
+        args(json!({"nets":["B"],"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2})),
+    )
+    .unwrap();
+    let open = out.result["validation"]["open_connections"]
+        .as_array()
+        .unwrap();
+    let a = open
+        .iter()
+        .find(|net| net["name"] == "A")
+        .unwrap_or_else(|| panic!("{open:?}"));
+    assert!(a["after"].as_u64().unwrap() > 0);
+    let gap = &a["air_wires"][0];
+    for end in ["from_name", "to_name"] {
+        let name = gap[end].as_str().unwrap();
+        assert!(name == "via" || name.starts_with('R'), "{gap}");
+    }
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.contains("stay open after the final plane fill") && w.contains("A ")),
+        "{:?}",
+        out.warnings
+    );
+    // The selected net reports the air wires of the frozen copper.
+    let remaining = out.result["routing"]["remaining_air_wires"]
+        .as_array()
+        .unwrap();
+    assert!(
+        remaining.iter().all(|w| w["net_name"] == "B"),
+        "{remaining:?}"
+    );
+    assert_eq!(
+        remaining.len() as u64,
+        open.iter()
+            .filter(|n| n["name"] == "B")
+            .map(|n| n["after"].as_u64().unwrap())
+            .sum::<u64>()
+    );
+
+    let job = routing::prepare_comparison_job(
+        &session,
+        args(
+            json!({"options":{"nets":["B"],"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2},
+            "automatic":{"max_trials":1}}),
+        ),
+    )
+    .unwrap();
+    let compared =
+        routing::finish_comparison(&mut session, routing::run_comparison_job(job).unwrap())
+            .unwrap()
+            .result;
+    let row = &compared["candidates"][0];
+    assert!(
+        row["open_connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["name"] == "A"),
+        "{row}"
+    );
+}
+
+#[test]
 fn automatic_comparison_checks_filled_planes_without_authorizing_other_nets() {
     let temp = tempfile::tempdir().unwrap();
     let (mut session, _) = plane_crossing_session(temp.path());

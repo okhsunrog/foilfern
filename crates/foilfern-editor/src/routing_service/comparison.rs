@@ -149,6 +149,9 @@ pub struct ComparisonEntry {
     pub thermal_relief: Option<relief::Review>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_path: Option<crate::commands::ReturnPathSummary>,
+    /// Nets still open after the final plane fill, with sampled connections.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub open_connections: Vec<crate::routing_validation::RoutingRegression>,
     /// Exceeds the automatic detour budget; kept only as an alternative.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub excessive_detour: bool,
@@ -500,6 +503,7 @@ impl RoutingComparisonJob {
             let candidate = trial.freeze(board, details, before.clone(), after)?;
             let info = candidate.info();
             let mut entry = ComparisonEntry {
+                open_connections: info.validation.open_connections.clone(),
                 excessive_detour: false,
                 tradeoff: Vec::new(),
                 rule_adjustments: match &info.details {

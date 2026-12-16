@@ -222,7 +222,7 @@ pub struct RoutingSnapshot {
     errors: BTreeMap<String, RoutingError>,
     warnings: BTreeMap<String, RoutingDrcFinding>,
     unrouted_by_net: BTreeMap<NetSignalId, usize>,
-    unrouted_examples: BTreeMap<NetSignalId, (String, Vec<AirWire>)>,
+    unrouted_examples: BTreeMap<NetSignalId, (String, Vec<RoutingGap>)>,
     signals: BTreeMap<(ComponentInstanceId, Uuid), Option<NetSignalId>>,
     nets: BTreeSet<NetSignalId>,
 }
@@ -237,6 +237,48 @@ pub struct RoutingGap {
     pub to: TraceAnchor,
     pub from_mm: (f64, f64),
     pub to_mm: (f64, f64),
+    /// Device pad as `designator.pad`, or `via`, `junction` or `pad`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to_name: String,
+}
+
+fn anchor_name(p: &foilfern_core::project::Project, board: BoardId, anchor: TraceAnchor) -> String {
+    match anchor {
+        TraceAnchor::Via(_) => "via".to_owned(),
+        TraceAnchor::Junction(_) => "junction".to_owned(),
+        TraceAnchor::Pad(_) => "pad".to_owned(),
+        TraceAnchor::FootprintPad { device, pad } => {
+            let component = ComponentInstanceId(device);
+            let designator = p
+                .circuit()
+                .component_instance(component)
+                .map_or_else(|| "?".to_owned(), |c| c.name().as_str().to_owned());
+            let pad_name = p
+                .board(board)
+                .and_then(|b| b.device(component))
+                .and_then(|d| d.pads(p.library(), p.circuit()).ok())
+                .and_then(|pads| {
+                    pads.into_iter()
+                        .find(|view| view.uuid() == pad)
+                        .and_then(|view| view.package_pad().map(|pp| pp.name().as_str().to_owned()))
+                })
+                .unwrap_or_else(|| "?".to_owned());
+            format!("{designator}.{pad_name}")
+        }
+    }
+}
+
+fn gap(p: &foilfern_core::project::Project, board: BoardId, wire: &AirWire) -> RoutingGap {
+    RoutingGap {
+        from: wire.p1(),
+        to: wire.p2(),
+        from_mm: wire.p1_position().to_mm(),
+        to_mm: wire.p2_position().to_mm(),
+        from_name: anchor_name(p, board, wire.p1()),
+        to_name: anchor_name(p, board, wire.p2()),
+    }
 }
 
 /// Name, counts and sampled locations for a regressed net.
@@ -332,6 +374,10 @@ pub struct RoutingValidation {
     pub new_warning_count: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new_warnings: Vec<RoutingDrcFinding>,
+    /// Every net still open after the final plane fill (up to 20 nets with
+    /// 8 sampled connections each), whether or not it regressed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_connections: Vec<RoutingRegression>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub board_requirements_before: Vec<Finding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -511,7 +557,7 @@ fn capture_state(
                     wires
                         .iter()
                         .take(MAX_REGRESSION_CONNECTIONS)
-                        .cloned()
+                        .map(|wire| gap(p, board, wire))
                         .collect(),
                 ),
             ))
@@ -587,16 +633,20 @@ impl RoutingValidation {
                     name: name.clone(),
                     before: before.unrouted_by_net.get(id).copied().unwrap_or(0),
                     after: after.unrouted_by_net[id],
-                    air_wires: wires
-                        .iter()
-                        .map(|wire| RoutingGap {
-                            from: wire.p1(),
-                            to: wire.p2(),
-                            from_mm: wire.p1_position().to_mm(),
-                            to_mm: wire.p2_position().to_mm(),
-                        })
-                        .collect(),
+                    air_wires: wires.clone(),
                 })
+            })
+            .collect();
+        let open_connections = after
+            .unrouted_examples
+            .iter()
+            .take(MAX_REGRESSION_NETS)
+            .map(|(id, (name, wires))| RoutingRegression {
+                net: *id,
+                name: name.clone(),
+                before: before.unrouted_by_net.get(id).copied().unwrap_or(0),
+                after: after.unrouted_by_net[id],
+                air_wires: wires.clone(),
             })
             .collect();
         let unrouted_improvements: Vec<_> = before
@@ -652,6 +702,7 @@ impl RoutingValidation {
             unrouted_improvements,
             unrouted_regressions,
             unrouted_regression_details,
+            open_connections,
             resolved_error_count,
             new_errors: new_errors.into_iter().take(50).collect(),
             new_warning_count,

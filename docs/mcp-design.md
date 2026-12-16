@@ -1517,7 +1517,16 @@ or `via_size` raised to a rule minimum, with `requested`, `base_nm`,
 `effective_nm`, the DRC `rule` and its `rule_nm`, and each entry adds a
 warning in mm that names the `design_rules_set` parameter. Comparison
 candidates carry the same list. Net-class values remain per net in
-`routing_diagnose`. It captures an isolated native snapshot, releases
+`routing_diagnose`.
+
+Since API 90 every candidate reports `validation.open_connections`, the
+nets still open after the final plane fill (up to 20 nets, 8 sampled
+connections each with `from_name` and `to_name` such as `U1.4` or `via`),
+whether or not they regressed. Comparison rows repeat it as
+`open_connections`, and a warning names the first three. For builtin
+candidates `routing.remaining_air_wires` is recomputed on the frozen
+copper for the requested nets (all nets for a whole-board request);
+connections opened only by the fill have reason `plane_refill`. It captures an isolated native snapshot, releases
 the host locks, runs builtin search and before/after DRC, and retains the exact
 mutation candidate only if its source project session and revision still match.
 It does not edit the live board or its revision, dirty state, undo/redo or files.

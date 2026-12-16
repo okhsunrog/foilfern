@@ -964,9 +964,11 @@ pub fn finish_comparison(session: &mut Session, trials: RoutingTrials) -> ToolRe
     }
     if let Some(entry) = recommended {
         if entry.after.unrouted > 0 {
-            output = output
-                .partial()
-                .warn("Recommended candidate leaves open connections.");
+            output = output.partial().warn(format!(
+                "Recommended candidate leaves open connections. {}",
+                open_connection_summary(&entry.open_connections)
+                    .unwrap_or_else(|| "See candidates[].open_connections.".to_owned())
+            ));
         }
     } else if comparison.automatic.is_some() {
         output = output
@@ -1015,6 +1017,29 @@ fn rule_adjustment_warnings(adjustments: &[RuleAdjustment]) -> Vec<String> {
         .collect()
 }
 
+/// Names up to three open connections, e.g. `GND U1.15-C3.2`.
+fn open_connection_summary(
+    open: &[foilfern_editor::routing_validation::RoutingRegression],
+) -> Option<String> {
+    let total: usize = open.iter().map(|net| net.after).sum();
+    let named: Vec<String> = open
+        .iter()
+        .flat_map(|net| {
+            net.air_wires
+                .iter()
+                .map(move |gap| format!("{} {}-{}", net.name, gap.from_name, gap.to_name))
+        })
+        .take(3)
+        .collect();
+    (total > 0).then(|| {
+        format!(
+            "{total} connection(s) stay open after the final plane fill: {}{}. See validation.open_connections.",
+            named.join(", "),
+            if total > named.len() { ", ..." } else { "" }
+        )
+    })
+}
+
 fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<ToolOutput> {
     let mut out = ToolOutput::new(summary, info)?;
     if let RoutingCandidateDetails::Builtin { routing, .. } = &info.details {
@@ -1050,6 +1075,9 @@ fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<To
     }
     if !info.validation.acceptable || info.validation.after.unrouted > 0 {
         out = out.partial();
+    }
+    if let Some(open) = open_connection_summary(&info.validation.open_connections) {
+        out = out.warn(open);
     }
     if !info.validation.acceptable {
         out = out.warn(

@@ -468,6 +468,27 @@ courtyards of selected components on all copper layers.
 Run comparison and apply within one batch. Always use the checked
 recommendation. A null reference stops the apply step.
 
+### Boards with ground pours
+
+Traces cut pours, so a connection that looked complete during search can
+open when the planes are refilled. Every candidate reports the result of
+the final fill in `validation.open_connections`: each open net with its
+count and sampled connections named as `designator.pad` (or `via`), and
+`routing_compare` repeats the list on every candidate row. A warning
+names the first few. For a two-layer board with a GND pour:
+
+1. Route the signal nets first: `routing_prepare` (or
+   `routing_staged_prepare`) with `nets` listing every net except the pour
+   nets, then apply.
+2. Add or rebuild the pours with `plane_add` and `planes_rebuild`.
+3. Route the pour nets that are still open, for example
+   `{"nets":["GND"],"refill_passes":2}`, and check
+   `validation.open_connections` is empty before applying.
+
+`routing.remaining_air_wires` also reflects the final fill for the
+requested nets; a connection that only opened at the fill has reason
+`plane_refill`.
+
 ```json
 [
   {"tool":"routing_compare","arguments":{"automatic":{},"options":{"critical_nets":["USB_DP","USB_DM"]}}},

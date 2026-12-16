@@ -589,6 +589,25 @@ impl RoutingSource {
             target.review(p, b).map(Box::new)
         })
         .transpose()?;
+        let mut details = details;
+        // The search reported air wires before planes were refilled.
+        // Report the open connections of the copper actually frozen.
+        if let RoutingCandidateDetails::Builtin {
+            request, routing, ..
+        } = &mut details
+        {
+            let p = sandbox.project();
+            let nets = request
+                .nets
+                .as_ref()
+                .map(|nets| {
+                    nets.iter()
+                        .map(|net| crate::commands::resolve_net(p, net))
+                        .collect::<Result<BTreeSet<_>, _>>()
+                })
+                .transpose()?;
+            routing.refresh_remaining(p, board, nets.as_ref())?;
+        }
         let validation = details.validate(&before, &after);
         // Undo on the private sandbox exposes exact forward mutations.
         // A compound candidate can produce multiple entries.

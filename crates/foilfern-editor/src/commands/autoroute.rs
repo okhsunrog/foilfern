@@ -394,6 +394,49 @@ pub struct UnroutedAirWire {
     pub search_evidence: Vec<RoutingSearchSample>,
 }
 
+impl AutorouteResult {
+    /// Replaces `remaining_air_wires` with the air wires of the final board,
+    /// after other steps such as plane refills changed it. Endpoints seen by
+    /// the search keep their reason; others are `plane_refill`.
+    pub(crate) fn refresh_remaining(
+        &mut self,
+        p: &Project,
+        board: BoardId,
+        nets: Option<&BTreeSet<NetSignalId>>,
+    ) -> Result<()> {
+        let b = resolve::board(p, Some(board))?;
+        let builder = BoardAirWiresBuilder::new(b, p.library(), p.circuit());
+        let ids: Vec<NetSignalId> = match nets {
+            Some(nets) => nets.iter().copied().collect(),
+            None => p.circuit().net_signals().keys().copied().collect(),
+        };
+        let known: Vec<UnroutedAirWire> = std::mem::take(&mut self.remaining_air_wires)
+            .into_iter()
+            .chain(self.failed_requests.iter().cloned())
+            .collect();
+        self.remaining_air_wires = ids
+            .into_iter()
+            .flat_map(|net| builder.build_air_wires(net))
+            .map(|wire| {
+                let ends = (wire.p1(), wire.p2());
+                let seen = known.iter().find(|k| {
+                    k.net == wire.net() && (ends == (k.p1, k.p2) || ends == (k.p2, k.p1))
+                });
+                let mut remaining = UnroutedAirWire::new(
+                    p,
+                    &wire,
+                    seen.map_or("plane_refill", |k| k.reason.as_str()),
+                );
+                if let Some(seen) = seen {
+                    remaining.soft_reason = seen.soft_reason.clone();
+                }
+                remaining
+            })
+            .collect();
+        Ok(())
+    }
+}
+
 impl UnroutedAirWire {
     fn new(p: &Project, wire: &AirWire, reason: &str) -> Self {
         Self {
