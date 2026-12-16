@@ -22,6 +22,25 @@ pub(super) struct Plan {
     pub finish_pair: bool,
 }
 
+/// Parts without a unique support role, such as connectors. They keep the
+/// ordinary automatic placement and labeled stubs.
+fn peripheral(key: &str, root: &str, part: &super::NewComponent) -> bool {
+    if key == root {
+        return false;
+    }
+    let local: BTreeSet<_> = part
+        .connections
+        .values()
+        .filter(|net| *net != "GND")
+        .collect();
+    let signals = part
+        .connections
+        .values()
+        .filter(|net| *net != "GND")
+        .count();
+    local.is_empty() || local.len() > 2 || signals != local.len()
+}
+
 fn anchor(component: &str, pin: &str, target: &str, orientation: AnchorStyle) -> PinAnchor {
     PinAnchor {
         component: component.into(),
@@ -59,7 +78,12 @@ fn reversals(n: usize) -> Vec<Vec<usize>> {
         .collect()
 }
 
-pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<impl Iterator<Item = Plan> + use<>> {
+/// Also returns the parts drawn with labels. `labeled` names support
+/// parts that failed placement in an earlier inference.
+pub(super) fn infer(
+    doc: &mut DesignDocument,
+    labeled: &BTreeSet<String>,
+) -> ToolResult<(impl Iterator<Item = Plan> + use<>, Vec<String>)> {
     if doc.schematic.is_none()
         || doc.board_layout.is_some()
         || doc.block.is_some()
@@ -89,10 +113,19 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<impl Iterator<Item =
 
     // A series part spans two local nets. Shunt parts have one local net
     // and optionally GND. Never guess a rail from a designator or value.
+    // Other parts are drawn with labels and do not join local wiring.
+    let peripherals: Vec<String> = parts
+        .iter()
+        .filter(|(key, part)| peripheral(key, root, part) && !labeled.contains(*key))
+        .map(|(key, _)| key.clone())
+        .collect();
     let mut bridges = Vec::new();
     let mut leaves = Vec::new();
     let mut nets: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for (key, part) in parts {
+    for (key, part) in parts
+        .iter()
+        .filter(|(key, _)| !peripherals.contains(key) && !labeled.contains(*key))
+    {
         let mut local = Vec::new();
         for (pin, net) in &part.connections {
             nets.entry(net).or_default().push(format!("{key}.{pin}"));
@@ -216,6 +249,16 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<impl Iterator<Item =
             },
         ));
     }
+    let peripheral_nets: BTreeSet<String> = peripherals
+        .iter()
+        .chain(labeled)
+        .flat_map(|key| parts[key].connections.values().cloned())
+        .collect();
+    for net in peripheral_nets {
+        if !doc.add_nets.contains(&net) {
+            doc.add_nets.push(net);
+        }
+    }
     for (net, pins) in nets {
         if !doc.add_nets.iter().any(|name| name == net) {
             doc.add_nets.push(net.into());
@@ -237,7 +280,7 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<impl Iterator<Item =
             });
         }
     }
-    Ok(reversals(alternate.len())
+    let plans = reversals(alternate.len())
         .into_iter()
         .flat_map(move |swaps| {
             let mut anchors = primary.clone();
@@ -284,7 +327,8 @@ pub(super) fn infer(doc: &mut DesignDocument) -> ToolResult<impl Iterator<Item =
                 finish_pair: multiple,
             });
             std::iter::once(first).chain(second)
-        }))
+        });
+    Ok((plans, peripherals))
 }
 
 /// Sort direct shunts by physical pin order, independently of document
@@ -368,7 +412,7 @@ mod tests {
             serde_json::json!({"1":"VCC","2":"VCC"}),
             serde_json::json!({"1":"VCC","2":"OUT"}),
         );
-        let p = infer(&mut doc).unwrap().next().unwrap();
+        let p = infer(&mut doc, &BTreeSet::new()).unwrap().0.next().unwrap();
         assert!(
             p.anchors
                 .iter()
@@ -393,7 +437,7 @@ mod tests {
             serde_json::json!({"1":"VCC","2":"BOOT","3":"VCC"}),
             serde_json::json!({"1":"VCC","2":"BOOT"}),
         );
-        let error = infer(&mut doc).err().unwrap();
+        let error = infer(&mut doc, &BTreeSet::new()).err().unwrap();
         for token in ["link", "VCC", "BOOT", "explicit"] {
             assert!(error.message.contains(token));
         }
@@ -412,7 +456,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        let plan = infer(&mut doc).unwrap().next().unwrap();
+        let plan = infer(&mut doc, &BTreeSet::new()).unwrap().0.next().unwrap();
         assert_eq!(plan.anchors.len(), 3);
         assert!(
             plan.anchors
@@ -420,6 +464,55 @@ mod tests {
                 .skip(1)
                 .all(|a| a.target.starts_with("link."))
         );
+    }
+
+    #[test]
+    fn a_connector_keeps_labels_outside_the_local_wiring() {
+        let mut doc = topology(
+            serde_json::json!({"1":"VCC","2":"VCC","3":"IO"}),
+            serde_json::json!({"1":"IO","2":"OUT"}),
+        );
+        doc.add_components.insert(
+            "header".into(),
+            serde_json::from_value(serde_json::json!({
+                "designator":"J1","value":"pins",
+                "connections":{"1":"VCC","2":"IO","3":"SPARE","4":"GND"}
+            }))
+            .unwrap(),
+        );
+        let (mut plans, labeled) = infer(&mut doc, &BTreeSet::new()).unwrap();
+        assert_eq!(labeled, ["header"]);
+        let plan = plans.next().unwrap();
+        assert!(plan.anchors.iter().all(|a| a.component != "header"));
+        assert!(
+            plan.anchors
+                .iter()
+                .all(|a| !a.target.starts_with("header."))
+        );
+        assert!(
+            doc.wire_groups
+                .iter()
+                .flat_map(|g| g.pins.iter().flatten())
+                .all(|pin| !pin.starts_with("header."))
+        );
+        assert!(doc.add_nets.iter().any(|net| net == "SPARE"));
+
+        // A support part that failed placement is labeled on the next pass.
+        let mut retry = topology(
+            serde_json::json!({"1":"VCC","2":"VCC"}),
+            serde_json::json!({"1":"VCC","2":"OUT"}),
+        );
+        let labeled = BTreeSet::from(["load".to_owned()]);
+        let (mut plans, _) = infer(&mut retry, &labeled).unwrap();
+        assert!(
+            plans
+                .next()
+                .unwrap()
+                .anchors
+                .iter()
+                .all(|a| a.component != "load")
+        );
+        assert!(retry.add_nets.iter().any(|net| net == "GND"));
     }
 
     #[test]

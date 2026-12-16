@@ -220,6 +220,7 @@ pub struct DesignDocument {
     block: Option<SchematicBlock>,
     /// Infer anchors, local wires and missing nets from add_components.connections.
     /// Give one fixed IC a position. Supports GND shunts and independent series parts.
+    /// Connectors and parts without room get labeled stubs (see auto_layout.labeled).
     /// Omit anchors, wire_groups and support coordinates.
     #[serde(default)]
     auto_layout: bool,
@@ -684,58 +685,109 @@ pub(crate) fn prepare(
             checkpoint,
         );
     }
-    let mut plans = auto_layout::infer(&mut doc)?.peekable();
-    let mut best: Option<PreparedPreview> = None;
+    // A support part that cannot be placed is drawn with labels instead,
+    // and the inference repeats without it. Each part degrades at most once.
+    // The first inference rejects caller anchors and wire groups, so a
+    // retry starts from empty ones and the caller's nets.
+    let nets = doc.add_nets.clone();
+    let mut degraded = BTreeMap::<String, String>::new();
     let mut evidence = Vec::new();
-    let mut selected = 0;
-    let mut error = None;
-    let mut snapshot = Some(snapshot);
-    while let Some(plan) = plans.next() {
-        let index = evidence.len();
-        checkpoint(Stage::Plan)?;
-        doc.anchors = plan.anchors;
-        let candidate = if plans.peek().is_none() {
-            snapshot
-                .take()
-                .expect("last candidate owns the original snapshot")
-        } else {
-            snapshot
-                .as_ref()
-                .expect("original snapshot retained until last candidate")
-                .fork()?
+    let mut placement_error: Option<ToolError> = None;
+    loop {
+        if !degraded.is_empty() {
+            doc.anchors.clear();
+            doc.wire_groups.clear();
+            doc.add_nets.clone_from(&nets);
+        }
+        let labeled: BTreeSet<String> = degraded.keys().cloned().collect();
+        // Labeling a series part can strand its branches. Report the
+        // placement failure that started the fallback instead.
+        let (plans, peripherals) = match auto_layout::infer(&mut doc, &labeled) {
+            Ok(inferred) => inferred,
+            Err(err) => return Err(placement_error.unwrap_or(err)),
         };
-        match prepare_one(
-            source_project.clone(),
-            source_library.clone(),
-            candidate,
-            &mut doc,
-            plan.flip,
-            &checkpoint,
-        ) {
-            Ok(result) => {
-                evidence.push(json!({"score":result.score}));
-                if best.as_ref().is_none_or(|old| result.score < old.score) {
-                    selected = index;
-                    best = Some(result);
+        let mut best: Option<PreparedPreview> = None;
+        let mut selected = 0;
+        let mut error: Option<ToolError> = None;
+        for plan in plans {
+            let index = evidence.len();
+            checkpoint(Stage::Plan)?;
+            doc.anchors = plan.anchors;
+            match prepare_one(
+                source_project.clone(),
+                source_library.clone(),
+                snapshot.fork()?,
+                &mut doc,
+                plan.flip,
+                &checkpoint,
+            ) {
+                Ok(result) => {
+                    evidence.push(json!({"score":result.score}));
+                    if best.as_ref().is_none_or(|old| result.score < old.score) {
+                        selected = index;
+                        best = Some(result);
+                    }
                 }
+                Err(err) if err.kind == ErrorKind::InvalidArgument => {
+                    evidence.push(json!({"error":err.message}));
+                    error = Some(err);
+                }
+                Err(err) => return Err(err),
             }
-            Err(err) if err.kind == ErrorKind::InvalidArgument => {
-                evidence.push(json!({"error":err.message}));
-                error = Some(err);
+            // Keep both reflections comparable. Mixed directions are recovery
+            // candidates, not a reason to search past a clean placement.
+            if plan.finish_pair && best.as_ref().is_some_and(|p| p.score.clean()) {
+                break;
             }
-            Err(err) => return Err(err),
         }
-        // Keep both reflections comparable. Mixed directions are recovery
-        // candidates, not a reason to search past a clean placement.
-        if plan.finish_pair && best.as_ref().is_some_and(|p| p.score.clean()) {
-            break;
+        if let Some(mut result) = best {
+            let labeled: Vec<_> = peripherals
+                .iter()
+                .map(|key| json!({"component":key,"reason":"no_support_role"}))
+                .chain(degraded.iter().map(|(key, message)| {
+                    json!({"component":key,"reason":"no_clear_anchor","error":message})
+                }))
+                .collect();
+            result.output.result["auto_layout"] =
+                json!({"selected":selected,"candidates":evidence,"labeled":labeled});
+            if !degraded.is_empty() {
+                let keys: Vec<_> = degraded.keys().map(String::as_str).collect();
+                result.output = result.output.warn(format!(
+                    "auto_layout drew {} with labeled stubs because no clear anchor position was found. Inspect auto_layout.labeled.",
+                    keys.join(", ")
+                ));
+            }
+            return Ok(result);
         }
+        let error = error.unwrap_or_else(|| ToolError::invalid("No automatic layout candidate."));
+        // Placement conflicts list the parts of each failed anchor group.
+        let failed: Vec<String> = error
+            .details
+            .as_ref()
+            .and_then(|d| d["anchor_conflicts"].as_array())
+            .into_iter()
+            .flatten()
+            .flat_map(|c| match c["failed"].as_str() {
+                // Keep the members placed before the failed one.
+                Some(key) => vec![key],
+                None => c["components"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|key| key.as_str())
+                    .collect(),
+            })
+            .filter(|key| !degraded.contains_key(*key))
+            .map(str::to_owned)
+            .collect();
+        if failed.is_empty() {
+            return Err(error);
+        }
+        for key in failed {
+            degraded.insert(key, error.message.clone());
+        }
+        placement_error.get_or_insert(error);
     }
-    let mut result = best.ok_or_else(|| {
-        error.unwrap_or_else(|| ToolError::invalid("No automatic layout candidate."))
-    })?;
-    result.output.result["auto_layout"] = json!({"selected":selected,"candidates":evidence});
-    Ok(result)
 }
 
 fn prepare_one(
@@ -2483,6 +2535,7 @@ fn place_anchors<'a>(
                         "Anchor {}.{} at {target_ref}: {error}",
                         anchor.component, anchor.pin
                     ))
+                    .with_details(json!({"anchor_component":anchor.component}))
                 })?;
                 placed_group.insert(own.symbol);
                 previous = Some(placed.distance);
@@ -2590,7 +2643,8 @@ fn place_anchors<'a>(
                 }
                 None => "Try across placement or group same-net pins with bank_targets.",
             };
-            conflicts.push(json!({"target":target_ref,"components":keys,"message":err.message,"suggestion":suggestion}));
+            let failed = err.details.as_ref().map(|d| d["anchor_component"].clone());
+            conflicts.push(json!({"target":target_ref,"components":keys,"failed":failed,"message":err.message,"suggestion":suggestion}));
         }
     }
     if !conflicts.is_empty() {

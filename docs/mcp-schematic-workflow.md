@@ -19,6 +19,11 @@ Omit other positions, rotations, anchors, blocks and wire groups. Shunts
 on shared IC rails target the IC. A link between two fixed nets needs
 explicit intent unless each end has one load and one IC pin.
 Use explicit anchors for switches and ambiguous chains.
+Headers and other parts without a support role keep labeled stubs, so a
+one-IC board with connectors needs only the IC position and each part's
+`connections`. A support part without room beside its pin falls back to
+labels with a warning. Check `auto_layout.labeled` and move it by hand if
+it belongs next to the IC.
 
 ## Keep the reviewed layout between CLI calls
 

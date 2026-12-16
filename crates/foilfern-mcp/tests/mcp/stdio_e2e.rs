@@ -7019,5 +7019,53 @@ async fn stdio_design_anchors_place_parts_beside_pins() {
         call(&client, "design_preview", pair).await.is_error,
         Some(true)
     );
+    // A part without a support role keeps labeled stubs. A support part
+    // without room beside its pin falls back to labels instead of failing.
+    let mut hub = part("R20", json!({"1":"HUB","2":"GND"}));
+    hub["position"] = json!({"x":203.2,"y":50.8});
+    let mut crowded = json!({"version":1,"schematic":"Main","auto_layout":true,
+        "add_components":{"hub":hub,"jumper":part("R21",json!({"1":"HUB","2":"HUB"}))}});
+    for i in 0..12 {
+        crowded["add_components"][format!("s{i:02}")] =
+            part(&format!("R{}", 30 + i), json!({"1":"HUB","2":"GND"}));
+    }
+    let preview = call_ok(&client, "design_preview", crowded.clone()).await;
+    let labeled = preview["auto_layout"]["labeled"].as_array().unwrap();
+    assert!(
+        labeled
+            .iter()
+            .any(|l| l["component"] == "jumper" && l["reason"] == "no_support_role"),
+        "{labeled:?}"
+    );
+    let hub = preview["connectivity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|net| net["net"] == "HUB")
+        .unwrap()
+        .clone();
+    let pins: usize = hub["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["pins"].as_array().unwrap().len())
+        .sum::<usize>()
+        + hub["unwired"].as_array().map_or(0, Vec::len);
+    assert_eq!(pins, 15, "{hub}");
+    // Only the part without room falls back. The bank stays wired.
+    let fallback: Vec<_> = labeled
+        .iter()
+        .filter(|l| l["reason"] == "no_clear_anchor")
+        .map(|l| l["component"].as_str().unwrap())
+        .collect();
+    assert_eq!(fallback.len(), 1, "{labeled:?}");
+    let wired = hub["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["pins"].as_array().unwrap().len())
+        .max()
+        .unwrap();
+    assert_eq!(wired, 12, "{hub}");
     client.cancel().await.unwrap();
 }

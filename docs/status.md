@@ -109,6 +109,12 @@ the next task merely because their last paragraph once said "next".
   individual series parts, align their labels with vertical branches and
   ignore temporary positions of parts awaiting placement. See the
   [bounded search](mcp-design.md) and [PMIC replays](benchmarks/schematic-loop/README.md).
+- **Labeled connectors in auto layout (2026-12-16, API 88):** `auto_layout`
+  draws headers and other parts without a support role with labeled stubs and
+  falls back to labels for a support part without room, reporting both in
+  `auto_layout.labeled`. The Sprig STM32F030 board (IC, three headers, four
+  capacitors, LED chain) now needs only the IC position and `connections`;
+  the result had no page defects or overlaps and ERC was clean.
 - **Native part reuse and design review (2026-12-13, API 77)** —
   [Reuse devices from an open project](mcp-design.md#reuse-devices-embedded-in-a-native-project)
   in an empty workspace, including shared dependencies and referenced STEP

@@ -3097,6 +3097,21 @@ bends and off-grid junctions plus labels. The first equal candidate wins.
 The regular diff and review findings describe the winner. Review it before
 apply, since a best available placement can still have defects.
 
+API 88 draws parts without a support role with labels instead of rejecting
+the document. A connector or other part whose non-ground connections are
+not one net or two distinct nets keeps its automatic placement and gets
+a labeled stub on each pin. Its pins join neither anchors nor the
+inferred wire groups. A one-IC board with headers can then be described
+by the fixed IC position and the `connections` of each part. When no
+candidate can place a support part, the planner labels the part named by
+the failed anchor in `error.details.anchor_conflicts[].failed` and infers
+the layout again without it. Each part falls back at most once. Parts
+placed before it in a bank keep their wires. `auto_layout.labeled` lists
+each labeled part with `reason` `no_support_role` or `no_clear_anchor`,
+plus the placement error. A fallback adds a warning. `candidates`
+includes the trials of every pass. Other inference errors, such as a
+branch with no path to the fixed part, still reject the document.
+
 Before scoring a newly wired candidate, the planner can slide overlapping
 net labels along lines of the same segment. It limits this repair to newly
 drawn segments, keeps wire geometry fixed, and reports the segment and label
