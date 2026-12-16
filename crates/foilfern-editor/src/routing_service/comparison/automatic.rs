@@ -108,6 +108,9 @@ pub struct Attempt {
     pub effort: RoutingEffort,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initial_plane_taps: Option<usize>,
+    /// Some(false) is the analytic-only control on explicitly paired nets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pair_detours_enabled: Option<bool>,
     pub optimize_vias: bool,
     /// A price experiment may pass DRC yet lose to its starting solution.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -566,6 +569,8 @@ impl Search {
         self.lost_plane_nets
             .extend(&info.validation.unrouted_regressions);
         self.attempts.push(Attempt {
+            pair_detours_enabled: (!request.pair_preferences.is_empty())
+                .then_some(request.pair_detours.unwrap_or(true)),
             initial_plane_taps: info
                 .refill
                 .as_ref()
@@ -683,6 +688,22 @@ impl Search {
             if reference_control {
                 reference_trials(requests, selected_unrouted, self.options.max_trials);
             }
+            // A long coupled detour may occupy a launch needed by another
+            // signal. Compare analytic pairing on the same board and order
+            // before retrying many orders with the same expensive blockage.
+            if count == 1
+                && let Some(control) = pair_control(
+                    request,
+                    routing.effort.pair_detours,
+                    selected_unrouted,
+                    entry.regressed_nets,
+                )
+            {
+                let slot = count + usize::from(reference_control);
+                if slot < self.options.max_trials {
+                    requests.insert(slot, control);
+                }
+            }
             // If ordinary and regional routing both left opens, try a
             // different assignment of the pad exits before making the grid
             // finer. Leave the constrained and deferred slots intact.
@@ -755,6 +776,21 @@ impl Search {
             attempts: self.attempts,
         }
     }
+}
+
+fn pair_control(
+    request: &Autoroute,
+    detours: usize,
+    gaps: usize,
+    regressions: usize,
+) -> Option<Autoroute> {
+    if request.pair_detours.is_some() || detours == 0 || (gaps == 0 && regressions == 0) {
+        return None;
+    }
+    Some(Autoroute {
+        pair_detours: Some(false),
+        ..request.clone()
+    })
 }
 
 /// Keep a matched control for both the original and the first fallback.
@@ -855,6 +891,39 @@ fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_pair_control_needs_a_failed_detour_and_keeps_caller_settings() {
+        let request = Autoroute {
+            order: Some(RoutingOrder::ConstrainedFirst),
+            trace_width: Some(PositiveLength::new(Length::new(230_000)).unwrap()),
+            ..Default::default()
+        };
+        assert_eq!(
+            pair_control(&request, 2, 1, 0),
+            Some(Autoroute {
+                pair_detours: Some(false),
+                ..request.clone()
+            })
+        );
+        assert!(pair_control(&request, 1, 0, 1).is_some());
+        assert!(pair_control(&request, 1, 0, 0).is_none());
+        assert!(pair_control(&request, 0, 1, 0).is_none());
+        for value in [true, false] {
+            assert!(
+                pair_control(
+                    &Autoroute {
+                        pair_detours: Some(value),
+                        ..request.clone()
+                    },
+                    1,
+                    1,
+                    1
+                )
+                .is_none()
+            );
+        }
+    }
 
     #[test]
     fn refilled_control_keeps_the_first_fallback_and_explicit_costs() {

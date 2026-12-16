@@ -1677,6 +1677,10 @@ checks 45-degree bends and can change layer repeatedly. Each transition
 checks both via lands, drills and leads. The whole pair must pass the
 final geometry check. Set `pair_detours:false` to restrict pairing to
 the initial patterns. A fallback routes unmatched nets independently.
+If a first automatic trial used detours and left gaps, the search
+can compare an analytical-only trial with the same order and rules.
+Set `pair_detours:true` to always enable the full search. Inspect
+`pair_detours_enabled` on each paired attempt.
 
 Inspect `routing.pair_results` or the retained comparison entry's
 `pair_results`. Each result includes `nets` and `gap_nm`. Only a
