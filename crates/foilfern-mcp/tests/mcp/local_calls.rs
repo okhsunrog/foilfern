@@ -147,7 +147,8 @@ fn batch_shares_a_session_resolves_results_and_persists_only_explicitly() {
         "board_add",
         r#"{"name":"Ephemeral"}"#,
     ]);
-    assert!(!output.status.success());
+    // Every call succeeded, yet the edit is discarded: a distinct status.
+    assert_eq!(output.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&output.stderr).contains("unsaved changes"));
     let output = run(&[
         "--project",
@@ -967,5 +968,28 @@ fn png_directory_rejects_ambiguous_destinations_and_installing_a_part() {
         );
         assert!(String::from_utf8_lossy(&output.stderr).contains("--png-dir"));
         assert!(!dir.exists());
+    }
+}
+
+#[test]
+fn reopening_the_startup_workspace_is_a_no_op() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let ws = ws.to_str().unwrap();
+    let output = batch(
+        &dir.path().join("calls.json"),
+        serde_json::json!([
+            {"tool":"workspace_create","arguments":{"path":ws}},
+            {"tool":"workspace_open","arguments":{"path":ws}}
+        ]),
+        &["--workspace", ws],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    for record in records(&output) {
+        assert_eq!(record["response"]["isError"], false, "{record}");
     }
 }

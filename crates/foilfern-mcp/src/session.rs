@@ -163,6 +163,22 @@ impl Session {
     /// the current one.
     pub fn open_workspace(&mut self, path: &str, create: bool) -> ToolResult<&Workspace> {
         let fp = absolute_path(path)?;
+        // Opening the workspace this session already holds must not try to
+        // take its own directory lock a second time.
+        let same = |a: &std::path::Path, b: &std::path::Path| {
+            a == b
+                || a.canonicalize()
+                    .ok()
+                    .zip(b.canonicalize().ok())
+                    .is_some_and(|(a, b)| a == b)
+        };
+        if self
+            .workspace
+            .as_deref()
+            .is_some_and(|ws| same(ws.path().as_path(), fp.as_path()))
+        {
+            return self.workspace();
+        }
         let mut handler = override_stale_locks;
         let ws = if create {
             if fp.is_existing_dir()

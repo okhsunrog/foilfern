@@ -64,7 +64,9 @@ wires, device placement, routing helpers) lives in `foilfern-editor`.
 - The workspace is optional: without one, library tools operate on the
   project library only and on library directories passed explicitly.
   `--workspace <dir>` or `workspace_open` selects one; `workspace_create`
-  makes a fresh one (used by tests and first-time setup).
+  makes a fresh one (used by tests and first-time setup). Opening or
+  creating the workspace the session already holds is a no-op instead of a
+  lock conflict.
 
 ## Embedded in the application
 
@@ -529,7 +531,11 @@ For a component with one placed symbol, `fields` sets initial reference and
 value placement. Use `name`, `value` or a text UUID as the key. For example,
 `{"name":{"offset":{"x":2.54,"y":1.27},"rotation":0,"height":1.5}}`
 sets a horizontal designator relative to the final symbol origin in sheet
-axes. Omit a field property to use the library default. Replaying the same
+axes. Omit a field property to use the library default. The position is
+the text's alignment anchor, which `schematic_get` reports as
+`texts[].align` (`h` left/center/right, `v` top/center/bottom); since
+API 90 a field can set `align`, e.g. `{"align":{"h":"left"}}`, so offsets
+mean the same for every symbol. Replaying the same
 entry keeps subsequent designator, placement and field edits. A changed part, value or pin
 membership reports a conflict. The key is stored in the component's native
 `FOILFERN_DESIGN_KEY` attribute. Apply and undo include the embedded library
@@ -832,7 +838,9 @@ the native device placement, including bottom-side mirroring. The vector uses
 board X/Y coordinates, independently of viewing side, rounded at nanometre
 precision for a one-millimetre reference axis. Missing metadata gives `unknown`;
 unsupported values give `invalid_metadata` without falling back to a direction
-guess. A declaration is metadata, not verified mechanical compatibility.
+guess. When any device is `unknown`, `board_get` adds one
+`connector_orientation_hint` explaining how to declare the attribute with
+`component_update`. A declaration is metadata, not verified mechanical compatibility.
 
 Use `board_layout.repair` to inspect or replace local copper on a board
 with existing routes. Pass a routing rectangle in `region`, an optional
@@ -936,6 +944,10 @@ must be checked before using it. A failed list fetch remains a tool error.
 
 `library_element` accepts one `uuid` or 1–64 distinct `uuids`. Use the latter
 for an ordered snapshot, e.g. `{"kind":"device","uuids":["<id1>","<id2>"]}`.
+Descriptions longer than 400 characters, such as imported attribution
+notices, are shortened in the response with `description_truncated` and
+`description_chars`; the library files keep them in full and
+`full_description: true` returns them.
 An omitted `kind` allows mixed element kinds. Each row of `elements` has the
 same fields as a single lookup or the requested `uuid` with an `error` object.
 Check `found` and `failed`. Any lookup error yields `outcome:partial`. Empty,
@@ -1160,6 +1172,9 @@ as unknown imports.
 evidence summaries. `coverage.has_metadata_gaps:true` makes `erc_run` return
 `partial` plus a notice, even when native finding counts are zero. The notice is
 not a native ERC finding and cannot disappear through native approval cleanup.
+Since API 90 a second warning states the native counts, says the outcome is
+partial only because of coverage, and names the components with gaps, listing
+two-signal all-passive parts separately as usually harmless.
 `design_preview.erc.coverage` reports before/after evidence and warns about gaps;
 this does not block a valid edit or claim extra electrical checks. Acquisition
 previews/import/addition responses also expose the evidence and its limitations.
@@ -2778,8 +2793,10 @@ By default execution stops at the first failed call. `--continue-on-error` runs
 remaining calls but still exits unsuccessfully. Saving is explicit: use the
 `project_save` tool or `--save`, which appends a save after successful calls if a
 project is open (and emits its result as another JSON line). A failure prevents
-this final automatic save. Remaining unsaved changes cause a stderr diagnostic
-and nonzero exit status. No implicit save happens on failure or process exit.
+this final automatic save. Exit status 0 means every call succeeded and nothing
+is left unsaved, 1 that a call failed, and 3 (API 90) that every call succeeded
+but project changes remain unsaved and are discarded, with a stderr diagnostic.
+No implicit save happens on failure or process exit.
 
 A singleton object `{"$ref":"INDEX#JSON_POINTER"}` in batch arguments selects a
 value from an earlier raw `response`. References are zero-based and can address

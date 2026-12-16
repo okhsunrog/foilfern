@@ -714,6 +714,8 @@ pub(crate) fn symbol_text_json(text: &Text) -> Value {
         "position": views::point(text.position()),
         "rotation": deg(text.rotation()),
         "height": mm(text.height()),
+        // The position is this anchor of the text box, so offsets depend on it.
+        "align": text.align(),
     })
 }
 
@@ -1029,7 +1031,18 @@ pub fn board_get(session: &Session, args: BoardGetArgs) -> ToolResult<ToolOutput
             "stroke_texts": b.stroke_texts().len(),
         }),
     )
-    .map(with_courtyard_warnings)
+    .map(|mut output| {
+        // Directions are never guessed; say once how to declare them.
+        if output.result["devices"]
+            .as_array()
+            .is_some_and(|d| d.iter().any(|d| d["connector_orientation"]["status"] == "unknown"))
+        {
+            output.result["connector_orientation_hint"] = json!(
+                "Devices with connector_orientation.status unknown have no declared mating direction. For a connector, set the string attribute FOILFERN_CONNECTOR_MATING_DIRECTION to +x, -x, +y or -y (footprint axes, from the body toward the plug) with component_update attributes, then read board_get again for board_vector."
+            );
+        }
+        with_courtyard_warnings(output)
+    })
 }
 
 #[cfg(test)]

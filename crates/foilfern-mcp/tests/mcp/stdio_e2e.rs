@@ -6147,7 +6147,8 @@ async fn stdio_automatic_bank_routes_around_fields_and_replays() {
             "connections":{"1":"VCC","2":"GND"},"assign_only":true,
             "fields":{
                 "name":{"offset":{"x":3.81,"y":4.5},"height":2,"rotation":0},
-                "value":{"offset":{"x":3.81,"y":-4.5},"height":2,"rotation":0}
+                "value":{"offset":{"x":3.81,"y":-4.5},"height":2,"rotation":0,
+                    "align":{"h":"left","v":"top"}}
             }
         });
     }
@@ -6160,6 +6161,16 @@ async fn stdio_automatic_bank_routes_around_fields_and_replays() {
     )
     .await;
     let sheet = call_ok(&client, "schematic_get", json!({})).await;
+    // Field anchors are visible, and the requested one was applied.
+    for symbol in sheet["symbols"].as_array().unwrap() {
+        let value = symbol["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["text"] == "{{VALUE}}")
+            .unwrap();
+        assert_eq!(value["align"], json!({"h":"left","v":"top"}), "{value}");
+    }
     let segments = sheet["net_segments"].as_array().unwrap();
     assert_eq!(segments.len(), 2);
     assert!(

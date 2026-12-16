@@ -117,6 +117,17 @@ the next task merely because their last paragraph once said "next".
   the result had no page defects or overlaps and ERC was clean. With API 89
   the NRST capacitor, blocked in line by the supply bank, hangs across its
   pin instead of falling back to labels, so all support parts are wired.
+- **Autonomous design feedback (2026-12-16, API 90):** an external agent
+  designed the Tendril USB-I2C board from a functional spec through the CLI
+  alone (ERC 0, DRC 0 errors, LibrePCB 2.1.1 reopens it). Its friction led
+  to: pull-ups, boot switches, multi-pad switches and connector-only
+  branches in `auto_layout`; `validation.open_connections` naming what the
+  final plane fill left open; estimated courtyards and `blocked_by` reasons
+  for legend placement; single clear warnings for missing Poppler and
+  supplier refusals; exit status 3 for unsaved batches; a workspace reopen
+  no-op; named ERC coverage gaps; shortened attribution descriptions;
+  library suggestions that rank by name; a connector orientation hint; and
+  settable field alignment.
 - **Native part reuse and design review (2026-12-13, API 77)** —
   [Reuse devices from an open project](mcp-design.md#reuse-devices-embedded-in-a-native-project)
   in an empty workspace, including shared dependencies and referenced STEP

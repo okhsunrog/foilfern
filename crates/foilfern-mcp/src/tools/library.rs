@@ -98,6 +98,10 @@ pub struct LibraryElementArgs {
     /// Kind for all requested elements (default: detected per element).
     #[serde(default)]
     pub kind: Option<LibKind>,
+    /// Return descriptions longer than 400 characters in full (default:
+    /// shortened, with description_truncated and description_chars).
+    #[serde(default)]
+    pub full_description: bool,
 }
 
 /// Arguments of `library_install`.
@@ -427,7 +431,23 @@ fn library_hints(ws: &Workspace, query: &str) -> Vec<Value> {
             let text = format!("{name} {}", row["description"].as_str().unwrap_or_default())
                 .to_lowercase();
             let rank = terms.iter().filter(|s| text.contains(**s)).count();
-            (rank > 0).then(|| (std::cmp::Reverse(rank), name.to_owned(), id))
+            // A term in the library name (LibrePCB Connectors for "header")
+            // beats one in a vendor's description; official libraries break
+            // the remaining ties before the name.
+            let lower_name = name.to_lowercase();
+            let in_name = terms.iter().filter(|s| lower_name.contains(**s)).count();
+            let official = lower_name.starts_with("librepcb");
+            (rank > 0).then(|| {
+                (
+                    (
+                        std::cmp::Reverse(rank),
+                        std::cmp::Reverse(in_name),
+                        !official,
+                    ),
+                    name.to_owned(),
+                    id,
+                )
+            })
         })
         .collect::<Vec<_>>();
     ranked.sort();
@@ -953,7 +973,46 @@ impl<'a> ElementSource<'a> {
 }
 
 /// `library_element`.
+/// Imported elements can carry long attribution notices in every
+/// description. The library files keep them; responses show the start.
+const DESCRIPTION_PREVIEW_CHARS: usize = 400;
+
+fn shorten_descriptions(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            let long = map
+                .get("description")
+                .and_then(Value::as_str)
+                .map(|text| text.chars().count())
+                .filter(|&n| n > DESCRIPTION_PREVIEW_CHARS);
+            if let Some(chars) = long {
+                let text = map["description"].as_str().unwrap_or_default();
+                let preview: String = text.chars().take(DESCRIPTION_PREVIEW_CHARS).collect();
+                map.insert("description".into(), json!(format!("{preview}...")));
+                map.insert("description_truncated".into(), json!(true));
+                map.insert("description_chars".into(), json!(chars));
+            }
+            for (key, child) in map.iter_mut() {
+                if key != "description" {
+                    shorten_descriptions(child);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(shorten_descriptions),
+        _ => {}
+    }
+}
+
 pub fn library_element(session: &Session, args: LibraryElementArgs) -> ToolResult<ToolOutput> {
+    let full = args.full_description;
+    let mut out = library_element_full(session, args)?;
+    if !full {
+        shorten_descriptions(&mut out.result);
+    }
+    Ok(out)
+}
+
+fn library_element_full(session: &Session, args: LibraryElementArgs) -> ToolResult<ToolOutput> {
     let names = match (args.uuid, args.uuids) {
         (Some(id), None) => return element(session, required_uuid(&id, "element")?, args.kind),
         (None, Some(ids)) if (1..=64).contains(&ids.len()) => ids,
@@ -1391,4 +1450,21 @@ fn device_detail(src: &ElementSource<'_>, d: &Device, source: &str) -> ToolResul
         );
     }
     Ok(v)
+}
+
+#[cfg(test)]
+mod description_tests {
+    use super::*;
+
+    #[test]
+    fn long_descriptions_are_shortened_and_short_ones_kept() {
+        let notice = "Imported. ".repeat(60);
+        let mut value = json!({"description": notice, "component": {"description": "short"}});
+        shorten_descriptions(&mut value);
+        assert_eq!(value["description_truncated"], true);
+        assert_eq!(value["description_chars"], notice.chars().count());
+        assert!(value["description"].as_str().unwrap().chars().count() <= 403);
+        assert_eq!(value["component"]["description"], "short");
+        assert!(value["component"].get("description_truncated").is_none());
+    }
 }

@@ -228,6 +228,60 @@ pub(super) fn erc_message_json(p: &Project, message: &ErcMessage) -> Value {
 
 pub(crate) const ERC_METADATA_WARNING: &str = "Electrical import metadata is incomplete, lossy, missing or modified; inspect ERC coverage. Zero native ERC findings do not establish electrical correctness. Pin-role compatibility, power drivers and datasheet requirements were not verified.";
 
+/// Names the components behind `has_metadata_gaps`. Two-signal parts whose
+/// roles are all passive are listed apart: their role rarely matters.
+fn erc_gap_detail(coverage: &serde_json::Value, unresolved: &[String]) -> Option<String> {
+    let mut passive = Vec::new();
+    let mut others = Vec::new();
+    for entry in coverage["import_metadata"].as_array().into_iter().flatten() {
+        let metadata = &entry["metadata"];
+        if metadata["has_gaps"] != true {
+            continue;
+        }
+        let name = entry["designator"].as_str().unwrap_or("?").to_owned();
+        let roles = metadata["native_roles"].as_object();
+        let only_passive = roles.is_some_and(|r| r.keys().all(|k| k == "passive"));
+        if only_passive && metadata["signal_count"].as_u64().is_some_and(|n| n <= 2) {
+            passive.push(name);
+        } else {
+            others.push(name);
+        }
+    }
+    let list = |names: &[String]| {
+        let shown = names
+            .iter()
+            .take(12)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if names.len() > 12 {
+            format!("{shown}, ...")
+        } else {
+            shown
+        }
+    };
+    let mut parts = Vec::new();
+    if !others.is_empty() {
+        parts.push(format!(
+            "check pin roles of {} against their datasheets",
+            list(&others)
+        ));
+    }
+    if !passive.is_empty() {
+        parts.push(format!(
+            "two-pin passives {} have unspecified roles (usually harmless)",
+            list(&passive)
+        ));
+    }
+    if !unresolved.is_empty() {
+        parts.push(format!(
+            "{} have no resolved library part",
+            unresolved.join(", ")
+        ));
+    }
+    (!parts.is_empty()).then(|| format!("Coverage gaps: {}.", parts.join("; ")))
+}
+
 /// `erc_run`.
 pub fn erc_run(session: &mut Session, args: ErcArgs) -> ToolResult<ToolOutput> {
     let open = session.project_mut()?;
@@ -292,6 +346,15 @@ pub(super) fn erc_report(
     );
     let coverage = foilfern_core::project::erc::erc_coverage(p);
     let has_gaps = coverage.has_metadata_gaps;
+    let unresolved: Vec<String> = coverage
+        .unresolved_components
+        .iter()
+        .map(|id| {
+            p.circuit()
+                .component_instance(*id)
+                .map_or_else(|| id.0.to_string(), |c| c.name().as_str().to_owned())
+        })
+        .collect();
     let output = ToolOutput::new(
         summary,
         json!({
@@ -305,7 +368,14 @@ pub(super) fn erc_report(
         }),
     )?;
     Ok(if has_gaps {
-        output.partial().warn(ERC_METADATA_WARNING)
+        let detail = erc_gap_detail(&output.result["coverage"], &unresolved);
+        let mut output = output.partial().warn(ERC_METADATA_WARNING);
+        if let Some(detail) = detail {
+            output = output.warn(format!(
+                "ERC found {errors} error(s) and {warnings} warning(s); the outcome is partial only because coverage is incomplete. {detail}"
+            ));
+        }
+        output
     } else {
         output
     })

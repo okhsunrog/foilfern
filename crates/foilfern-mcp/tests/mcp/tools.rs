@@ -875,6 +875,7 @@ fn workspace_library_tools() {
             uuid: Some(device["uuid"].as_str().unwrap().into()),
             uuids: None,
             kind: None,
+            full_description: false,
         },
     )
     .unwrap();
@@ -907,6 +908,7 @@ fn workspace_library_tools() {
             uuid: Some(component),
             uuids: None,
             kind: Some(LibKind::Component),
+            full_description: false,
         },
     )
     .unwrap();
@@ -925,6 +927,7 @@ fn workspace_library_tools() {
             uuid: Some("00000000-0000-4000-8000-000000000000".into()),
             uuids: None,
             kind: None,
+            full_description: false,
         },
     )
     .unwrap_err();
@@ -1155,6 +1158,12 @@ fn project_read_tools() {
             .unwrap()
             .iter()
             .all(|device| device["connector_orientation"]["status"] == "unknown")
+    );
+    assert!(
+        b["connector_orientation_hint"]
+            .as_str()
+            .unwrap()
+            .contains("FOILFERN_CONNECTOR_MATING_DIRECTION")
     );
     assert!(!b["traces"].as_array().unwrap().is_empty());
     assert!(!b["outlines"].as_array().unwrap().is_empty());

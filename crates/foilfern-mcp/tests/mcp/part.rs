@@ -417,6 +417,14 @@ async fn acquired_part_handoff_selects_identity_without_design_documents() {
     assert_eq!(erc.outcome, foilfern_mcp::outcome::Outcome::Partial);
     assert!(!erc.warnings.is_empty());
     assert_eq!(erc.result["coverage"]["has_metadata_gaps"], true);
+    // The warning says ERC itself was clean and names the affected parts.
+    assert!(
+        erc.warnings
+            .iter()
+            .any(|w| w.contains("partial only because coverage") && w.contains("U1")),
+        "{:?}",
+        erc.warnings
+    );
     assert_eq!(
         erc.result["coverage"]["pin_role_compatibility_checked"],
         false

@@ -152,7 +152,19 @@ async fn invoke(runner: &LocalRunner, tool: &str, arguments: Map<String, Value>)
     }
 }
 
-pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Result<bool, String> {
+/// Result of a local command, mapped to the process exit status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// Every call succeeded and nothing is left unsaved (exit 0).
+    Success,
+    /// A call failed (exit 1).
+    Failed,
+    /// Every call succeeded but the project has unsaved changes, which are
+    /// discarded when the process ends (exit 3).
+    Unsaved,
+}
+
+pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Result<Status, String> {
     match &command {
         Command::Tools { name } => {
             let mut tools = server.tool_definitions();
@@ -171,14 +183,14 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
             serde_json::to_writer_pretty(std::io::stdout().lock(), &catalog)
                 .map_err(|error| error.to_string())?;
             println!();
-            return Ok(true);
+            return Ok(Status::Success);
         }
         Command::Guide { topic } => {
             let text = FoilfernMcp::guide(topic).ok_or_else(|| {
                 format!("Unknown guide {topic:?}; choose schematic, rc-lowpass, board or esp32-c3-devboard.")
             })?;
             println!("{text}");
-            return Ok(true);
+            return Ok(Status::Success);
         }
         _ => {}
     }
@@ -257,13 +269,16 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
             emit(history.len(), "project_save", &response)?;
             success = response["isError"] != true;
         }
+        if !success {
+            return Ok(Status::Failed);
+        }
         if let Some(project) = runner.state().project()
             && project.lock().has_unsaved_changes() {
-            eprintln!("foilfern-mcp: project has unsaved changes; use project_save in the batch or --save to persist them.");
+            eprintln!("foilfern-mcp: every call succeeded, but the project has unsaved changes and they are discarded (exit status 3); use project_save in the batch or --save to persist them.");
             // A successful ephemeral edit must not masquerade as a saved change.
-            success = false;
+            return Ok(Status::Unsaved);
         }
-        Ok(success)
+        Ok(Status::Success)
     }.await;
     runner.close().await?;
     result

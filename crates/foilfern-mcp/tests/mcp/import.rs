@@ -114,6 +114,18 @@ async fn library_install_retains_independent_successes_and_reports_dependency_fa
         suggestions.result["suggested_libraries"][0]["name"],
         "LibrePCB Connectors"
     );
+    // A vendor description mentioning connectors must not outrank the
+    // library named for them.
+    let headers = library::library_search(
+        &session,
+        serde_json::from_value(json!({"query":"pin header","kind":"device"})).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        headers.result["suggested_libraries"][0]["name"], "LibrePCB Connectors",
+        "{}",
+        headers.result
+    );
     assert_eq!(output.result["failures"][0]["kind"], "not_found");
     assert!(output.result["element_count"].as_u64().unwrap() > 0);
 

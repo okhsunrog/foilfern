@@ -46,7 +46,13 @@ const SCHEMATIC_HELP: &str = r#"Schematic quick start (existing sheet and librar
   connectivity and erc. Compare the PNGs with cmp draft.png saved.png.
   Use --png-dir DIR on call or batch for all images in a new directory.
   Look up each image by its index in response.structuredContent.result.png_paths.
-  More workflows: guide schematic. Full schema: tools design_preview."#;
+  More workflows: guide schematic. Full schema: tools design_preview.
+
+Exit status of call and batch
+  0  every call succeeded and nothing is left unsaved
+  1  a call failed (see response.isError)
+  3  every call succeeded, but project changes were not saved and are
+     discarded; add project_save to the batch or pass --save"#;
 
 /// Foilfern tool server and local calls for LibrePCB-compatible projects and libraries.
 #[derive(Debug, Clone, Parser)]
@@ -125,8 +131,9 @@ async fn main() -> ExitCode {
         )
         .await
         {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::FAILURE,
+            Ok(local_cli::Status::Success) => ExitCode::SUCCESS,
+            Ok(local_cli::Status::Failed) => ExitCode::FAILURE,
+            Ok(local_cli::Status::Unsaved) => ExitCode::from(3),
             Err(error) => {
                 eprintln!("foilfern-mcp: {error}");
                 ExitCode::FAILURE

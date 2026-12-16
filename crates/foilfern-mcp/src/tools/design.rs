@@ -457,6 +457,50 @@ struct InitialField {
     rotation: Option<f64>,
     /// Text height in millimeters.
     height: Option<f64>,
+    /// Anchor of the text at its position, as reported by schematic_get
+    /// texts[].align. Omit a part to keep the library value.
+    align: Option<FieldAlign>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FieldAlign {
+    h: Option<HorizontalAlign>,
+    v: Option<VerticalAlign>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum HorizontalAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum VerticalAlign {
+    Top,
+    Center,
+    Bottom,
+}
+
+impl FieldAlign {
+    fn apply(self, current: foilfern_core::types::Alignment) -> foilfern_core::types::Alignment {
+        use foilfern_core::types::{HAlign, VAlign};
+        foilfern_core::types::Alignment {
+            h: self.h.map_or(current.h, |h| match h {
+                HorizontalAlign::Left => HAlign::Left,
+                HorizontalAlign::Center => HAlign::Center,
+                HorizontalAlign::Right => HAlign::Right,
+            }),
+            v: self.v.map_or(current.v, |v| match v {
+                VerticalAlign::Top => VAlign::Top,
+                VerticalAlign::Center => VAlign::Center,
+                VerticalAlign::Bottom => VAlign::Bottom,
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize, JsonSchema)]
@@ -2052,6 +2096,9 @@ fn add_component(
                 }
                 if let Some(height) = field.height {
                     text.set_height(PositiveLength::new(units::length(height)?)?);
+                }
+                if let Some(align) = field.align {
+                    text.set_align(align.apply(text.align()));
                 }
                 edits.push(DesignEdit::SymbolText {
                     symbol: reference,
