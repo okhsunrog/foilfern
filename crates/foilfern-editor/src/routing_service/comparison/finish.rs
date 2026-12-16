@@ -88,16 +88,17 @@ fn chains(
             let t = traces[&first].0;
             // A one-trace replacement uses trace order. Longer paths
             // can be canonically oriented by their physical positions.
+            let via = |a| matches!(a, TraceAnchor::Via(_));
+            let mut vias = [via(start), via(end)];
             if (ids.len() == 1 && start != t.p1())
                 || (ids.len() > 1 && points.first() > points.last())
             {
                 points.reverse();
                 ids.reverse();
+                vias.reverse();
             }
             let local = matches!((start,end),(TraceAnchor::FootprintPad{device:a,..},TraceAnchor::FootprintPad{device:b,..}) if a==b);
-            let via = |a| matches!(a, TraceAnchor::Via(_));
-            let editable =
-                !local && !(via(start) && via(end)) && ids.iter().all(|&id| !search.existing(id));
+            let editable = !local && ids.iter().all(|&id| !search.existing(id));
             paths.push(Chain {
                 path: PairPath {
                     net: net.0,
@@ -106,6 +107,7 @@ fn chains(
                     points,
                     editable,
                     section: via(start) || via(end),
+                    vias,
                 },
                 ids,
             });
@@ -114,6 +116,25 @@ fn chains(
     // Closed loops have no two distinct anchors.
     if seen.len() != traces.len() {
         return None;
+    }
+    // Only use a single unbranched two-via connection as timing
+    // evidence. A fork on either via makes the main path ambiguous.
+    let transitions: Vec<_> = at
+        .iter()
+        .filter(|(k, _)| matches!(k, TraceAnchor::Via(_)))
+        .collect();
+    if transitions.len() != 2
+        || transitions.iter().any(|(_, t)| t.len() != 2)
+        || paths.iter().filter(|p| p.path.vias == [true; 2]).count() != 1
+        || paths
+            .iter()
+            .filter(|p| p.path.vias[0] != p.path.vias[1])
+            .count()
+            != 2
+    {
+        for p in &mut paths {
+            p.path.section = false;
+        }
     }
     paths.sort_by(|x, y| x.path.points.cmp(&y.path.points));
     Some(paths)
@@ -209,15 +230,21 @@ pub(super) fn polish(
             .after
             .parallel_nm
             .saturating_sub(plan.before.parallel_nm);
+        let improvement =
+            |a: [i64; 2], b: [i64; 2]| a[0].abs_diff(a[1]).saturating_sub(b[0].abs_diff(b[1]));
+        let skew_gain = improvement(plan.before.lengths_nm, plan.after.lengths_nm)
+            .min(improvement(plan.before.section_nm, plan.after.section_nm));
         let loss = reference(p)?.saturating_sub(old_loss);
         if validation.acceptable
             && validation.new_warning_count == 0
             && updated.checks.unrouted == 0
-            && i128::from(loss) * 4 < i128::from(gain)
+            && i128::from(loss) * 4 < i128::from(gain) + i128::from(skew_gain)
         {
             result.adjustment = Some(Box::new(PairAdjustment {
                 paths: count,
                 before_lengths_nm: plan.before.lengths_nm,
+                before_via_path_nm: plan.before.section_nm,
+                via_path_nm: plan.after.section_nm,
                 lengths_nm: plan.after.lengths_nm,
                 skew_nm: plan.after.lengths_nm[0].abs_diff(plan.after.lengths_nm[1]),
                 before_parallel_nm: plan.before.parallel_nm,

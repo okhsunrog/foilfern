@@ -122,6 +122,11 @@ pub struct RoutingPairResult {
 pub struct PairAdjustment {
     pub paths: usize,
     pub before_lengths_nm: [i64; 2],
+    /// Via-to-via path and its two leads. Zero if not uniquely identified.
+    #[serde(default)]
+    pub before_via_path_nm: [i64; 2],
+    #[serde(default)]
+    pub via_path_nm: [i64; 2],
     pub lengths_nm: [i64; 2],
     pub skew_nm: u64,
     pub before_parallel_nm: i64,

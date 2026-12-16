@@ -473,6 +473,48 @@ def check_alignment(pair, span, saved):
     )
 
 
+def via_section_length(traces):
+    """Follow both sides of each via up to the nearest fixed anchor."""
+    edges = {}
+    for i, t in enumerate(traces):
+        for end in (t["from"], t["to"]):
+            if "via" in end or "junction" in end:
+                key = (
+                    ("via", end["via"])
+                    if "via" in end
+                    else ("junction", end["junction"])
+                )
+                edges.setdefault(key, []).append(i)
+    vias = [key for key in edges if key[0] == "via"]
+    require(
+        len(vias) == 2 and all(len(edges[v]) == 2 for v in vias),
+        "Unexpected via branch",
+    )
+    todo = [i for v in vias for i in edges[v]]
+    used = set()
+    length = 0
+    while todo:
+        i = todo.pop()
+        if i in used:
+            continue
+        used.add(i)
+        t = traces[i]
+        a, b = position(t["from"]), position(t["to"])
+        length += math.isqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2)
+        for end in (t["from"], t["to"]):
+            if "junction" not in end:
+                continue
+            neighbors = edges[("junction", end["junction"])]
+            if len(neighbors) == 2:
+                todo.extend(
+                    n
+                    for n in neighbors
+                    if traces[n]["width"] == t["width"]
+                    and traces[n]["layer"] == t["layer"]
+                )
+    return length
+
+
 def check_adjustment(pair, saved):
     """Measure overlap again from the saved tracks, in both directions."""
     result = pair["adjustment"]
@@ -508,6 +550,12 @@ def check_adjustment(pair, saved):
                 if high > max(end, low):
                     common += round((high - max(end, low)) / scale)
                     end = high
+        expected = result.get("via_path_nm", [0, 0])[len(lengths)]
+        if expected:
+            section = via_section_length(
+                [t for t in saved["traces"] if t["net"] == net]
+            )
+            require(expected == section, f"Via section changed on {net}")
         lengths.append(total)
         overlap.append(common)
     require(

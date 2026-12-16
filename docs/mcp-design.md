@@ -1707,7 +1707,15 @@ copper remain fixed. `adjustment` records before and after trace lengths
 for the entire nets, including branches. `parallel_nm` counts overlapping
 parallel centerlines at the requested gap within 1 nm, taking the smaller
 of the two disjoint projection totals. It is a geometric measurement.
-The checker recomputes both lengths and the overlap from the reopened board.
+When each lane has one unbranched path between two vias plus one lead
+at each end, the router can correct skew beside a via. It tries a single
+45-degree excursion on the shorter path. It requires the complete net and
+that section to agree on which lane is short. The target minimizes the
+larger residual mismatch. The overlap at nominal pitch cannot shrink.
+`via_path_nm` includes the two leads and omits the via barrels. It is zero
+for an ambiguous path. Branches can make these lengths differ from the
+whole-net totals. Neither metric models electrical delay.
+The checker recomputes the lengths and the overlap from the reopened board.
 
 
 When searching for a trunk, Foilfern first checks shared turns, launch length adjustments and coordinated

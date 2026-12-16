@@ -2,6 +2,8 @@
 //! No upstream counterpart. Reuse the router's exact obstacles and
 //! measure actual overlapping centerlines at the requested edge gap.
 
+mod balance;
+
 use foilfern_core::types::{Layer, Point, PositiveLength};
 
 use super::{P, Router, Run, merge_collinear};
@@ -19,6 +21,8 @@ pub struct PairPath {
     pub editable: bool,
     /// The path lies on the main point-to-point connection, if known.
     pub section: bool,
+    /// Whether the first/last anchor is a via on that section.
+    pub vias: [bool; 2],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,6 +49,7 @@ struct Path {
     points: Vec<P>,
     editable: bool,
     section: bool,
+    vias: [bool; 2],
 }
 
 fn path_length(points: &[P]) -> i64 {
@@ -321,6 +326,7 @@ pub fn refine_pair(
             points: path.points.iter().map(|&p| p.into()).collect(),
             editable: path.editable,
             section: path.section,
+            vias: path.vias,
         });
     }
     let before = measure(&paths, ctx.gap);
@@ -329,13 +335,20 @@ pub fn refine_pair(
             return Ok(None);
         }
         if paths[i].editable
+            && paths[i].vias != [true; 2]
             && let Some(trial) = ctx.fit_lead(&paths, i)
         {
             paths[i] = trial;
         }
     }
+    let aligned = measure(&paths, ctx.gap);
+    ctx.balance(&mut paths, aligned, &stop);
     let after = measure(&paths, ctx.gap);
-    if after.parallel_nm <= before.parallel_nm
+    let improved = after.lengths_nm[0].abs_diff(after.lengths_nm[1])
+        < before.lengths_nm[0].abs_diff(before.lengths_nm[1]);
+    if stop()
+        || after.parallel_nm < before.parallel_nm
+        || (!improved && after.parallel_nm == before.parallel_nm)
         || after.lengths_nm[0].abs_diff(after.lengths_nm[1])
             > before.lengths_nm[0].abs_diff(before.lengths_nm[1]) + pair.gap.to_nm() as u64
     {
@@ -416,6 +429,7 @@ mod tests {
                 points,
                 editable: lane == 1,
                 section: false,
+                vias: [false; 2],
             }
         });
         (problem, pair, paths)
@@ -455,6 +469,33 @@ mod tests {
     }
 
     #[test]
+    fn one_free_via_lead_can_balance_a_path_without_moving_its_ends() {
+        let (p, pair, mut paths) = sample();
+        paths[0].points = vec![
+            Point::from_nm(1_400_000, 2_000_000),
+            Point::from_nm(6_000_000, 2_000_000),
+        ];
+        paths[1].points = vec![
+            Point::from_nm(2_000_000, 3_500_000),
+            Point::from_nm(6_000_000, 3_500_000),
+        ];
+        for path in &mut paths {
+            path.section = true;
+            path.vias = [true; 2];
+        }
+        let plan = refine_pair(&p, pair, &paths, || false).unwrap().unwrap();
+        assert_eq!(plan.before.section_nm, [4_600_000, 4_000_000]);
+        assert!(plan.after.section_nm[0].abs_diff(plan.after.section_nm[1]) <= 6);
+        assert_eq!(plan.replacements.len(), 1);
+        let (index, proposed) = &plan.replacements[0];
+        assert_eq!(*index, 1);
+        assert_eq!(proposed.first(), paths[1].points.first());
+        assert_eq!(proposed.last(), paths[1].points.last());
+        paths[1].section = false;
+        assert!(refine_pair(&p, pair, &paths, || false).unwrap().is_none());
+    }
+
+    #[test]
     fn overlapping_projections_are_merged_and_crossings_give_no_credit() {
         let path = |lane, ax, ay, bx, by| Path {
             lane,
@@ -463,6 +504,7 @@ mod tests {
             points: vec![P::new(ax, ay), P::new(bx, by)],
             editable: false,
             section: false,
+            vias: [false; 2],
         };
         let lane = path(1, 0, 0, 5_000_000, 0);
         let neighbors = [
