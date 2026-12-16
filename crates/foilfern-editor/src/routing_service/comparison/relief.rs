@@ -323,7 +323,7 @@ mod tests {
     use foilfern_core::geometry::Path;
     use foilfern_core::types::Length;
 
-    fn site() -> Site {
+    pub(super) fn site() -> Site {
         Site {
             plane: PlaneId(Uuid::new_random()),
             layer: Layer::TOP_COPPER,
