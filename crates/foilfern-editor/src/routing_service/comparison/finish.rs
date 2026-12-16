@@ -15,7 +15,10 @@ use crate::commands::{
 use crate::routing_service::{rebuild_connectivity, region};
 use crate::routing_validation::{RoutingSnapshot, RoutingValidation, capture_routing_state};
 
+mod series;
+
 struct Chain {
+    ends: [TraceAnchor; 2],
     ids: Vec<Uuid>,
     path: PairPath,
 }
@@ -89,6 +92,7 @@ fn chains(
             // A one-trace replacement uses trace order. Longer paths
             // can be canonically oriented by their physical positions.
             let via = |a| matches!(a, TraceAnchor::Via(_));
+            let mut ends = [start, end];
             let mut vias = [via(start), via(end)];
             if (ids.len() == 1 && start != t.p1())
                 || (ids.len() > 1 && points.first() > points.last())
@@ -96,10 +100,12 @@ fn chains(
                 points.reverse();
                 ids.reverse();
                 vias.reverse();
+                ends.reverse();
             }
             let local = matches!((start,end),(TraceAnchor::FootprintPad{device:a,..},TraceAnchor::FootprintPad{device:b,..}) if a==b);
             let editable = !local && ids.iter().all(|&id| !search.existing(id));
             paths.push(Chain {
+                ends,
                 path: PairPath {
                     net: net.0,
                     layer: t.layer(),
@@ -147,6 +153,7 @@ pub(super) fn polish(
     details: &mut RoutingCandidateDetails,
     after: &mut RoutingSnapshot,
 ) -> Result<(), RoutingError> {
+    series::polish(search, editor, board, details, after)?;
     let RoutingCandidateDetails::Builtin {
         request, routing, ..
     } = details

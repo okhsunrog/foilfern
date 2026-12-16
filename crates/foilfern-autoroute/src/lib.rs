@@ -93,6 +93,21 @@ pub use router::{
     find_local_via, find_spaced_escape_vias, refine_pair,
 };
 
+/// Centerline distance between two finite segments, rounded down to
+/// nanometres for conservative blocker selection. A point is a valid
+/// degenerate segment.
+pub fn segment_clearance(
+    a: [foilfern_core::types::Point; 2],
+    b: [foilfern_core::types::Point; 2],
+) -> foilfern_core::types::Length {
+    foilfern_core::types::Length::new(geometry::segment_segment_distance(
+        a[0].into(),
+        a[1].into(),
+        b[0].into(),
+        b[1].into(),
+    ) as i64)
+}
+
 static_assertions::assert_impl_all!(RoutingProblem: Send, Sync);
 static_assertions::assert_impl_all!(RoutingResult: Send, Sync);
 

@@ -1701,12 +1701,14 @@ trace widths and total path lengths stay fixed. A refill and full validation
 check the edit before it can enter the patch. `aligned_span` reports the
 layer, both segments in net order and their projected `overlap_nm`.
 It makes no claim about the rest of the two nets.
+
 A following lead adjustment can bring new surface runs closer to the
 same pitch. Vias, branch points, pad anchors, trace widths and any existing
 copper remain fixed. `adjustment` records before and after trace lengths
 for the entire nets, including branches. `parallel_nm` counts overlapping
 parallel centerlines at the requested gap within 1 nm, taking the smaller
 of the two disjoint projection totals. It is a geometric measurement.
+
 When each lane has one unbranched path between two vias plus one lead
 at each end, the router can correct skew beside a via. It tries a single
 45-degree excursion on the shorter path. It requires the complete net and
@@ -1716,6 +1718,18 @@ larger residual mismatch. The overlap at nominal pitch cannot shrink.
 for an ambiguous path. Branches can make these lengths differ from the
 whole-net totals. Neither metric models electrical delay.
 The checker recomputes the lengths and the overlap from the reopened board.
+
+The inferred strategy can also recognize two parallel two-pad series
+resistors whose outputs terminate on a common device. If one continuation
+has a two-via detour and its mate stays on the surface, it can move a
+new primary via beside the resistor and keep both output paths on the
+surface. It may reroute at most one other newly drawn, noncritical
+point-to-point signal to recover the corridor. The pass is transactional.
+It requires a shorter continuation, less mismatch, two fewer vias overall,
+preserved original copper and a new fill and validation. `series` reports
+the continuation net names and lengths in primary lane order, the old
+and new via centers and any displaced signal. The KiCad replay verifies
+both surface paths and the via location independently on reopening.
 
 
 When searching for a trunk, Foilfern first checks shared turns, launch length adjustments and coordinated

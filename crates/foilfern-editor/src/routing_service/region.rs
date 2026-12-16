@@ -7,7 +7,7 @@ use foilfern_core::geometry::{Trace, TraceAnchor, Via};
 use foilfern_core::project::board::{AirWire, Board, ViaView};
 use foilfern_core::project::board_requirements::Requirements;
 use foilfern_core::project::{BoardId, NetSegmentId, NetSignalId, Project};
-use foilfern_core::types::{Length, Point, PositiveLength, Uuid};
+use foilfern_core::types::{Layer, Length, Point, PositiveLength, Uuid};
 use serde::Serialize;
 
 use crate::commands::{
@@ -363,6 +363,19 @@ impl Copper {
 
     pub(super) fn select_trace(&self, uuid: Uuid, selection: &mut BoardSelection) {
         selection.traces.push((self.segment, uuid));
+    }
+
+    pub(super) fn through_via(&self) -> Option<(Point, PositiveLength, PositiveLength)> {
+        let Geometry::Via {
+            via,
+            diameter,
+            drill,
+        } = &self.geometry
+        else {
+            return None;
+        };
+        (via.start_layer() == Layer::TOP_COPPER && via.end_layer() == Layer::BOT_COPPER)
+            .then_some((via.position(), *diameter, *drill))
     }
 
     pub(super) fn is_via(&self) -> bool {

@@ -465,6 +465,10 @@ impl Search {
         }
     }
 
+    pub(super) fn inferred(&self) -> bool {
+        self.inferred.is_some()
+    }
+
     pub(super) fn existing(&self, id: foilfern_core::types::Uuid) -> bool {
         self.original.contains_key(&id)
     }

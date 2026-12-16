@@ -618,9 +618,42 @@ def check_adjustment(pair, saved):
     )
 
 
+def check_series(pair, saved):
+    """Both continuations must be planar and the primary via must have moved."""
+    series = pair["series"]
+    sites = {
+        (round(v["position"]["x"] * 1e6), round(v["position"]["y"] * 1e6))
+        for v in saved["vias"]
+        if v["net"] in pair["nets"]
+    }
+    old, new = [(p["x"], p["y"]) for p in series["moved_via_nm"]]
+    require(old not in sites and new in sites, "Unexpected series breakout location")
+    layers = set()
+    for net, expected in zip(series["nets"], series["lengths_nm"], strict=True):
+        require(
+            not any(v["net"] == net for v in saved["vias"]), f"Unexpected via on {net}"
+        )
+        length = 0
+        for trace in saved["traces"]:
+            if trace["net"] != net:
+                continue
+            layers.add(trace["layer"])
+            a, b = position(trace["from"]), position(trace["to"])
+            length += math.isqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2)
+        require(
+            length == expected and length > 0, f"Continuation length changed on {net}"
+        )
+    require(
+        len(layers) == 1 and layers <= {"top_cu", "bot_cu"},
+        "Series paths use different layers",
+    )
+
+
 def check_pairs(pairs, saved):
     """Verify whole pairs and any explicitly reported sections after reopening."""
     for pair in pairs:
+        if pair.get("series"):
+            check_series(pair, saved)
         if pair.get("adjustment"):
             check_adjustment(pair, saved)
         section = pair.get("section")

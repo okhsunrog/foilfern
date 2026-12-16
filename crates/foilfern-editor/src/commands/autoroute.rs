@@ -116,6 +116,18 @@ pub struct RoutingPairResult {
     /// Measured across all trace centerlines, including branches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adjustment: Option<Box<PairAdjustment>>,
+    /// A pair of planar continuations after matched series parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<Box<SeriesAdjustment>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SeriesAdjustment {
+    pub nets: [String; 2],
+    pub before_lengths_nm: [i64; 2],
+    pub lengths_nm: [i64; 2],
+    pub moved_via_nm: [Point; 2],
+    pub rerouted: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -710,6 +722,7 @@ impl Autoroute {
                 RoutingPairResult {
                     aligned_span: None,
                     adjustment: None,
+                    series: None,
                     section,
                     nets: request.nets.map(|id| resolve::net_name(p, Some(id))),
                     gap_nm: request.gap.to_nm(),
