@@ -60,7 +60,9 @@ def pad_vias(board, selectors):
             if key in selectors:
                 require(key not in pads, f"Ambiguous pad {key}")
                 require(pad.GetNetCode() > 0, f"Unconnected pad {key}")
-                require(pad.GetAttribute() == pcb.PAD_ATTRIB_SMD, f"Expected SMD pad {key}")
+                require(
+                    pad.GetAttribute() == pcb.PAD_ATTRIB_SMD, f"Expected SMD pad {key}"
+                )
                 pads[key] = pad
     for key in selectors:
         require(key in pads, f"Pad not present on board: {key}")
@@ -70,7 +72,9 @@ def pad_vias(board, selectors):
         if not isinstance(via, pcb.PCB_VIA):
             continue
         for key, pad in pads.items():
-            if pad.GetNetCode() != via.GetNetCode() or not pad.HitTest(via.GetPosition()):
+            if pad.GetNetCode() != via.GetNetCode() or not pad.HitTest(
+                via.GetPosition()
+            ):
                 continue
             require(
                 via.GetViaType() == pcb.VIATYPE_THROUGH,
@@ -219,7 +223,8 @@ def replay(source, target, saved, *, retain_pours=False, keep_pad_vias=()):
     require(len(board.GetTracks()) == len(fixed), "Unexpected tracks or vias on input")
     remaining = copper(board.GetTracks())
     require(
-        retain_pours or not any(
+        retain_pours
+        or not any(
             z.IsOnCopperLayer() and not z.GetIsRuleArea()
             for z in (board.GetArea(i) for i in range(board.GetAreaCount()))
         ),
@@ -397,10 +402,56 @@ def section_path(traces, ends):
     return path, holes
 
 
+def check_alignment(pair, span, saved):
+    """Check both actual diagonals and the projected, shared length."""
+    bands = []
+    for net, ends in zip(pair["nets"], span["ends_nm"], strict=True):
+        expected = sorted((p["x"], p["y"]) for p in ends)
+
+        def matches(t, net=net, expected=expected):
+            if t["net"] != net or t["layer"] != span["layer"]:
+                return False
+            points = [position(t[key]) for key in ("from", "to")]
+            return sorted((p.x, -p.y) for p in points) == expected
+
+        traces = [t for t in saved["traces"] if matches(t)]
+        require(len(traces) == 1, f"Missing or ambiguous aligned span on {net}")
+        (x, y), (xx, yy) = expected
+        require(xx > x and xx - x == abs(yy - y), "Expected a diagonal span")
+        sign = 1 if yy > y else -1
+        bands.append(
+            (
+                sign,
+                y - sign * x,
+                x + sign * y,
+                xx + sign * yy,
+                round(traces[0]["width"] * 1e6),
+            )
+        )
+    a, b = bands
+    require(
+        a[0] == b[0] and a[4] == b[4],
+        "Aligned spans have incompatible directions or widths",
+    )
+    pitch = pair["gap_nm"] + a[4]
+    require(abs(a[1] - b[1]) == math.isqrt(2 * pitch**2 - 1) + 1, "Wrong pair spacing")
+    shared = min(a[3], b[3]) - max(a[2], b[2])
+    require(
+        shared > 0 and math.isqrt(shared**2 // 2) == span["overlap_nm"],
+        "Wrong paired overlap",
+    )
+
+
 def check_pairs(pairs, saved):
     """Verify whole pairs and any explicitly reported sections after reopening."""
     for pair in pairs:
         section = pair.get("section")
+        if "aligned_span" in pair:
+            require(
+                not section and not pair.get("coupled"),
+                "Mixed alignment and joint routing",
+            )
+            check_alignment(pair, pair["aligned_span"], saved)
         require(not section or not pair.get("coupled"), "Mixed whole and partial pair")
         geometry = section["geometry"] if section else pair.get("coupled")
         if not geometry:
@@ -573,7 +624,10 @@ def main():
         version == pcb.GetBuildVersion(),
         "Use the same KiCad version for pcbnew and kicad-cli",
     )
-    geometry = dict(retain_pours=flags.retain_pours, keep_pad_vias=flags.keep_pad_vias)
+    geometry = {
+        "retain_pours": flags.retain_pours,
+        "keep_pad_vias": flags.keep_pad_vias,
+    }
     placed = placement(source, root, **geometry)
     start, before = verify(cli, placed)
     request = (
@@ -581,9 +635,7 @@ def main():
         if flags.request
         else request_for(placed, retain_pours=flags.retain_pours)
     )
-    saved, report = route(
-        flags.mcp.resolve(strict=True), placed, request, **geometry
-    )
+    saved, report = route(flags.mcp.resolve(strict=True), placed, request, **geometry)
     target = root / "routed.kicad_pcb"
     vias, length = replay(placed, target, saved, **geometry)
     left, after = verify(cli, target)

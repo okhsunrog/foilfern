@@ -1674,7 +1674,16 @@ A section never populates `coupled` or satisfies a whole-pair target.
 Forks, ambiguous spans and existing trace networks fall back to ordinary
 routing. The KiCad replay verifies section lengths by walking the saved
 trace anchors.
-It first checks shared turns, launch length adjustments and coordinated
+
+After an independent fallback closes the board, an automatic comparison
+can bring adjacent internal diagonals to the requested gap. It only
+moves a newly generated elbow between vias. The via centers, individual
+trace widths and total path lengths stay fixed. A refill and full validation
+check the edit before it can enter the patch. `aligned_span` reports the
+layer, both segments in net order and their projected `overlap_nm`.
+It makes no claim about the rest of the two nets.
+
+When searching for a trunk, Foilfern first checks shared turns, launch length adjustments and coordinated
 through vias at opposite pad rows. For pairs left over, weighted A*
 moves both traces together. When pad centers line up along the
 direction of travel, either trace can pass the nearer land on its

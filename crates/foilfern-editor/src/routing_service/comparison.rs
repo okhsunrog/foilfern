@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+mod alignment;
 mod automatic;
 pub use automatic::AutomaticRouting;
 use automatic::{AutomaticReport, Search};
@@ -349,8 +350,14 @@ impl RoutingComparisonJob {
                 .via_cost
                 .unwrap_or_else(|| foilfern_autoroute::RoutingRules::default().via_cost)
                 .to_mm();
-            let details = RoutingCandidateDetails::run_builtin(&mut trial.sandbox, board, request)?;
-            let after = trial.check_after(board, &before, &details, automatic.is_some())?;
+            let mut details =
+                RoutingCandidateDetails::run_builtin(&mut trial.sandbox, board, request)?;
+            let mut after = trial.check_after(board, &before, &details, automatic.is_some())?;
+            if let Some(search) = &automatic
+                && search.has_time()
+            {
+                alignment::polish(search, &mut trial.sandbox, board, &mut details, &mut after)?;
+            }
             let non_connectivity_errors = after.non_connectivity_errors();
             let critical_unrouted = after.unrouted_on(&critical);
             let (vias, trace_length_mm) = copper_cost(trial.sandbox.project(), board)?;

@@ -442,6 +442,14 @@ impl Search {
         }
     }
 
+    pub(super) fn existing(&self, id: foilfern_core::types::Uuid) -> bool {
+        self.original.contains_key(&id)
+    }
+
+    pub(super) fn has_time(&self) -> bool {
+        self.started.elapsed() < self.options.max_time
+    }
+
     pub(super) fn initial_plane_nets(
         &self,
         board: &Board,

@@ -110,6 +110,16 @@ pub struct RoutingPairResult {
     /// For multi-terminal chains, only the selected inter-package path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<Box<CoupledSection>>,
+    /// Exact inner-layer overlap after independent routing and validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aligned_span: Option<Box<AlignedSpan>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AlignedSpan {
+    pub layer: Layer,
+    pub ends_nm: [[Point; 2]; 2],
+    pub overlap_nm: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -680,6 +690,7 @@ impl Autoroute {
                         }))
                     });
                 RoutingPairResult {
+                    aligned_span: None,
                     section,
                     nets: request.nets.map(|id| resolve::net_name(p, Some(id))),
                     gap_nm: request.gap.to_nm(),
