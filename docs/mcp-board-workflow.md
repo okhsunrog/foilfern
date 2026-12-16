@@ -354,6 +354,14 @@ Pass `--freerouting PATH` for the same placement. A Freerouting timeout
 retains the native results, reports `status: "timeout"` and exits with
 code 2. Times include different stages and depend on machine load.
 
+The [ESP-PD-Sink replay](benchmarks/esp-pd-sink/HANDOFF.md) includes
+a repeatable four-layer request. For a separate connectivity check run
+`uv run scripts/check-gerber.py PROJECT.lpp` against a release MCP binary.
+The check matches plated pad drills and straight slots as well as vias.
+It checks each barrel against every layer in its span. Drill contacts
+with surface openings are reported separately for vias. Curved slots
+and multi-segment drill paths are outside the supported input.
+
 ## Review builtin routing before applying it
 
 For a fixed placement without traces, vias or planes, start with one

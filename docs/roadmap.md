@@ -157,8 +157,13 @@ Keep point-to-point repairs exact and count connectivity after reopening.
   layer transitions against nearby ground connections after refill.
 - [x] Feed failed searches back to placement. Compare small permitted moves
   against unchanged geometry with the same routing and DRC checks.
-- [ ] Freeze the changes before rerouting the ESP-PD-Sink board. Separate
-  the KiCad layout, historical native designs and fixed-placement comparisons.
+- [x] Freeze the changes before rerouting [ESP-PD-Sink](benchmarks/esp-pd-sink/HANDOFF.md).
+  The bare KiCad layout retained one ground gap. Preserving the two original
+  ground vias in U1.33 closed all connections after refill.
+- [ ] Match more of the USB pair and reduce skew while keeping all
+  connections and the remaining pad exits at the controller.
+- [ ] Compare the lengths of narrowed rail sections and KiCad minimum
+  connection width findings after each accepted change.
 
 ### Independent board controls
 

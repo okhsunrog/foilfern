@@ -343,6 +343,20 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 ## Routing and measurements available now
 
+- [ESP-PD-Sink](benchmarks/esp-pd-sink/HANDOFF.md) on release `8b28838`
+  completed the original KiCad placement with all pours and two retained
+  U1.33 vias. Removing those as well left one gap. No new KiCad errors
+  were introduced. The USB length difference and narrow connections
+  still need work. The original, without rerouting, has three open
+  connections at J1. Reimport of the off-axis D+ contact agrees with KiCad.
+  On the same PCB input Freerouting 2.6.0 left two GND gaps after SES
+  replay. Its 84 vias include nine on GND, against 66 of 152 in Foilfern.
+
+- With explicit pairs on six KiCad control boards, all six closed without
+  new KiCad errors on release `4e1862c`. The CSI interposer kept 10/10
+  pairs together. CM4 needed the analytical fallback (2/20 pairs) to retain
+  closure. The initial paired search left 18 opens on that board.
+
 - STM32F405 automatic comparison with USB priorities on the fixed 33-device
   placement, including the 25 ground vias. Foilfern and LibrePCB 2.1.1
   agreed after reopening the results. The release measurements here
