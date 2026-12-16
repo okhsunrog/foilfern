@@ -44,27 +44,36 @@ impl Frame {
     pub(super) fn half_span(self, size: [i64; 2]) -> i64 {
         (if self.across.0 != 0 { size[0] } else { size[1] }) / 2
     }
-    /// Keep the entire drill outside the source land. Split the spare
-    /// width evenly between that limit and the opposite copper keepout.
+    /// Leave room for the mask opening beside the land. Move the
+    /// drill toward a corner by the pad and lead half widths, and use
+    /// three quarters of the room between the nominal drill edge limit
+    /// and the opposite copper keepout. Check the real apertures later.
     pub(super) fn via(
         self,
         pads: [Point; 2],
-        half: i64,
+        pad_size: [i64; 2],
         diameters: [i64; 2],
         clearance: i64,
         width: i64,
     ) -> Option<(Point, Point)> {
         let [a, b] = pads;
         let [drill, copper] = diameters;
+        let half = self.half_span(pad_size);
+        let lateral = (if self.along.0 != 0 {
+            pad_size[0]
+        } else {
+            pad_size[1]
+        } + width)
+            / 2;
         let min = half + (drill + 1) / 2 + 10_000;
         let max = dot(b - a, self.across) - half - (copper + 1) / 2 - clearance;
-        if max < min || min <= width {
+        if max < min || min <= lateral {
             return None;
         }
-        let offset = min.midpoint(max);
+        let offset = min.midpoint(max).midpoint(max);
         Some((
-            self.place(a, -width, offset),
-            self.place(a, 0, offset - width),
+            self.place(a, -lateral, offset),
+            self.place(a, 0, offset - lateral),
         ))
     }
 
@@ -152,16 +161,16 @@ mod tests {
                     let b = p(4_000_000, 1_400_000);
                     let frame =
                         Frame::new([[a, p(3_000_000, 0)], [b, p(3_000_000, 1_400_000)]]).unwrap();
-                    let half = frame.half_span(if vertical {
+                    let size = if vertical {
                         [600_000, 500_000]
                     } else {
                         [500_000, 600_000]
-                    });
-                    assert_eq!(half, 300_000);
+                    };
+                    assert_eq!(frame.half_span(size), 300_000);
                     let via = frame
-                        .via([a, b], half, [300_000, 600_000], 160_000, 200_000)
+                        .via([a, b], size, [300_000, 600_000], 160_000, 200_000)
                         .unwrap();
-                    assert_eq!(via, (p(3_800_000, 550_000), p(4_000_000, 350_000)));
+                    assert_eq!(via, (p(3_650_000, 595_000), p(4_000_000, 245_000)));
                     let mate = [p(300_000, 0), p(2_900_000, 0)];
                     let lead = frame
                         .lead(
@@ -182,7 +191,7 @@ mod tests {
                         frame
                             .via(
                                 [a, p(4_000_000, 1_219_999)],
-                                half,
+                                size,
                                 [300_000, 600_000],
                                 160_000,
                                 200_000

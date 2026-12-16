@@ -1726,7 +1726,9 @@ new primary via beside the resistor and keep both output paths on the
 surface. It may reroute at most one other newly drawn, noncritical
 point-to-point signal to recover the corridor. The pass is transactional.
 It requires a shorter continuation, less mismatch, two fewer vias overall,
-preserved original copper and a new fill and validation. `series` reports
+preserved original copper and a new fill and validation. New drill
+contacts with lands, mask or paste apertures reject the shortcut.
+`series` reports
 the continuation net names and lengths in primary lane order, the old
 and new via centers and any displaced signal. The KiCad replay verifies
 both surface paths and the via location independently on reopening.

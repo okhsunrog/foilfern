@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foilfern_core::geometry::TraceAnchor;
+use foilfern_core::project::board::{assembly_review::AssemblyReview, drc::BoardDrcData};
 use foilfern_core::project::{BoardId, ComponentInstanceId, NetSignalId, Project, board::Board};
 use foilfern_core::types::{Layer, Point, Uuid};
 
@@ -183,7 +184,7 @@ impl Layout<'_> {
             .to_nm();
         let (site, bend) = frame.via(
             [near.pads[0], far.pads[0]],
-            frame.half_span(near.size),
+            near.size,
             [drill.to_nm(), diameter.to_nm()],
             clearance,
             w,
@@ -399,6 +400,25 @@ pub(super) fn polish(
             if via_count(&actual) + 2 > via_count(&initial) {
                 return Ok(None);
             }
+            // Copper clearance alone does not detect a drill cutting
+            // into a mask opening on its own net. Check every new via,
+            // including those added while restoring the displaced signal.
+            let data = BoardDrcData::new(p, board, &b.settings().drc_settings, true)
+                .map_err(|e| crate::Error::InvalidArgument(e.to_string()))?;
+            let assembly = AssemblyReview::inspect(&data)
+                .map_err(|e| crate::Error::InvalidArgument(e.to_string()))?;
+            if assembly.truncated
+                || assembly
+                    .drill_contacts
+                    .iter()
+                    .any(|c| !initial.contains_key(&c.via))
+                || assembly
+                    .invalid_spans
+                    .iter()
+                    .any(|id| !initial.contains_key(id))
+            {
+                return Ok(None);
+            }
             let cost = reference.review(p, b)?.summary;
             if cost.changes_without_common_plane > before.changes_without_common_plane
                 || cost.distant_changes > before.distant_changes
@@ -410,7 +430,11 @@ pub(super) fn polish(
         };
         // This is an optional shortcut. Refused or unrouteable proposals
         // leave the previously validated candidate unchanged.
-        if let Ok(Some(updated)) = trial() {
+        let outcome = trial();
+        if matches!(&outcome,Err(RoutingError::Editor(e)) if e.rollback_failed()) {
+            return outcome.map(|_| ());
+        }
+        if let Ok(Some(updated)) = outcome {
             *after = updated;
             result.aligned_span = Some(Box::new(span));
             result.series = Some(Box::new(report));
