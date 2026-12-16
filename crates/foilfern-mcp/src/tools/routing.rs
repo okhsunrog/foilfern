@@ -311,6 +311,9 @@ pub struct AutomaticArgs {
     pub max_time_ms: Option<u64>,
     /// Number of candidate slots to reserve and clean solutions to seek (1–3, default 1).
     pub keep: Option<usize>,
+    /// Before routing, connect surface lands to inner pours. By default
+    /// retry nets that lost connectivity in a previous trial. Whole board only.
+    pub plane_fanout: Option<bool>,
 }
 
 impl AutomaticArgs {
@@ -323,6 +326,7 @@ impl AutomaticArgs {
                 .map_or(defaults.max_time, Duration::from_millis),
             keep: self.keep.unwrap_or(defaults.keep),
             adaptive_via_cost,
+            plane_fanout: self.plane_fanout,
         }
     }
 }
@@ -839,6 +843,16 @@ pub fn prepare_comparison_job(
         if args.trials.is_some() || args.orders.is_some() {
             return Err(ToolError::invalid(
                 "Automatic comparison selects its own orders and trials.",
+            ));
+        }
+        if args
+            .automatic
+            .as_ref()
+            .is_some_and(|a| a.plane_fanout == Some(true))
+            && (!options.nets.is_empty() || options.refill_passes == Some(0))
+        {
+            return Err(ToolError::invalid(
+                "Early plane fanout requires whole-board routing and a refill budget.",
             ));
         }
         let bare = bare_board(open.project(), &options)?;

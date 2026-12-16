@@ -338,6 +338,13 @@ impl RoutingComparisonJob {
                 .sandbox
                 .update_derived_data(|project| project.rebuild_planes(board, None))?
                 .map_err(Error::from_export)?;
+            if let Some(search) = &automatic {
+                let targets = search.initial_plane_nets(
+                    resolve_board(trial.sandbox.project(), Some(board))?,
+                    &request,
+                );
+                trial.anchor_inner_planes(board, &request, targets)?;
+            }
             let via_cost_mm = request
                 .via_cost
                 .unwrap_or_else(|| foilfern_autoroute::RoutingRules::default().via_cost)

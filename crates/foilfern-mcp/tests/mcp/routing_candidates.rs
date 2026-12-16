@@ -1370,6 +1370,30 @@ fn automatic_refill_can_bridge_a_cut_plane_to_a_surviving_inner_region() {
     );
     write::undo_redo(&mut session, Default::default(), false).unwrap();
     assert_eq!(board_value(&session), original);
+    let params = json!({"automatic":{"max_trials":1,"plane_fanout":true},"options":{
+        "layers":["bottom","inner1"],"layer_cost_percent":{"inner1":400},
+        "grid_pitch":0.1,"trace_width":0.2,"refill_passes":1
+    }});
+    for (field, override_value) in [("nets", json!(["B"])), ("refill_passes", json!(0))] {
+        let mut bad = params.clone();
+        bad["options"][field] = override_value;
+        assert!(routing::prepare_comparison_job(&session, args(bad)).is_err());
+    }
+    let early = automatic_comparison(&mut session, params);
+    assert_eq!(
+        early["automatic"]["attempts"][0]["initial_plane_taps"], 1,
+        "{early}"
+    );
+    let applied = routing::routing_apply(
+        &mut session,
+        args(json!({"candidate":early["recommended"]})),
+    )
+    .unwrap()
+    .result;
+    assert_eq!(applied["refill"]["initial_plane_taps"], 1);
+    assert_eq!(applied["validation"]["after"]["unrouted"], 0);
+    write::undo_redo(&mut session, Default::default(), false).unwrap();
+    assert_eq!(board_value(&session), original);
 }
 
 #[test]

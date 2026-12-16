@@ -10,6 +10,7 @@ pub(crate) fn reconnect_planes(
     board: BoardId,
     nets: &BTreeSet<NetSignalId>,
     request: &Autoroute,
+    inner_only: bool,
 ) -> Result<(usize, usize)> {
     let project = editor.project();
     let b = resolve::board(project, Some(board))?;
@@ -21,6 +22,11 @@ pub(crate) fn reconnect_planes(
     }
     let mut regions = vec![];
     for (&id, plane) in b.planes() {
+        // Surface fills can be split by signal escape. In the early
+        // alternative require a connection to an internal layer instead.
+        if inner_only && !plane.layer().is_inner() {
+            continue;
+        }
         let Some(net) = plane.net().filter(|n| nets.contains(n)) else {
             continue;
         };

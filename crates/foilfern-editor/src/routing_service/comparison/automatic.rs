@@ -26,6 +26,9 @@ pub struct AutomaticRouting {
     pub keep: usize,
     /// Allow a second via price when the caller supplied no explicit price.
     pub adaptive_via_cost: bool,
+    /// Use short connections to the inner planes before signal fanout.
+    /// When omitted only repeat a failed plane net on a later trial.
+    pub plane_fanout: Option<bool>,
 }
 
 impl Default for AutomaticRouting {
@@ -35,6 +38,7 @@ impl Default for AutomaticRouting {
             max_time: Duration::from_secs(120),
             keep: 1,
             adaptive_via_cost: false,
+            plane_fanout: None,
         }
     }
 }
@@ -102,6 +106,8 @@ pub struct Attempt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layers: Option<Vec<Layer>>,
     pub effort: RoutingEffort,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_plane_taps: Option<usize>,
     pub optimize_vias: bool,
     /// A price experiment may pass DRC yet lose to its starting solution.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -319,6 +325,7 @@ pub(super) struct Search {
     selected: Option<BTreeSet<NetSignalId>>,
     attempts: Vec<Attempt>,
     solutions: usize,
+    lost_plane_nets: BTreeSet<NetSignalId>,
     stop: Option<StopReason>,
 }
 
@@ -401,6 +408,7 @@ impl Search {
             selected,
             attempts: Vec::new(),
             solutions: 0,
+            lost_plane_nets: BTreeSet::new(),
             stop: None,
         })
     }
@@ -429,6 +437,39 @@ impl Search {
         } else {
             vec![request]
         }
+    }
+
+    pub(super) fn initial_plane_nets(
+        &self,
+        board: &Board,
+        request: &Autoroute,
+    ) -> BTreeSet<NetSignalId> {
+        if self.selected.is_some() || self.options.plane_fanout == Some(false) {
+            return BTreeSet::new();
+        }
+        // Preserve the same launch geometry on an unguided control.
+        if self.options.plane_fanout.is_none()
+            && self.attempts.len() == 1
+            && request
+                .return_path
+                .as_ref()
+                .is_some_and(|p| p.guide == Some(false))
+            && self.attempts[0]
+                .return_path
+                .as_ref()
+                .is_some_and(|p| p.guided)
+        {
+            return BTreeSet::new();
+        }
+        board
+            .planes()
+            .values()
+            .filter(|plane| plane.layer().is_inner())
+            .filter_map(|plane| plane.net())
+            .filter(|net| {
+                self.options.plane_fanout == Some(true) || self.lost_plane_nets.contains(net)
+            })
+            .collect()
     }
 
     pub(super) fn selected_gaps(&self, snapshot: &RoutingSnapshot) -> usize {
@@ -522,7 +563,14 @@ impl Search {
             let base = &self.attempts[index];
             excessive_detour(&base.added, &added, base.via_cost_mm)
         });
+        self.lost_plane_nets
+            .extend(&info.validation.unrouted_regressions);
         self.attempts.push(Attempt {
+            initial_plane_taps: info
+                .refill
+                .as_ref()
+                .map(|r| r.initial_plane_taps)
+                .filter(|n| *n != 0),
             excessive_detour,
             attempt: self.attempts.len() + 1,
             elapsed_ms: elapsed.as_millis(),

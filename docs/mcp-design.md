@@ -1770,8 +1770,17 @@ boards it can connect disconnected groups to surviving filled regions
 with through vias and short leads. The search recomputes islands from
 the current fill for that pass. A new refill and whole-board validation
 check the proposed connections. `refill.trials[].plane_taps` counts these
-vias within the trial's via total and is omitted for zero. For manually
-scoped routing, explicitly include a previously connected plane net to
+vias within the trial's via total and is omitted for zero.
+
+When refill still loses a connection, later automatic trials can give
+that net early access to internal planes, before routing the signals
+that might split surface fills. `automatic.plane_fanout:true` tries this
+on every trial for inner plane nets. It requires a whole-board search
+and a nonzero refill budget. Set it to false to disable early connections.
+See `initial_plane_taps` in the attempt and the preview's `refill` report
+for the count when used.
+
+For manually scoped routing, include a previously connected plane net to
 authorize repairs. Other follow-ups with no net list operate only on nets
 already open in the original snapshot. Additional runs keep layer,
 priority, width, via, clearance and

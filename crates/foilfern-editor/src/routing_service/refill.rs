@@ -24,6 +24,9 @@ const MAX_PASSES: usize = 3;
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct RefillReport {
     pub max_passes: usize,
+    /// Early access to inner pours before surface signal routing.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub initial_plane_taps: usize,
     pub trials: Vec<RefillTrial>,
 }
 
@@ -79,8 +82,39 @@ impl RoutingSource {
         }
         self.refill = (passes > 0).then(|| RefillReport {
             max_passes: passes,
+            initial_plane_taps: 0,
             trials: Vec::new(),
         });
+        Ok(())
+    }
+
+    pub(super) fn anchor_inner_planes(
+        &mut self,
+        board: BoardId,
+        request: &Autoroute,
+        targets: BTreeSet<NetSignalId>,
+    ) -> Result<(), RoutingError> {
+        let Some(report) = &mut self.refill else {
+            return Ok(());
+        };
+        if targets.is_empty() || request.nets.is_some() {
+            return Ok(());
+        }
+        let editor = &mut self.sandbox;
+        let existing = |p: &foilfern_core::project::Project| -> Result<_, RoutingError> {
+            Ok(region::copper(p, resolve_board(p, Some(board))?)?)
+        };
+        let protected = existing(editor.project())?;
+        let (_, taps) = crate::commands::reconnect_planes(editor, board, &targets, request, true)?;
+        if taps > 0 {
+            region::ensure_preserved_copper(
+                &protected,
+                &existing(editor.project())?,
+                &BTreeSet::new(),
+            )?;
+            rebuild_connectivity(editor, board)?;
+            report.initial_plane_taps = taps;
+        }
         Ok(())
     }
 
@@ -151,7 +185,7 @@ impl RoutingSource {
             // are never copied into the permanent routing graph. A fresh
             // fill and normal continuation still decide whether to retain it.
             let (leads, taps) = if automatic && selected.is_none() {
-                crate::commands::reconnect_planes(editor, board, &nets, request)?
+                crate::commands::reconnect_planes(editor, board, &nets, request, false)?
             } else {
                 (0, 0)
             };
