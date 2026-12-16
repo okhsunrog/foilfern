@@ -5051,10 +5051,14 @@ fn automatic_via_cleanup_competes_with_the_checked_original() {
     let params = json!({"automatic":{"max_trials":3},"options":{"grid_pitch":0.2,"via_size":0.8,"via_drill":0.3}});
     let trial = automatic_comparison(&mut session, params.clone());
     let attempts = trial["automatic"]["attempts"].as_array().unwrap();
-    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    // The remaining slot samples another order at a higher via price.
+    assert_eq!(attempts.len(), 3, "{attempts:?}");
     assert_eq!(attempts[0]["optimize_vias"], false);
     assert_eq!(attempts[1]["optimize_vias"], true);
     assert_eq!(attempts[1]["effort"]["via_trials"], 2);
+    assert_eq!(attempts[2]["optimize_vias"], true);
+    assert_eq!(attempts[2]["order"], "constrained_first");
+    assert_eq!(attempts[2]["via_cost_mm"], 6.0);
     assert!(
         attempts
             .iter()

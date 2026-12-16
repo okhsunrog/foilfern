@@ -348,6 +348,10 @@ pub(super) struct Search {
     adaptive: bool,
     plated_span: Option<Length>,
     price_reference: Option<usize>,
+    /// First clean complete attempt and its request, the via ladder origin.
+    ladder_reference: Option<(usize, Autoroute)>,
+    /// Via ladder steps already queued or skipped.
+    ladder: usize,
     selected: Option<BTreeSet<NetSignalId>>,
     attempts: Vec<Attempt>,
     solutions: usize,
@@ -448,6 +452,8 @@ impl Search {
             adaptive,
             plated_span,
             price_reference: None,
+            ladder_reference: None,
+            ladder: 0,
             started,
             original: region::copper(project, board)?,
             inner_planes,
@@ -684,6 +690,9 @@ impl Search {
             && !excessive_detour;
         if complete && info.validation.new_warning_count == 0 {
             self.solutions += 1;
+            if self.ladder_reference.is_none() {
+                self.ladder_reference = Some((self.attempts.len() - 1, request.as_ref().clone()));
+            }
         }
         let count = self.attempts.len();
         // A path that looks good before refill can lose its reference
@@ -730,6 +739,9 @@ impl Search {
                         self.price_reference = Some(count - 1);
                     }
                 }
+                requests.insert(count, next);
+                None
+            } else if let Some(next) = self.via_ladder(requests) {
                 requests.insert(count, next);
                 None
             } else {
@@ -842,6 +854,62 @@ impl Search {
             None
         };
         !excessive_detour
+    }
+
+    /// Spend remaining trials of a whole unrouted plane-free board on fewer
+    /// layer changes. Results vary with both order and price, so a few
+    /// combinations are sampled. Each is measured against the first clean
+    /// solution with its original price, so the detour budget does not
+    /// compound across steps.
+    fn via_ladder(&mut self, requests: &[Autoroute]) -> Option<Autoroute> {
+        const STEPS: [(RoutingOrder, i64); 3] = [
+            (RoutingOrder::ConstrainedFirst, 2),
+            (RoutingOrder::ShortestFirst, 4),
+            (RoutingOrder::ConstrainedFirst, 4),
+        ];
+        if !self.adaptive
+            || self.options.keep != 1
+            || self.selected.is_some()
+            || self.attempts.len() >= self.options.max_trials
+            || !self.has_time()
+        {
+            return None;
+        }
+        let (index, reference) = self.ladder_reference.as_ref()?;
+        let fewest = self
+            .attempts
+            .iter()
+            .filter(|a| {
+                a.acceptable
+                    && a.selected_unrouted == 0
+                    && a.new_warnings == 0
+                    && !a.excessive_detour
+            })
+            .map(|a| a.added.vias)
+            .min()?;
+        if fewest == 0 || !reference.pair_preferences.is_empty() {
+            return None;
+        }
+        let price = reference
+            .via_cost
+            .unwrap_or_else(|| foilfern_autoroute::RoutingRules::default().via_cost);
+        if price <= Length::ZERO {
+            return None;
+        }
+        while let Some(&(order, factor)) = STEPS.get(self.ladder) {
+            self.ladder += 1;
+            let next = Autoroute {
+                order: Some(order),
+                via_cost: Some(Length::new(price.to_nm().saturating_mul(factor))),
+                optimize_vias: Some(true),
+                ..reference.clone()
+            };
+            if !requests.contains(&next) {
+                self.price_reference = Some(*index);
+                return Some(next);
+            }
+        }
+        None
     }
 
     pub(super) fn stopped(&self) -> bool {

@@ -2397,6 +2397,18 @@ disables automatic price changes. A repriced trial marked `excessive_detour` is
 discarded if the extra length exceeds 5% or twice the original via cost
 per saved hole.
 
+Via counts vary with both connection order and price, so for a
+whole-board request on a board without planes, explicit `via_cost`,
+`optimize_vias` or layer costs (API 88), the remaining trials sample fewer
+layer changes once a clean solution still has new vias. The steps are `constrained_first` at twice
+the price, then `shortest_first` and `constrained_first` at four times
+it, each with `optimize_vias`. Each step is measured against the first
+clean solution and its price with the same detour rule. Steps stop at
+`max_trials`, the time limit, a solution without new vias, `keep` above
+one, a net selection or pair preferences. Ranking then prefers the fewest
+vias among retained candidates, so check `automatic.attempts` for the
+length each step added.
+
 `automatic.stop_reason` reports `target_reached`, `no_selected_gaps`,
 `trial_limit`, `time_limit` or `exhausted`. Each retained candidate's
 one-based `attempt` links to `automatic.attempts`. Discarded trials have

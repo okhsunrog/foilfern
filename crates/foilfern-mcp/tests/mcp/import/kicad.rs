@@ -1464,6 +1464,96 @@ fn automatic_setup_follows_geometry_and_preserves_explicit_requests() {
 }
 
 #[test]
+fn automatic_comparison_samples_fewer_vias_within_the_detour_budget() {
+    // Three crossing surface pairs on two layers need layer changes.
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("surface.kicad_pcb");
+    let mut source = String::from(
+        r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 20 20) (layer "Edge.Cuts"))
+      (footprint "Test:Lands" (layer "F.Cu") (at 0 0) (attr smd)
+        (property "Reference" "U1" (at 10 10 0) (layer "F.SilkS") (effects (font (size 1 1))))"#,
+    );
+    for (i, (x, y, net)) in [
+        (2, 1.5, "A"),
+        (10, 1.5, "B"),
+        (18, 1.5, "C"),
+        (18, 18.5, "A"),
+        (10, 18.5, "B"),
+        (2, 18.5, "C"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        source.push_str(&format!(
+            r#"
+            (pad "{i}" smd rect (at {x} {y}) (size 1.2 1.2) (layers "F.Cu" "F.Mask") (net "{net}"))"#
+        ));
+    }
+    source.push_str("))");
+    fs::write(&pcb, source).unwrap();
+    let (mut session, _) = create(
+        dir.path(),
+        "surface",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    let before = board(&session);
+    for explicit in [false, true] {
+        let mut options =
+            json!({"trace_width":0.2,"grid_pitch":0.2,"via_size":0.6,"via_drill":0.3});
+        if explicit {
+            options["via_cost"] = json!(3.0);
+        }
+        let job = routing::prepare_comparison_job(
+            &session,
+            serde_json::from_value(json!({"options":options,"automatic":{}})).unwrap(),
+        )
+        .unwrap();
+        let data =
+            routing::finish_comparison(&mut session, routing::run_comparison_job(job).unwrap())
+                .unwrap()
+                .result;
+        let attempts = data["automatic"]["attempts"].as_array().unwrap();
+        assert_eq!(attempts[0]["unrouted"], 0, "{attempts:?}");
+        assert!(attempts[0]["added"]["vias"].as_u64().unwrap() > 0);
+        assert_eq!(attempts[1]["optimize_vias"], true, "{attempts:?}");
+        if explicit {
+            assert_eq!(attempts.len(), 2, "{attempts:?}");
+        } else {
+            assert!(attempts.len() > 2, "{attempts:?}");
+            assert_eq!(attempts[2]["order"], "constrained_first");
+            assert_eq!(attempts[2]["optimize_vias"], true);
+            assert_eq!(attempts[2]["via_cost_mm"], 6.0);
+            let base = attempts[0]["added"]["length_mm"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|v| v.as_f64().unwrap())
+                .sum::<f64>();
+            let fewest = attempts
+                .iter()
+                .filter(|a| a["excessive_detour"] != true && a["acceptable"] == true)
+                .map(|a| a["added"]["vias"].as_u64().unwrap())
+                .min()
+                .unwrap();
+            let recommended = data["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["candidate"] == data["recommended"])
+                .unwrap();
+            assert_eq!(recommended["vias"].as_u64().unwrap(), fewest, "{data}");
+            assert!(recommended["trace_length_mm"].as_f64().unwrap() <= base * 1.05 + 1.0);
+        }
+        assert!(data["recommended"].is_string());
+    }
+    assert_eq!(board(&session), before);
+}
+
+#[test]
 fn inner_tracks_see_the_full_unconnected_plated_land_after_import() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("inner.kicad_pcb");

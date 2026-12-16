@@ -343,6 +343,21 @@ non-connectivity counters and per-net regression gates retain their scope. See
 
 ## Routing and measurements available now
 
+- Sprig (STM32F030 TSSOP-20, three headers, 26 x 32 mm, two layers, no
+  pours, 0.2 mm traces, 0.6/0.3 mm vias) was routed on the same two fixed
+  placements by builtin search and FreeRouting 2.6.0 through Foilfern.
+  On an external agent's placement FreeRouting gave 7 vias and 308.7 mm.
+  On the KiCad placement it gave 5 vias and 309.3 mm. Builtin results
+  depend on order and via price and are not monotonic in price; at 15 mm
+  the KiCad placement had 8 vias, at 7 mm it had 6. With API 88 automatic
+  comparison samples order and price after the first clean solution. It
+  went from 12 to 10 vias (274.9 to 278.0 mm) and from 10 to 5 vias (284.9
+  to 288.5 mm) on the two placements, without any routing settings beyond
+  dimensions. A 7-via, 290.6 mm candidate on the first placement exceeded
+  the 5% detour budget and was discarded. API 88 also reports dimensions
+  raised by rule minimums, such as a 0.6 mm via raised to 0.7 mm by a
+  0.2 mm minimum annular ring.
+
 - [ESP-PD-Sink](benchmarks/esp-pd-sink/HANDOFF.md) on release `4fa9e9e`
   completed the KiCad placement in one automatic trial, with no routing
   profile. The opt-in thermal import retained the two existing U1.33
