@@ -105,8 +105,11 @@ new errors. This replay measures geometric centerline coverage.
 
 ## ESP32-C3 USB-PD sink benchmark
 
-Use the KiCad source at commit `5b96caf` on `epr-48v` for the next real
-board replay. The four-layer board has 86 footprints, 1,442 trace
+See [the current ESP-PD-Sink replay](benchmarks/esp-pd-sink/HANDOFF.md)
+for automatic routing, checks of both USB plug orientations and the KiCad
+and native fabrication comparison. The following measurements describe
+the earlier import and repair experiments on `5b96caf` from `epr-48v`.
+The four-layer board has 86 footprints, 1,442 trace
 segments and 285 vias. The original routing is a comparison baseline.
 KiCad 10.0.7 DRC on the original reports four copper-to-hole errors at
 J2, three open connections between J1 shield pads, and 211 warnings.
@@ -123,8 +126,9 @@ the four-layer board outline. The 12 unnumbered KiCad entries were
 paste and mask apertures and non-plated holes. The initial Foilfern board had
 169 open connections after fill. Its remaining DRC errors included two
 copper-to-hole findings and a keepout finding on the antenna pad. The
-KiCad keepout allows pads, while the native copper keepout covers pads
-as well as tracks and vias. THT-only zone thermal relief maps to solid
+KiCad keepout allows pads. Foilfern now retains that source permission
+on the imported board zone. LibrePCB still covers pads as well as tracks
+and vias. THT-only zone thermal relief maps to solid
 connections. The routing setup retains the layer count and total
 thickness. Dielectric stack details and 3D assets remain in the source.
 

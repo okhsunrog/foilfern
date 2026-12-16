@@ -160,12 +160,27 @@ Keep point-to-point repairs exact and count connectivity after reopening.
 - [x] Freeze the changes before rerouting [ESP-PD-Sink](benchmarks/esp-pd-sink/HANDOFF.md).
   The bare KiCad layout retained one ground gap. Preserving the two original
   ground vias in U1.33 closed all connections after refill.
-- [ ] Match more of the USB pair and reduce skew while keeping all
-  connections and the remaining pad exits at the controller.
-- [ ] Compare the lengths of narrowed rail sections and KiCad minimum
-  connection width findings after each accepted change.
+- [x] Infer a dense-board strategy from the pad rows and the reference
+  pours. Retain only confirmed arrays of existing in-pad vias when the
+  KiCad import requests `reroute_thermal`.
+- [x] Increase USB coupling on the saved board, check both plug orientations
+  and keep the continuations after the series parts on one surface.
+  [ESP-PD-Sink](benchmarks/esp-pd-sink/HANDOFF.md) closed with 0.189 mm
+  total trace mismatch, versus 2.720 mm with the earlier explicit profile.
+- [x] Measure reduced-width rail sections and inspect actual pad coverage.
+  Eliminate the ten KiCad connection-width warnings on this placement.
+- [x] Compare plated connectivity and via-to-mask and via-to-paste contacts
+  across both exporters. Detect swapped openings even at identical counts.
+- [ ] Reduce full-width gaps over the reference plane without losing
+  connections or increasing the worst plug-path mismatch. Recheck the
+  saved ground fill and keep a second board as a regression control.
 
 ### Independent board controls
+
+- [ ] Use the retained-zone controls to recover the five GND gaps on ECP5
+  and the last GPIO on RP2040 Minimal. Reject trials that leave the C15
+  thermal relief with fewer spokes than the KiCad zone requires. Keep these
+  results separate from the placement-only controls.
 
 - [x] Freeze the charger-tested policy before reading the new routing
   geometry. [Cheap FOCer 2](benchmarks/cheap-focer-2/README.md) closed

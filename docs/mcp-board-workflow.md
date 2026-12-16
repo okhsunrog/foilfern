@@ -371,9 +371,9 @@ Use `--keep-pad-vias U1.33` to retain existing same-net through vias
 whose centers lie on that SMD pad. Repeat for other lands. This preserves
 the existing holes with no other tracks, uses native pad contacts and
 checks the retained net, position and dimensions on readback. The report
-separates input via count from total vias. A supplied request selects its
-own options in both modes. With `--request FILE`,
-it checks paired lengths, skew and layer against the reopened tracks.
+separates input via count from total vias. For inferred and explicit pairs the script
+verifies reported lengths, skew, layer changes and overlaps after reopening. Use
+`--request FILE` to reproduce a specific comparison.
 Pass `--freerouting PATH` for the same placement. A Freerouting timeout
 retains the native results, reports `status: "timeout"` and exits with
 code 2. Times include different stages and depend on machine load.
