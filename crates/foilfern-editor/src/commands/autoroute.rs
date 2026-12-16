@@ -51,6 +51,9 @@ use crate::error::{Error, Result};
 use foilfern_core::project::board_requirements::{Check, Requirements, Severity};
 
 mod diagonal;
+mod hints;
+pub(crate) use hints::hints as placement_hints;
+pub use hints::{PlacementRole, RoutingPlacementHint};
 mod reference;
 pub use reference::{
     ReturnGap, ReturnPathPreference, ReturnPathReview, ReturnPathSummary, ReturnTransition,
@@ -372,6 +375,9 @@ pub struct AutorouteResult {
     pub pair_results: Vec<RoutingPairResult>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub escape_plans: Vec<RoutingEscape>,
+    /// Unlocked devices with exact frontier hits or a failed endpoint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placement_hints: Vec<RoutingPlacementHint>,
     /// Number of air wires given to the router.
     pub air_wires: usize,
     /// Number of routed connections.
@@ -716,6 +722,11 @@ impl Autoroute {
             trace_width_profile: self.neck_down.map_or_else(Vec::new, |_| {
                 trace_width_profile(p, &extracted.problem, &result)
             }),
+            placement_hints: if self.search_evidence {
+                placement_hints(p, b, &failed_requests, None)
+            } else {
+                Vec::new()
+            },
             failed_requests,
             skipped_outside_region: extracted
                 .outside_region

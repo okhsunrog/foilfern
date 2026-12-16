@@ -353,6 +353,13 @@ non-connectivity counters and per-net regression gates retain their scope. See
   | Two outer GND pours | 60 → 0 | 63 | 695 mm | 0 / 45 |
   | Two outer signal layers, GND and 3.3 V inside | 67 → 0 | 61 | 753 mm | 0 / 45 |
 
+  With `return_path` on GND and full-width USB measurement, release
+  `02f1094` (same binary path and placement) reduced unbacked length
+  from 19.188 to 4.697 mm on two layers and from 11.267 to 0 mm on four
+  against `405f852`. The two USB nets grew from 32.652 to 40.272 mm
+  combined. The boards used 66 and 62 vias respectively with unchanged
+  closure and DRC. Signal integrity remains unverified.
+
 - Two automatic trials closed 326/335 on both charger layouts. In five
   trials `deferred_repair` improved A to 327, while B kept `regional` at
   326. Neither saved result added a drill-to-land overlap or KiCad error.

@@ -2020,7 +2020,8 @@ endpoints stay fixed. Failure reports retain the original air wire.
 #### Compare placements with routing
 
 `routing_placement_compare` accepts one or two explicitly authorized unlocked
-`targets`. Give each a list of absolute board `positions` and optional
+`targets`. To supply poses directly, give each a list of absolute board
+`positions` and optional
 `rotations` in degrees. Omitted rotations preserve the device's current angle.
 The Cartesian product is limited to 16 poses and is tried in request order.
 Every trial uses the same `copper` template and explicit continuation nets.
@@ -2046,8 +2047,32 @@ checks. It retains the best one to three patches (default two). The default
 Use `routing_preview` and `routing_apply` to review and apply a patch or
 `routing_discard` to free its slot. Unlisted copper and placements are protected.
 
-`routing_placement_start` accepts the same copper template and requirements.
-For each target, give explicit `positions` or a `region` with a positive
+To look for small shifts that unblock routes, give every target a
+positive `max_shift_mm` instead of positions, rotations or a grid.
+
+```json
+{"targets":[{"component":"R3","max_shift_mm":0.4}],
+ "copper":{"route":{"nets":["SDA","SCL"]}},"max_candidates":1}
+```
+
+The first trial routes without moving any part. Further trials use
+the same routing options and original board. A lead comes from a
+sampled obstruction or an endpoint on a failed connection. With
+`search_evidence:true` the router also exposes up to eight unlocked
+`routing.placement_hints` before any move is authorized.
+
+Only named devices can move, within their own radius at the original
+angle. Existing attached traces stay protected unless listed in
+`copper.remove_traces`. Include their nets in `copper.route.nets`.
+A changed pose must reduce selected gaps compared with the stationary
+trial without any per-net regressions. Each trial reports `movement`
+with its total shift, leads and measured improvements. After connectivity,
+shorter moves rank first. The search refines complete solutions along the
+tested direction and cannot guarantee a global minimum. Applying a
+recommendation is a separate step. The synchronous budget is 16 trials.
+
+`routing_placement_start` accepts the same copper template and requirements,
+including `max_shift_mm`. For a predefined search, give explicit `positions` or a `region` with a positive
 `pitch_mm`. The region bounds footprint **centers**. Grid coordinates start
 at `region.min` and advance by the pitch up to `region.max`, inclusive
 when it falls on the grid. Up to 64 center/rotation choices per device

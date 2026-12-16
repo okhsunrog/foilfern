@@ -1305,7 +1305,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Compare up to 16 combinations of explicit positions and rotations for one or two unlocked devices. Each trial uses the same authorized copper removals, optional local via offsets and builtin continuation. Returns checked candidates, rejected poses, pad-to-pad lengths and required plane contacts. Preview, apply or discard any returned candidate separately."
+        description = "Compare up to 16 poses of one or two unlocked devices. Give positions and optional rotations or max_shift_mm and explicit route nets to search from actual failures. Each trial uses the same authorized copper removals, optional local via offsets and builtin continuation. Returns checked candidates, rejected poses, pad-to-pad lengths and required plane contacts. Preview, apply or discard any returned candidate separately."
     )]
     async fn routing_placement_compare(
         &self,
@@ -1321,7 +1321,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Start a bounded placement search in the background. For each authorized device give positions or a region and pitch_mm to generate them. Poll routing_placement_status for progress and checked alternatives."
+        description = "Start a bounded placement search in the background. For each authorized device give positions, a region with pitch_mm, or max_shift_mm to follow routing failures. Poll routing_placement_status for progress and checked alternatives."
     )]
     async fn routing_placement_start(
         &self,

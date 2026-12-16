@@ -3992,6 +3992,156 @@ fn trace_path_measurement_counts_real_vias_and_both_layers() {
     assert_eq!(branched["via_reduction"], json!([]));
 }
 
+fn narrow_passage(dir: &Path) -> Session {
+    use foilfern_core::geometry::ZoneRules;
+    use foilfern_core::types::{Layer, Point};
+    use foilfern_editor::commands::{AddZone, closed_path};
+    let mut session = board_session(dir);
+    schematic_edit::component_add(
+        &mut session,
+        args(json!({"part":"R-0805","designator":"R3","value":"1k"})),
+    )
+    .unwrap();
+    board_edit::device_place(
+        &mut session,
+        args(json!({"component":"R3","position":{"x":10.975,"y":9.025},"rotation":0})),
+    )
+    .unwrap();
+    // Two copper exclusions leave a narrow channel across R3's first
+    // pad. The stationary pose passes DRC but neither side fits a track.
+    for (lo, hi) in [(0, 8_000_000), (10_050_000, 20_000_000)] {
+        session
+            .project_mut()
+            .unwrap()
+            .editor
+            .execute(AddZone {
+                board: None,
+                layers: [Layer::TOP_COPPER].into_iter().collect(),
+                rules: ZoneRules::NO_COPPER,
+                outline: closed_path(&[
+                    Point::from_nm(9_800_000, lo),
+                    Point::from_nm(10_200_000, lo),
+                    Point::from_nm(10_200_000, hi),
+                    Point::from_nm(9_800_000, hi),
+                ]),
+            })
+            .unwrap();
+    }
+    session
+}
+
+#[test]
+fn placement_feedback_opens_a_channel_and_refines_the_verified_shift() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = narrow_passage(temp.path());
+    let before = board_value(&session);
+    let unchanged=routing::routing_prepare(&mut session,args(json!({"nets":["A"],"layers":["top"],"trace_width":0.2,"grid_pitch":0.05,"search_evidence":true}))).unwrap().result;
+    let routing = &unchanged["routing"];
+    assert_eq!(routing["unrouted"], 1, "{routing}");
+    let lead = &routing["placement_hints"][0];
+    assert_eq!(lead["name"], "R3", "{routing}");
+    assert_eq!(lead["role"], "blocker");
+    assert!(lead["clearance_shift_nm"].is_object());
+    let request = json!({
+        "targets":[{"component":"R3","max_shift_mm":0.33}],
+        "copper":{"route":{"nets":["A"],"layers":["top"],"trace_width":0.2,"grid_pitch":0.05}},
+        "max_candidates":1
+    });
+    let job = routing::prepare_placement(&session, args(request)).unwrap();
+    let result = routing::finish_placement(&mut session, routing::run_placement(job).unwrap())
+        .unwrap()
+        .result;
+    let trials = result["trials"].as_array().unwrap();
+    assert_eq!(trials[0]["movement"]["total_shift_mm"], 0.);
+    assert_eq!(trials[0]["movement"]["stationary_unrouted"], 1);
+    assert!(trials.len() <= 16);
+    assert!(result["recommended"].is_string(), "{result}");
+    let kept = trials
+        .iter()
+        .find(|t| t["candidate"] == result["recommended"])
+        .unwrap();
+    let movement = &kept["movement"];
+    let distance = movement["total_shift_mm"].as_f64().unwrap();
+    assert!(distance > 0. && distance < 0.33, "{movement}");
+    assert_eq!(movement["refinement"], true);
+    assert_eq!(movement["selected_unrouted"], 0);
+    assert_eq!(movement["improvements"][0]["name"], "A");
+    assert_eq!(movement["leads"][0]["name"], "R3");
+    assert_eq!(kept["validation"]["new_error_count"], 0);
+    for trial in trials {
+        assert!(trial["movement"]["total_shift_mm"].as_f64().unwrap() <= 0.33);
+        if trial["rejection"].is_null() {
+            assert!(trial["movement"]["total_shift_mm"].as_f64().unwrap() >= distance);
+        }
+    }
+    assert_eq!(board_value(&session), before);
+    routing::routing_apply(
+        &mut session,
+        args(json!({"candidate":result["recommended"]})),
+    )
+    .unwrap();
+    let after = foilfern_mcp::tools::layout::board_get(&session, Default::default())
+        .unwrap()
+        .result;
+    let moved = after["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["designator"] == "R3")
+        .unwrap();
+    let dx = moved["position"]["x"].as_f64().unwrap() - 10.975;
+    let dy = moved["position"]["y"].as_f64().unwrap() - 9.025;
+    assert!((dx.hypot(dy) - distance).abs() < 0.000002);
+    assert!(
+        after["air_wires"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["net"] != "A")
+    );
+    session.project_mut().unwrap().editor.undo().unwrap();
+    assert_eq!(board_value(&session), before);
+}
+
+#[test]
+fn placement_feedback_never_moves_without_a_permitted_connectivity_gain() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = narrow_passage(temp.path());
+    let before = board_value(&session);
+    let request = json!({
+        "targets":[{"component":"R3","max_shift_mm":0.01}],
+        "copper":{"route":{"nets":["A"],"layers":["top"],"trace_width":0.2,"grid_pitch":0.05}},
+        "max_candidates":1
+    });
+    for targets in [
+        json!([{"component":"R3","max_shift_mm":0}]),
+        json!([{"component":"R3","max_shift_mm":0.5,"rotations":[90]}]),
+        json!([{"component":"R3","max_shift_mm":0.5,"positions":[{"x":3,"y":4}]}]),
+        json!([{"component":"R3","max_shift_mm":0.5},{"component":"R1","positions":[{"x":5,"y":5}]}]),
+    ] {
+        let mut bad = request.clone();
+        bad["targets"] = targets;
+        assert!(routing::prepare_placement(&session, args(bad)).is_err());
+    }
+    let mut no_route = request.clone();
+    no_route["copper"] = json!({});
+    assert!(routing::prepare_placement(&session, args(no_route)).is_err());
+    let job = routing::prepare_placement(&session, args(request)).unwrap();
+    let result = routing::finish_placement(&mut session, routing::run_placement(job).unwrap())
+        .unwrap()
+        .result;
+    assert_eq!(result["recommended"], Value::Null, "{result}");
+    assert!(
+        result["trials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .any(|trial| trial["rejection"] == "no_route_gain")
+    );
+    assert_eq!(board_value(&session), before);
+}
+
 #[test]
 fn placement_comparison_rejects_copper_collisions_and_ranks_checked_paths() {
     let temp = tempfile::tempdir().unwrap();

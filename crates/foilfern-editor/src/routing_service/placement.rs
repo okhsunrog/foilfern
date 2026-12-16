@@ -21,6 +21,8 @@ use crate::routing_validation::{
 use crate::{Error, ProjectEditor, Result};
 
 mod clearance;
+mod feedback;
+use feedback::{Feedback, MoveReview};
 mod poses;
 use clearance::{PlacementClearanceConflict, clearance_errors};
 mod worker;
@@ -42,6 +44,14 @@ pub struct PlacementRequest {
     pub max_candidates: usize,
     pub max_time: Duration,
     pub avoid_blockers: bool,
+}
+
+impl PlacementRequest {
+    fn feedback(&self) -> bool {
+        self.targets
+            .iter()
+            .any(|target| matches!(target.sites, PlacementSites::Nearby { .. }))
+    }
 }
 
 #[derive(Debug)]
@@ -115,6 +125,8 @@ pub struct PlacementTrial {
     pub clearance_conflicts: Vec<PlacementClearanceConflict>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub route_failures: Vec<UnroutedAirWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub movement: Option<MoveReview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub validation: Option<RoutingValidation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -192,7 +204,7 @@ impl RoutingService {
     fn prepare_placement(
         &self,
         editor: &ProjectEditor,
-        request: PlacementRequest,
+        mut request: PlacementRequest,
     ) -> std::result::Result<PlacementJob, RoutingError> {
         if !(1..=2).contains(&request.targets.len())
             || !request.copper.placements.is_empty()
@@ -209,11 +221,28 @@ impl RoutingService {
             return Err(invalid("Choose 1–2 devices, up to 16 trace and via rules each, 1–3 retained candidates, up to 120 seconds, and explicit nets for continuation.").into());
         }
         let board = resolve_board(editor.project(), Some(request.copper.board))?;
+        let feedback = request.feedback();
+        if feedback {
+            let route = request
+                .route
+                .as_mut()
+                .ok_or_else(|| invalid("Placement feedback requires explicit routing nets."))?;
+            route.search_evidence = true;
+        }
         let mut mirrored = BTreeMap::new();
         for target in &request.targets {
             let device = board
                 .device(target.component)
                 .ok_or_else(|| Error::not_found("Device", target.component))?;
+            if feedback
+                && (!matches!(target.sites, PlacementSites::Nearby {center,..} if center == device.position())
+                    || target.rotations != [device.rotation()])
+            {
+                return Err(invalid(
+                    "Use max_shift_mm at the original rotation on every feedback target.",
+                )
+                .into());
+            }
             if device.locked()
                 || mirrored
                     .insert(target.component, device.mirrored())
@@ -422,10 +451,16 @@ impl PlacementJob {
         let clearance_baseline = clearance_errors(&mut self.source.sandbox, board, &interrupted)
             .ok()
             .flatten();
+        let mut feedback = Feedback::new(&self.request, self.source.sandbox.project())?;
         let total_poses = self.poses.len();
-        let max_trials = worker
-            .as_ref()
-            .map_or(total_poses, |state| state.planned_trials());
+        let max_trials = worker.as_ref().map_or(
+            if feedback.is_some() {
+                MAX_COMPARE_POSES
+            } else {
+                total_poses
+            },
+            |state| state.planned_trials(),
+        );
         let mut winners = Vec::new();
         let mut trials = Vec::new();
         let record = |trials: &mut Vec<PlacementTrial>, trial| {
@@ -437,19 +472,31 @@ impl PlacementJob {
         let mut clearance_rejections = 0;
         let mut full_checks = 0;
 
-        let mut grid = self.poses.into_iter();
+        let mut grid = if feedback.is_some() {
+            Vec::new()
+        } else {
+            self.poses
+        }
+        .into_iter();
         let mut next = VecDeque::new();
         let mut seen = HashSet::new();
         let mut try_suggestion = false;
         while trials.len() < max_trials && stop().is_none() {
             let from_grid = |poses| (poses, None);
-            let (placements, suggested_by) = match if try_suggestion {
-                next.pop_front().or_else(|| grid.next().map(from_grid))
+            let (placements, suggested_by, movement) = if let Some(search) = &mut feedback {
+                let Some((poses, review)) = search.next(trials.last()) else {
+                    break;
+                };
+                (poses, None, Some(review))
             } else {
-                grid.next().map(from_grid).or_else(|| next.pop_front())
-            } {
-                Some(trial) => trial,
-                None => break,
+                let Some((poses, source)) = (if try_suggestion {
+                    next.pop_front().or_else(|| grid.next().map(from_grid))
+                } else {
+                    grid.next().map(from_grid).or_else(|| next.pop_front())
+                }) else {
+                    break;
+                };
+                (poses, source, None)
             };
             try_suggestion = suggested_by.is_none();
             if !seen.insert(placements.clone()) {
@@ -461,6 +508,7 @@ impl PlacementJob {
             let mut source = self.source.fork()?;
             let mut trial = PlacementTrial {
                 suggested_by,
+                movement,
                 ..PlacementTrial::default()
             };
             let mut plan = self.request.copper.clone();
@@ -471,6 +519,15 @@ impl PlacementJob {
                     pose.component,
                     Transform::new(pose.position, pose.rotation, self.mirrored[&pose.component]),
                 );
+                if feedback.is_some()
+                    && resolve_board(source.sandbox.project(), Some(board))?
+                        .device(pose.component)
+                        .is_some_and(|d| {
+                            d.position() == pose.position && d.rotation() == pose.rotation
+                        })
+                {
+                    continue;
+                }
                 plan.placements.push(PlannedPlacement {
                     component: pose.component,
                     position: Some(pose.position),
@@ -604,6 +661,12 @@ impl PlacementJob {
             if interrupted() {
                 break;
             }
+            let gain_rejection = match (&mut feedback, &mut trial.movement) {
+                (Some(search), Some(review)) => {
+                    search.measure(review, source.sandbox.project(), board, &details, &after)?
+                }
+                _ => None,
+            };
             let rejection = if !validation.acceptable {
                 Some("validation")
             } else if !validation.unrouted_regressions.is_empty() {
@@ -619,13 +682,14 @@ impl PlacementJob {
             {
                 Some("plane_contact")
             } else {
-                None
+                gain_rejection
             };
             if let Some(rejection) = rejection {
                 trial.rejection = Some(rejection.into());
             } else {
                 let rank = (
                     after.checks.unrouted,
+                    trial.movement.as_ref().map_or(0., |m| m.total_shift_mm),
                     length.unwrap_or_default(),
                     validation.new_warning_count,
                 );
@@ -638,7 +702,8 @@ impl PlacementJob {
                     winners.sort_by(|(a, _, _), (b, _, _)| {
                         a.0.cmp(&b.0)
                             .then_with(|| a.1.total_cmp(&b.1))
-                            .then_with(|| a.2.cmp(&b.2))
+                            .then_with(|| a.2.total_cmp(&b.2))
+                            .then_with(|| a.3.cmp(&b.3))
                     });
                     winners.truncate(self.request.max_candidates);
                 }
@@ -656,7 +721,9 @@ impl PlacementJob {
             })
             .collect();
         let recommended = candidates.first().map(|candidate| candidate.info.candidate);
-        let stop = if grid.len() == 0
+        let stop = if feedback.is_some() && trials.len() == max_trials {
+            StopReason::TrialLimit
+        } else if grid.len() == 0
             && next.is_empty()
             && (stop().is_none() || trials.len() == max_trials)
         {
@@ -681,7 +748,7 @@ impl PlacementJob {
                 before_traces,
                 before_objective_length_mm,
                 recommended,
-                total_poses,
+                total_poses: total_poses.max(trials.len()),
                 timed_out: stop == StopReason::TimeLimit,
                 clearance_rejections,
                 full_checks,

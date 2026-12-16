@@ -51,6 +51,9 @@ pub struct PlacementTargetArgs {
     pub component: String,
     /// Allowed absolute footprint centers in board millimeters.
     pub positions: Option<Vec<PointMm>>,
+    /// Instead of positions or grid, try to open failed routes by moving
+    /// at most this far from the original center. Preserves orientation.
+    pub max_shift_mm: Option<f64>,
     /// Alternatively generate centers in this board rectangle in a background search.
     pub region: Option<RoutingRegionArgs>,
     /// Pitch in mm for the grid starting at region.min. Required with region.
@@ -144,20 +147,24 @@ fn placement_request(
                     "Supply at most 64 positions or rotations per target.",
                 ));
             }
-            let sites = match (target.positions, target.region, target.pitch_mm) {
-                (Some(points), None, None) => PlacementSites::Explicit(
+            let sites = match (target.positions, target.region, target.pitch_mm, target.max_shift_mm) {
+                (None,None,None,Some(radius)) if target.rotations.is_none() => PlacementSites::Nearby {
+                    center: device.position(),
+                    max_shift: board_edit::positive(radius,"max_shift_mm")?,
+                },
+                (Some(points), None, None, None) => PlacementSites::Explicit(
                     points
                         .into_iter()
                         .map(PointMm::to_point)
                         .collect::<ToolResult<_>>()?,
                 ),
-                (None, Some(region), Some(pitch)) => PlacementSites::Grid {
+                (None, Some(region), Some(pitch), None) => PlacementSites::Grid {
                     bounds: region.bounds()?,
                     pitch: board_edit::positive(pitch, "pitch_mm")?,
                 },
                 _ => {
                     return Err(ToolError::invalid(
-                        "Choose positions or a region with pitch_mm for each target.",
+                        "Choose positions, a region with pitch_mm, or max_shift_mm without rotations for each target.",
                     ));
                 }
             };

@@ -155,7 +155,7 @@ Keep point-to-point repairs exact and count connectivity after reopening.
   lane spacing, skew and vias after applying and reopening.
 - [x] Prefer continuous return paths using real reference fills and evaluate
   layer transitions against nearby ground connections after refill.
-- [ ] Feed failed searches back to placement. Compare small permitted moves
+- [x] Feed failed searches back to placement. Compare small permitted moves
   against unchanged geometry with the same routing and DRC checks.
 - [ ] Freeze the changes before rerouting the ESP-PD-Sink board. Separate
   the KiCad layout, historical native designs and fixed-placement comparisons.
@@ -709,6 +709,8 @@ two devices, with protected copper, device-relative return vias, checked plane
 contacts and pad-to-pad limits. The background worker orders generated poses
 by the requested path objectives and rejects fixed copper conflicts before
 routing. Optional obstacle guidance tries poses away from fixed copper.
+The `max_shift_mm` alternative uses sampled routing failures, checks
+the original pose and refines successful moves within authorized radii.
 Repair trials accept exact removal UUIDs, retained branch endpoints, an
 explicit target escape and hard pad-pair path limits. On ESP-PD-Sink,
 joint routing closed both ESP_EN gaps while reconnecting the authorized

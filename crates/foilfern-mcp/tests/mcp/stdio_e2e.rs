@@ -4376,6 +4376,28 @@ async fn stdio_placement_search_generates_poses_and_stops_on_budget_or_cancel() 
         json!([5.7, 10.0])
     );
     assert_eq!(call_ok(&client, "board_get", json!({})).await, before);
+    let automatic = call_ok(
+        &client,
+        "routing_placement_start",
+        json!({
+            "targets":[{"component":"R2","max_shift_mm":0.4}],
+            "copper":{"route":{"nets":["A"]}},"max_trials":5
+        }),
+    )
+    .await;
+    assert_eq!(automatic["planned_trials"], 5);
+    let status = poll(automatic["search"].clone()).await;
+    // Rerouting succeeds in place. There must be no speculative moves.
+    assert_eq!(status["completed_trials"], 1, "{status}");
+    assert_eq!(
+        status["comparison"]["trials"][0]["movement"]["total_shift_mm"],
+        0.
+    );
+    assert_eq!(
+        status["comparison"]["trials"][0]["movement"]["stationary_unrouted"],
+        0
+    );
+    assert_eq!(call_ok(&client, "board_get", json!({})).await, before);
     client.cancel().await.unwrap();
 }
 

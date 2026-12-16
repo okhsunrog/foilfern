@@ -137,7 +137,7 @@ impl ActivePlacementSearch {
                 .unwrap_or_else(|| self.started.elapsed())
                 .as_millis(),
             budget_ms: self.budget.as_millis(),
-            total_poses: self.total,
+            total_poses: self.total.max(progress.completed),
             planned_trials: self.planned,
             completed_trials: progress.completed,
             current_placements: progress.current.clone(),
@@ -190,7 +190,7 @@ impl RoutingService {
             started: Instant::now(),
             budget: job.request.max_time,
             total: job.poses.len(),
-            planned: if job.request.avoid_blockers {
+            planned: if job.request.avoid_blockers || job.request.feedback() {
                 max_trials
             } else {
                 max_trials.min(job.poses.len())

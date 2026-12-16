@@ -15,6 +15,12 @@ pub(super) const MAX_TARGET_POSES: usize = 64;
 
 #[derive(Debug)]
 pub enum PlacementSites {
+    /// Start with the actual board pose. Follow-up centers come exclusively
+    /// from failed route searches within the authorized distance.
+    Nearby {
+        center: Point,
+        max_shift: PositiveLength,
+    },
     Explicit(Vec<Point>),
     Grid {
         bounds: RoutingBounds,
@@ -25,6 +31,7 @@ pub enum PlacementSites {
 impl PlacementSites {
     fn positions(&self) -> Result<Vec<Point>> {
         match self {
+            Self::Nearby { center, .. } => Ok(vec![*center]),
             Self::Explicit(positions) => Ok(positions.clone()),
             Self::Grid { bounds, pitch } => {
                 bounds.region()?;
