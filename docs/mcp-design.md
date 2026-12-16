@@ -367,7 +367,10 @@ in millimeters. A row runs left to right, a column top to bottom. An optional
 `baseline` gives the common Y coordinate for a row or X for a column. Each
 symbol retains its grid phase, so a symbol off the grid can end up slightly
 offset from the baseline. With no baseline, members are packed along the top
-or left edge of the area.
+or left edge of the area. When a member does not fit (API 90), the error names
+it by designator, gives its size with fields and wire stubs and the area size,
+and lists what took the space, such as `page note "<text>"`, another
+symbol, its field or a net's wiring. Anchor errors name notes the same way.
 
 List only the members whose positions the document may change. Surrounding
 components, wires and annotations stay in place. Existing symbol fields and
@@ -500,6 +503,9 @@ but do not authenticate the producer.
 
 For builtin routing, `call routing_prepare --patch FILE` saves an acceptable
 trial. `call routing_compare --patch FILE` saves the recommended candidate.
+Without a recommendation (or candidate) no file is written; since API 90 the
+trial result is still printed, with `patch_path: null` and `patch_error`, and
+the process exits with status 1.
 In a new process `call routing_apply --patch FILE --save` restores the exact
 copper, including retained refill operations. The CLI repeats board checks
 on a snapshot before ordinary apply and never reruns pathfinding. Design

@@ -10,8 +10,8 @@ use foilfern_scene::{ColorScheme, SchematicObject, SchematicScene};
 
 use super::component::MoveSymbol;
 use super::placement::{
-    Rect, is_frame, placed_symbol_rect, schematic_obstacles_except, segment_obstacles,
-    sheet_annotation_obstacles,
+    Rect, describe_blockers, is_frame, named_obstacles, placed_symbol_rect,
+    schematic_obstacles_except, segment_obstacles, sheet_annotation_obstacles,
 };
 use crate::{Command, Error, Result, Transaction};
 
@@ -41,6 +41,49 @@ struct Member {
     origin: Point,
     bounds: Rect,
     segments: Vec<NetSegmentId>,
+}
+
+/// Names the member, its footprint on the page and what took the space.
+fn no_room(
+    project: &foilfern_core::project::Project,
+    schematic: SchematicId,
+    area: &Rect,
+    member: &Member,
+    selected: &BTreeSet<SymbolId>,
+    moving: &BTreeSet<NetSegmentId>,
+    blocked: &[Rect],
+) -> Error {
+    let name = project
+        .schematic(schematic)
+        .and_then(|sheet| sheet.symbols().get(&member.symbol))
+        .map_or_else(
+            || member.symbol.to_string(),
+            |symbol| super::resolve::component_name(project, symbol.component()),
+        );
+    let mm = |length: Length| format!("{:.2}", length.to_mm());
+    let size = format!(
+        "{} x {} mm",
+        mm(member.bounds.width()),
+        mm(member.bounds.height())
+    );
+    let area = format!("{} x {} mm", mm(area.width()), mm(area.height()));
+    let blockers = named_obstacles(project, schematic, selected, moving)
+        .map(|named| describe_blockers(&named, blocked))
+        .unwrap_or_default();
+    let cause = if blockers.is_empty() && blocked.is_empty() {
+        "it is larger than the area along the cross axis or beyond the baseline. Enlarge the area or change the baseline.".to_owned()
+    } else if blockers.is_empty() {
+        "earlier members, rendered graphics or the gap use the remaining space. Enlarge the area or reduce the gap.".to_owned()
+    } else {
+        format!(
+            "the remaining space is taken by {}. Move them out of the area, enlarge it or reduce the gap.",
+            blockers.join(", ")
+        )
+    };
+    Error::InvalidArgument(format!(
+        "{name} (symbol {}) does not fit in the requested block area: it needs {size} with its fields and wire stubs, the area is {area}, and {cause}",
+        member.symbol
+    ))
 }
 
 impl Command for PlaceSchematicBlock {
@@ -196,6 +239,8 @@ impl Command for PlaceSchematicBlock {
         let clearance = (gap / 2).max(Length::new(1));
         let mut placements = Vec::new();
         for member in &members {
+            // Positions rejected by an obstacle, to name what is in the way.
+            let mut blocked = Vec::new();
             let position = loop {
                 // Translate on the existing grid phase to keep wire geometry
                 // and make repeated placement stable.
@@ -217,10 +262,15 @@ impl Command for PlaceSchematicBlock {
                 };
                 let bounds = member.bounds.translated(delta);
                 if !self.area.contains(&bounds) {
-                    return Err(Error::InvalidArgument(format!(
-                        "Symbol {} does not fit in the requested block area.",
-                        member.symbol
-                    )));
+                    return Err(no_room(
+                        project,
+                        self.schematic,
+                        &self.area,
+                        member,
+                        &selected,
+                        &moving_segments,
+                        &blocked,
+                    ));
                 }
                 let past_obstacles = obstacles
                     .iter()
@@ -233,6 +283,7 @@ impl Command for PlaceSchematicBlock {
                 let Some(past_obstacles) = past_obstacles else {
                     break (member.origin + delta, bounds);
                 };
+                blocked.push(bounds.expanded(clearance));
                 cursor = past_obstacles + clearance;
             };
             cursor = match self.direction {

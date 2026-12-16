@@ -6244,6 +6244,21 @@ async fn stdio_block_packs_new_notes_and_no_connect_markers_once() {
     )
     .await;
     assert_eq!(noop["operation_count"], 0);
+    // A block that cannot fit names the member and what took the space.
+    let cramped = json!({"version":1,"schematic":"Main",
+        "components":{"r1":{"designator":"R1"},"r2":{"designator":"R2"}},
+        "block":{"members":["r1","r2"],"direction":"row","gap":5,
+            "min":{"x":10,"y":40},"max":{"x":45,"y":60},"baseline":50}});
+    let refused = call(&client, "design_preview", cramped).await;
+    assert_eq!(refused.is_error, Some(true));
+    let message = refused.structured_content.unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(message.contains("does not fit"), "{message}");
+    assert!(message.starts_with('R'), "{message}");
+    assert!(message.contains("mm with its fields"), "{message}");
+    assert!(message.contains("page note \"Occupied annotation\""), "{message}");
     client.cancel().await.unwrap();
 }
 

@@ -435,11 +435,7 @@ pub(crate) fn named_obstacles(
                 .map(|rect| (rect, name.clone())),
         );
     }
-    named.extend(
-        sheet_annotation_obstacles(p, s)
-            .into_iter()
-            .map(|rect| (rect, "page note or graphics".to_owned())),
-    );
+    named.extend(named_sheet_annotations(p, s));
     Ok(named)
 }
 
@@ -456,17 +452,32 @@ pub(crate) fn describe_blockers(named: &[(Rect, String)], probes: &[Rect]) -> Ve
 
 /// Fixed page graphics and buses for bounded block placement.
 pub(crate) fn sheet_annotation_obstacles(p: &Project, s: &Schematic) -> Vec<Rect> {
+    named_sheet_annotations(p, s)
+        .into_iter()
+        .map(|(rect, _)| rect)
+        .collect()
+}
+
+/// Page notes by their text, images, drawn graphics and buses by name.
+fn named_sheet_annotations(p: &Project, s: &Schematic) -> Vec<(Rect, String)> {
     let mut rects = Vec::new();
     let lookup = ProjectAttributeLookup::for_schematic(p, s, None);
     for text in s.texts().values() {
         let value = lookup.substitute(text.text());
         if !value.is_empty() {
-            rects.push(text_rect(
-                text.position(),
-                *text.height(),
-                text.align(),
-                text.rotation(),
-                value.chars().count(),
+            let mut excerpt: String = value.chars().take(32).collect();
+            if value.chars().count() > 32 {
+                excerpt.push_str("...");
+            }
+            rects.push((
+                text_rect(
+                    text.position(),
+                    *text.height(),
+                    text.align(),
+                    text.rotation(),
+                    value.chars().count(),
+                ),
+                format!("page note \"{excerpt}\""),
             ));
         }
     }
@@ -475,33 +486,41 @@ pub(crate) fn sheet_annotation_obstacles(p: &Project, s: &Schematic) -> Vec<Rect
             min: Point::ORIGIN,
             max: Point::new(*image.width(), *image.height()),
         };
-        rects.push(rect.mapped(&Transform::new(image.position(), image.rotation(), false)));
+        rects.push((
+            rect.mapped(&Transform::new(image.position(), image.rotation(), false)),
+            "page image".to_owned(),
+        ));
     }
     let tolerance = PositiveLength::new(Length::new(10_000)).expect("constant is positive");
     for polygon in s.polygons().values() {
         let path = polygon.path().flattened_arcs(tolerance);
         let points = path.vertices().iter().map(|vertex| vertex.pos);
         let margin = *polygon.line_width() / 2 + *tolerance;
+        let name = || "page graphics".to_owned();
         if polygon.is_filled() {
-            rects.extend(Rect::bounding(points).map(|rect| rect.expanded(margin)));
+            rects.extend(Rect::bounding(points).map(|rect| (rect.expanded(margin), name())));
         } else {
             rects.extend(
                 points
                     .clone()
                     .zip(points.skip(1))
                     .filter_map(|(from, to)| Rect::bounding([from, to]))
-                    .map(|rect| rect.expanded(margin)),
+                    .map(|rect| (rect.expanded(margin), name())),
             );
         }
     }
     for segment in s.bus_segments().values() {
+        let bus = p.circuit().bus(segment.bus()).map_or_else(
+            || "bus".to_owned(),
+            |bus| format!("bus {}", bus.name().as_str()),
+        );
         for line in segment.lines().values() {
             if let (Some(from), Some(to)) = (
                 segment.junction_position(line.p1()),
                 segment.junction_position(line.p2()),
             ) && let Some(rect) = Rect::bounding([from, to])
             {
-                rects.push(rect.expanded(*line.width() / 2));
+                rects.push((rect.expanded(*line.width() / 2), bus.clone()));
             }
         }
         let chars = p
@@ -509,10 +528,13 @@ pub(crate) fn sheet_annotation_obstacles(p: &Project, s: &Schematic) -> Vec<Rect
             .bus(segment.bus())
             .map_or(8, |bus| bus.name().as_str().chars().count());
         for label in segment.labels().values() {
-            rects.push(net_label_rect(
-                label.position(),
-                net_label_direction(label.rotation(), label.mirrored()),
-                chars,
+            rects.push((
+                net_label_rect(
+                    label.position(),
+                    net_label_direction(label.rotation(), label.mirrored()),
+                    chars,
+                ),
+                format!("{bus} label"),
             ));
         }
     }

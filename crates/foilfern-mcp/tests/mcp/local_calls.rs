@@ -488,6 +488,23 @@ fn routing_patch_applies_the_selected_copper_in_a_new_process() {
     assert!(!stale.status.success());
     assert!(String::from_utf8_lossy(&stale.stderr).contains("Stale routing patch"));
     assert_eq!(inspect(), b);
+    // A complete board has no recommendation. The trial is still printed.
+    let none = path("none.ffpatch");
+    let empty = prepare("routing_compare", r#"{"automatic":{}}"#, &none);
+    assert_eq!(empty.status.code(), Some(1));
+    let rows = records(&empty);
+    assert_eq!(rows.len(), 1, "{}", String::from_utf8_lossy(&empty.stdout));
+    let result = &rows[0]["response"]["structuredContent"]["result"];
+    assert!(result["recommended"].is_null(), "{result}");
+    assert!(result["patch_path"].is_null());
+    assert!(
+        result["patch_error"]
+            .as_str()
+            .unwrap()
+            .contains("no patch was written")
+    );
+    assert!(result["automatic"].is_object(), "{result}");
+    assert!(!std::path::Path::new(&none).exists());
 }
 
 #[test]
