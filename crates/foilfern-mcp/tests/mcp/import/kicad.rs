@@ -1542,6 +1542,58 @@ fn legacy_sheets_resolve_instances_ports_and_local_scopes() {
     assert!(create(dir.path(), "missing", json!({"kicad_schematic":sch})).is_err());
 }
 #[test]
+fn a_track_tip_can_touch_a_run_away_from_its_axis() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("tip.kicad_pcb");
+    fs::write(
+        dir.path().join("tip.kicad_pro"),
+        r#"{"board":{"design_settings":{"rules":{"min_track_width":0.15}}}}"#,
+    )
+    .unwrap();
+    let place = |name: &str, x: &str, layer: &str| {
+        let contents = format!(
+            r#"(kicad_pcb (version 20260206)
+            (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+            (gr_rect (start 0 0) (end 30 20) (layer "Edge.Cuts"))
+            (footprint "Test:J" (layer "F.Cu") (at 5 10) (attr smd)
+                (property "Reference" "J1" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+                (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "DATA"))
+                (pad "2" smd rect (at 10 -5) (size 1 1) (layers "F.Cu" "F.Mask") (net "DATA")))
+            (segment (start 5 10) (end {x} 10) (width 0.2) (layer "{layer}") (net "DATA"))
+            (segment (start 15 13) (end 15 5) (width 0.2) (layer "F.Cu") (net "DATA")))"#
+        );
+        fs::write(&pcb, contents).unwrap();
+        let (mut session, path) = create(dir.path(), name, json!({"kicad_board":pcb})).unwrap();
+        reopen(&mut session, path);
+        board(&session)
+    };
+    let joined = place("side", "14.9497", "F.Cu");
+    assert_eq!(joined["air_wires"], json!([]));
+    let traces = joined["traces"].as_array().unwrap();
+    assert_eq!(traces.len(), 4);
+    let link = traces.iter().find(|t| t["width"] == 0.15).unwrap();
+    let ends = ["from", "to"].map(|e| link[e]["position"].clone());
+    assert!(ends.contains(&json!({"x":14.9497,"y":-10.0})));
+    assert!(ends.contains(&json!({"x":15.0,"y":-10.0})));
+    // Insufficient neck, a real gap and a different layer all stay open.
+    for (name, x, layer) in [
+        ("narrow", "14.82", "F.Cu"),
+        ("gap", "14.79", "F.Cu"),
+        ("other", "14.9497", "B.Cu"),
+    ] {
+        let open = place(name, x, layer);
+        assert!(!open["air_wires"].as_array().unwrap().is_empty(), "{name}");
+        assert!(
+            open["traces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["width"] == 0.2)
+        );
+    }
+}
+
+#[test]
 fn a_plane_may_reach_only_the_edge_of_a_via() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("input.kicad_pcb");

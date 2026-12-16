@@ -156,6 +156,9 @@ impl BoardSource {
         }
         let mut runs = Vec::new();
         let mut sites: BTreeMap<Key, BTreeSet<Point>> = BTreeMap::new();
+        // Keep only free caps. An ordinary bend or an arc flattened to a
+        // polyline must not multiply the number of projection candidates.
+        let mut tips = BTreeMap::new();
         for node in self
             .root
             .children_named("segment")
@@ -179,6 +182,13 @@ impl BoardSource {
                 let (a, b) = (segment[0].pos, segment[1].pos);
                 if a != b {
                     sites.entry(key).or_default().extend([a, b]);
+                    if key.0.is_some() {
+                        for end in [a, b] {
+                            tips.entry((key, end))
+                                .and_modify(|r| *r = None)
+                                .or_insert(Some(width.get() / 2));
+                        }
+                    }
                     runs.push((key, a, b, width));
                 }
             }
@@ -192,10 +202,38 @@ impl BoardSource {
                 .or_default()
                 .extend(anchors.keys().copied());
         }
-        // A run can connect to a pad or via without ending there.
-        // Never bend it to reach a projection rounded off its centreline.
+        // A track may end against the side of another track without
+        // reaching its axis. Split at the exact projection. Contacts::connect
+        // still has to prove that a minimum-width link fits inside the two
+        // copper caps. No centerline is pulled off its original position.
+        for ((key, position), radius) in tips {
+            if let Some(radius) = radius {
+                lands.entry(key).or_default().push((position, radius));
+            }
+        }
+        let mut reach = BTreeMap::new();
+        for (&key, points) in &mut lands {
+            points.sort_unstable_by_key(|(point, _)| point.x);
+            if let Some(max) = points.iter().map(|(_, r)| *r).max() {
+                reach.insert(key, max);
+            }
+        }
         for &(key, a, b, width) in &runs {
-            for &(pos, radius) in lands.get(&key).into_iter().flatten() {
+            let (Some(points), Some(&radius)) = (lands.get(&key), reach.get(&key)) else {
+                continue;
+            };
+            let margin = radius + width.get() / 2;
+            let x0 = a.x.min(b.x) - margin;
+            let x1 = a.x.max(b.x) + margin;
+            let begin = points.partition_point(|(p, _)| p.x < x0);
+            for &(pos, radius) in points[begin..].iter().take_while(|(p, _)| p.x <= x1) {
+                if pos == a
+                    || pos == b
+                    || pos.y < a.y.min(b.y) - margin
+                    || pos.y > a.y.max(b.y) + margin
+                {
+                    continue;
+                }
                 let (distance, nearest) =
                     foilfern_core::utils::toolbox::shortest_distance_between_point_and_line(
                         pos, a, b,

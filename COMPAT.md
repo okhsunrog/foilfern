@@ -1064,6 +1064,10 @@ Rendering only; no file is affected.
 - Whole-board negotiated routing resolves equal-distance air-wire ties
   by anchor geometry so fresh imports can reuse a routing decision. The displayed
   air wires and DRC still follow upstream registration order.
+- When the end of one KiCad track touches the side of another on the
+  same net and layer, an exact projection can supply the native junction.
+  An off-axis link requires proof that a minimum-width trace is contained
+  in existing copper. The link can add native centerline length.
 - KiCad board import gives unannotated mounting holes and board-only
   items distinct `H` and `PCB` references without reusing an existing
   identifier. An unconnected `~` land retains copper, mask and paste
