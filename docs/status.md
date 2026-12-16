@@ -127,7 +127,14 @@ the next task merely because their last paragraph once said "next".
   supplier refusals; exit status 3 for unsaved batches; a workspace reopen
   no-op; named ERC coverage gaps; shortened attribution descriptions;
   library suggestions that rank by name; a connector orientation hint; and
-  settable field alignment.
+  settable field alignment. A second fresh run found four more: auto_layout
+  now wires the whole STM32F042 support circuit (banks at NRST and BOOT0
+  hang apart, tactile switches are mirrored off the wire) and labels an
+  undrawable USB-C pin pair instead of failing; block errors name the
+  member and the page note in the way; `--patch` keeps the trial output;
+  and automatic two-layer routing fans the boxed ESD GND land out to the
+  bottom pour, closing the board the agent had to fix by hand (16 vias
+  instead of 23, DRC clean).
 - **Native part reuse and design review (2026-12-13, API 77)** —
   [Reuse devices from an open project](mcp-design.md#reuse-devices-embedded-in-a-native-project)
   in an empty workspace, including shared dependencies and referenced STEP

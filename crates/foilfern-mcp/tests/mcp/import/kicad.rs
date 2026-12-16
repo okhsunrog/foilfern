@@ -1164,6 +1164,106 @@ fn automatic_comparison_prices_existing_plated_access_and_respects_explicit_cost
 }
 
 #[test]
+fn automatic_routing_fans_out_a_boxed_ground_land_to_the_opposite_pour() {
+    // An ESD array's GND land sits between D+ and D- lands. On two layers
+    // with ground on both, signal leads can cut it off the top pour; a via
+    // into the bottom pour keeps it connected.
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("esd.kicad_pcb");
+    let mut source = String::from(
+        r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 22 12) (layer "Edge.Cuts"))
+      (zone (net "GND") (layer "F.Cu") (connect_pads yes (clearance 0.2)) (min_thickness 0.2)
+        (polygon (pts (xy 0 0) (xy 22 0) (xy 22 12) (xy 0 12))))
+      (zone (net "GND") (layer "B.Cu") (connect_pads yes (clearance 0.2)) (min_thickness 0.2)
+        (polygon (pts (xy 0 0) (xy 22 0) (xy 22 12) (xy 0 12))))
+      (footprint "Test:Port" (layer "F.Cu") (at 2 6) (attr through_hole)
+        (fp_text reference "J1" (at 0 -4) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))"#,
+    );
+    for (i, (y, net)) in [(-2.54, "VBUS"), (-0.95, "DP"), (0.95, "DM"), (2.54, "GND")]
+        .into_iter()
+        .enumerate()
+    {
+        source.push_str(&format!(
+            r#"(pad "{}" thru_hole circle (at 0 {y}) (size 1.2 1.2) (drill 0.7) (layers "*.Cu" "*.Mask") (net "{net}"))"#,
+            i + 1
+        ));
+    }
+    source.push_str(
+        r#")
+      (footprint "Test:SOT236" (layer "F.Cu") (at 9 6) (attr smd)
+        (fp_text reference "U3" (at 0 -3) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))"#,
+    );
+    for (name, x, y, net) in [
+        ("1", -1.14, -0.95, "DP"),
+        ("2", -1.14, 0.0, "GND"),
+        ("3", -1.14, 0.95, "DM"),
+        ("4", 1.14, 0.95, "DM"),
+        ("5", 1.14, 0.0, "VBUS"),
+        ("6", 1.14, -0.95, "DP"),
+    ] {
+        source.push_str(&format!(
+            r#"(pad "{name}" smd rect (at {x} {y}) (size 1.1 0.55) (layers "F.Cu" "F.Mask") (net "{net}"))"#
+        ));
+    }
+    source.push_str(
+        r#")
+      (footprint "Test:Load" (layer "F.Cu") (at 18 6) (attr smd)
+        (fp_text reference "U1" (at 0 -3) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+        (pad "1" smd rect (at 0 -0.95) (size 1 0.5) (layers "F.Cu" "F.Mask") (net "DP"))
+        (pad "2" smd rect (at 0 0.95) (size 1 0.5) (layers "F.Cu" "F.Mask") (net "DM"))
+        (pad "3" smd rect (at 0 2.5) (size 1 0.5) (layers "F.Cu" "F.Mask") (net "GND"))
+        (pad "4" smd rect (at 0 -2.5) (size 1 0.5) (layers "F.Cu" "F.Mask") (net "VBUS"))))"#,
+    );
+    fs::write(&pcb, source).unwrap();
+    let (mut session, _) = create(
+        dir.path(),
+        "esd",
+        json!({"kicad_board":pcb,"kicad_routing":"reroute"}),
+    )
+    .unwrap();
+    let before = board(&session);
+    assert_eq!(before["planes"].as_array().unwrap().len(), 2, "{before}");
+    let compare = |session: &mut Session, automatic: Value| {
+        let job = routing::prepare_comparison_job(
+            session,
+            serde_json::from_value(json!({"automatic":automatic,"options":{
+                "trace_width":0.2,"via_size":0.6,"via_drill":0.3,"refill_passes":2,
+                "critical_nets":["DP","DM"]}}))
+            .unwrap(),
+        )
+        .unwrap();
+        routing::finish_comparison(session, routing::run_comparison_job(job).unwrap())
+            .unwrap()
+            .result
+    };
+    // Requested fanout taps the boxed land before the first search.
+    let fanned = compare(&mut session, json!({"plane_fanout":true,"max_trials":1}));
+    let first = &fanned["automatic"]["attempts"][0];
+    assert!(
+        first["initial_plane_taps"].as_u64().unwrap_or(0) >= 1,
+        "{first}"
+    );
+    // By default the comparison closes the board, fanning out after a
+    // trial that cut the land off its pour.
+    let result = compare(&mut session, json!({}));
+    let recommended = result["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["candidate"] == result["recommended"])
+        .unwrap_or_else(|| panic!("{result}"));
+    assert_eq!(recommended["after"]["unrouted"], 0, "{recommended}");
+    assert!(
+        recommended.get("open_connections").is_none(),
+        "{recommended}"
+    );
+    assert_eq!(board(&session), before);
+}
+
+#[test]
 fn reroute_thermal_keeps_only_complete_same_land_arrays_and_no_old_tracks() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("arrays.kicad_pcb");

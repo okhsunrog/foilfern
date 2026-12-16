@@ -60,6 +60,17 @@ fn on(layers: &LayerScope, layer: Layer) -> bool {
 /// Taps only join different components of the same selected net. A caller
 /// can limit total work by limiting the fragments to nets with air wires.
 pub fn plane_taps(problem: &RoutingProblem, regions: &[FilledRegion]) -> Result<Vec<PlaneTap>> {
+    plane_taps_for(problem, regions, None)
+}
+
+/// As [`plane_taps`], but only taps from groups containing one of `only`
+/// and only leads from those terminals, e.g. lands a caller wants to fan
+/// out to an opposite pour before signal routing boxes them in.
+pub fn plane_taps_for(
+    problem: &RoutingProblem,
+    regions: &[FilledRegion],
+    only: Option<&BTreeSet<TerminalId>>,
+) -> Result<Vec<PlaneTap>> {
     if regions.is_empty() || problem.region.is_some() {
         return Ok(Vec::new());
     }
@@ -160,8 +171,15 @@ pub fn plane_taps(problem: &RoutingProblem, regions: &[FilledRegion]) -> Result<
             if other.is_empty() {
                 continue;
             }
+            if only.is_some_and(|only| !group.iter().any(|&i| only.contains(&TerminalId(i)))) {
+                continue;
+            }
             let mut best = None;
-            for i in group.into_iter().take(32) {
+            for i in group
+                .into_iter()
+                .filter(|&i| only.is_none_or(|only| only.contains(&TerminalId(i))))
+                .take(32)
+            {
                 candidates += 1;
                 let t = &problem.terminals[i];
                 let layers: Vec<_> = allowed

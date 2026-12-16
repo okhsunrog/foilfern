@@ -551,6 +551,26 @@ impl Search {
             .collect()
     }
 
+    /// Pour nets whose boxed-in surface lands get a via before routing on a
+    /// two-layer board: nets that lost connectivity in an earlier trial, or
+    /// every pour net with `plane_fanout: true`.
+    pub(super) fn surface_fanout_nets(&self, board: &Board) -> BTreeSet<NetSignalId> {
+        if self.selected.is_some()
+            || self.options.plane_fanout == Some(false)
+            || board.copper_layers().iter().any(|layer| layer.is_inner())
+        {
+            return BTreeSet::new();
+        }
+        board
+            .planes()
+            .values()
+            .filter_map(|plane| plane.net())
+            .filter(|net| {
+                self.options.plane_fanout == Some(true) || self.lost_plane_nets.contains(net)
+            })
+            .collect()
+    }
+
     pub(super) fn selected_gaps(&self, snapshot: &RoutingSnapshot) -> usize {
         self.selected
             .as_ref()

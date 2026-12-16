@@ -118,6 +118,38 @@ impl RoutingSource {
         Ok(())
     }
 
+    /// Two-layer counterpart of [`Self::anchor_inner_planes`]: vias from
+    /// boxed-in SMD lands of `targets` into the opposite surface pour.
+    pub(super) fn anchor_surface_lands(
+        &mut self,
+        board: BoardId,
+        request: &Autoroute,
+        targets: BTreeSet<NetSignalId>,
+    ) -> Result<(), RoutingError> {
+        let Some(report) = &mut self.refill else {
+            return Ok(());
+        };
+        if targets.is_empty() || request.nets.is_some() {
+            return Ok(());
+        }
+        let editor = &mut self.sandbox;
+        let existing = |p: &foilfern_core::project::Project| -> Result<_, RoutingError> {
+            Ok(region::copper(p, resolve_board(p, Some(board))?)?)
+        };
+        let protected = existing(editor.project())?;
+        let (_, taps) = crate::commands::fanout_boxed_lands(editor, board, &targets, request)?;
+        if taps > 0 {
+            region::ensure_preserved_copper(
+                &protected,
+                &existing(editor.project())?,
+                &BTreeSet::new(),
+            )?;
+            rebuild_connectivity(editor, board)?;
+            report.initial_plane_taps += taps;
+        }
+        Ok(())
+    }
+
     pub(super) fn check_after(
         &mut self,
         board: BoardId,

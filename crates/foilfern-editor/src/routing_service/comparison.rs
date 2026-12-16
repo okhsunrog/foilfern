@@ -464,6 +464,9 @@ impl RoutingComparisonJob {
                     &request,
                 );
                 trial.anchor_inner_planes(board, &request, targets)?;
+                let surface = search
+                    .surface_fanout_nets(resolve_board(trial.sandbox.project(), Some(board))?);
+                trial.anchor_surface_lands(board, &request, surface)?;
             }
             let via_cost_mm = request
                 .via_cost

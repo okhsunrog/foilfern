@@ -489,6 +489,14 @@ names the first few. For a two-layer board with a GND pour:
 requested nets; a connection that only opened at the fill has reason
 `plane_refill`.
 
+A whole-board `routing_compare` with `automatic` does this for you on two
+layers with a pour on each side: when a trial cuts a pour net's land off
+(for example the GND pin of an ESD array between D+ and D-), later trials
+first give such boxed-in SMD lands a short lead and via into the opposite
+pour, and refill passes may tap the opposite pour as well. Set
+`automatic.plane_fanout: true` to fan the boxed lands out from the first
+trial.
+
 ```json
 [
   {"tool":"routing_compare","arguments":{"automatic":{},"options":{"critical_nets":["USB_DP","USB_DM"]}}},

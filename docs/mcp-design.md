@@ -1557,7 +1557,16 @@ Since API 90 every candidate reports `validation.open_connections`, the
 nets still open after the final plane fill (up to 20 nets, 8 sampled
 connections each with `from_name` and `to_name` such as `U1.4` or `via`),
 whether or not they regressed. Comparison rows repeat it as
-`open_connections`, and a warning names the first three. For builtin
+`open_connections`, and a warning names the first three.
+
+On a two-layer board with pours (API 90), automatic whole-board trials
+after one that lost a pour net, or every trial with
+`automatic.plane_fanout: true`, first fan out that net's boxed-in SMD
+lands: a land with at least two lands of other nets of its footprint
+within 1.3 mm gets a lead and via into a fragment of its net's pour on the
+other side (`attempts[].initial_plane_taps`). Refill passes of automatic
+whole-board trials may also tap the opposite surface pour, not only inner
+planes. Both are fixed copper for the search and pass the same checks. For builtin
 candidates `routing.remaining_air_wires` is recomputed on the frozen
 copper for the requested nets (all nets for a whole-board request);
 connections opened only by the fill have reason `plane_refill`. It captures an isolated native snapshot, releases

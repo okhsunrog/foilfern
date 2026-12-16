@@ -316,8 +316,10 @@ pub struct AutomaticArgs {
     /// With 2–3 a whole plane-free board also returns via/length tradeoffs
     /// labeled in candidates[].tradeoff.
     pub keep: Option<usize>,
-    /// Before routing, connect surface lands to inner pours. By default
-    /// retry nets that lost connectivity in a previous trial. Whole board only.
+    /// Before routing, connect surface lands to inner pours; on two layers,
+    /// give SMD lands boxed in by other-net lands of their footprint a via
+    /// into the opposite pour. By default retry nets that lost connectivity
+    /// in a previous trial. Whole board only.
     pub plane_fanout: Option<bool>,
 }
 
