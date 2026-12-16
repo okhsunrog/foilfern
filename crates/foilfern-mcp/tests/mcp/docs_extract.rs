@@ -481,3 +481,47 @@ fn changed_figure_is_not_sent_as_evidence_and_pdf_is_still_available() {
         "text\n1-1\n1-1\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn missing_poppler_is_reported_once_with_a_reason_per_document() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let root = base.join("docs-root");
+    pdf(&root, "first", 2);
+    pdf(&root, "second", 2);
+    let empty = base.join("empty-path");
+    fs::create_dir_all(&empty).unwrap();
+    let args = json!({"directory":root,"documents":[
+        {"id":"first","pdf":"datasheets/first.pdf","parts":["A-1"]},
+        {"id":"second","pdf":"datasheets/second.pdf","parts":["B-1"]}],
+        "extract_missing":true});
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"))
+        .env("PATH", &empty)
+        .arg("--workspace")
+        .arg(base.join("ws"))
+        .args(["call", "docs_sync", &args.to_string()])
+        .output()
+        .unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    let result = &record["response"]["structuredContent"];
+    let warnings: Vec<_> = result["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.contains("Poppler"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{result}");
+    assert!(warnings[0].contains("pdftotext"), "{warnings:?}");
+    let details = result["result"]["details"].as_array().unwrap();
+    assert_eq!(details.len(), 2, "{result}");
+    for detail in details {
+        assert!(
+            detail["reason"].as_str().unwrap().contains("Poppler"),
+            "{detail}"
+        );
+    }
+    assert_eq!(result["result"]["stats"]["extract_calls"], 1, "{result}");
+}

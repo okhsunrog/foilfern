@@ -3661,6 +3661,9 @@ when the host permits uploads.
   preserve previous pages. Page numbers always refer to the original PDF.
   Layout, fonts and text encoding can affect the result. Inspect the
   linked image or original for symbols, tables and any critical dimensions.
+  If the programs cannot be started (API 90), the call warns once that
+  Poppler is missing, skips local extraction for the remaining documents
+  and adds a `reason` to each affected document in `details`.
 - `max_extract_pages` limits new local page renders across the call (1–500,
   default 128). It requires `extract_missing`. A local scan reads the PDF
   text layer once, then renders only missing pages with nonblank text, in
@@ -3750,6 +3753,11 @@ Uncached supplier calls are paced within the batch. HTTP 429 or a 403
 with `Retry-After` allows one short retry. A deferred row reports
 `error.kind: "rate_limited"` and `error.retry_after_seconds`. Two consecutive
 plain 403 denials pause that service locally. Offline hits remain usable.
+Since API 90 refused rows (any 403 or throttling) are also listed once in
+`supplier_denied` with `rows` (designator or `#index`) and the longest
+`retry_after_seconds`, and one warning explains that this is usually rate
+limiting or blocked access and suggests retrying only those rows or using
+another source.
 `warning_summary` groups source notes by affected row. Set
 `warning_details: true` for individual warnings.
 

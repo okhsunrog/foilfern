@@ -131,6 +131,11 @@ struct Sync<'a> {
     stats: Stats,
     warnings: Vec<String>,
     seen: BTreeMap<String, Entry>,
+    /// Set once local extraction cannot run on this host; later documents
+    /// skip it instead of repeating the same failure.
+    extract_unavailable: Option<String>,
+    /// Why a document still misses pages, by source ID.
+    reasons: BTreeMap<String, String>,
 }
 
 impl Sync<'_> {
@@ -306,7 +311,9 @@ impl Sync<'_> {
             && self.args.extract_missing
             && !needs_ocr
         {
-            if self.local_remaining == 0 {
+            if let Some(reason) = &self.extract_unavailable {
+                self.reasons.insert(source.id.clone(), reason.clone());
+            } else if self.local_remaining == 0 {
                 self.stats.extract_deferred += 1;
             } else {
                 match self.local_pages(&source, &bytes, count, &scan) {
@@ -321,7 +328,20 @@ impl Sync<'_> {
                             needs_ocr = true;
                         }
                     }
-                    Err(e) => self.warnings.push(format!("{}: {e}", source.id)),
+                    Err(e) if e.kind == crate::error::ErrorKind::NotAvailable => {
+                        let reason = format!(
+                            "Local text extraction is unavailable on this host: {}. Install Poppler (pdftotext and pdftoppm, e.g. the poppler-utils package) or use ocr_missing.",
+                            e.message
+                        );
+                        self.warnings.push(reason.clone());
+                        self.reasons.insert(source.id.clone(), reason.clone());
+                        self.extract_unavailable = Some(reason);
+                    }
+                    Err(e) => {
+                        self.reasons
+                            .insert(source.id.clone(), format!("Local extraction failed: {e}"));
+                        self.warnings.push(format!("{}: {e}", source.id));
+                    }
                 }
             }
         }
@@ -579,6 +599,8 @@ pub(super) fn run(target: Target, args: SyncArgs) -> ToolResult<ToolOutput> {
         stats: Stats::default(),
         warnings: Vec::new(),
         seen: BTreeMap::new(),
+        extract_unavailable: None,
+        reasons: BTreeMap::new(),
     };
     let total = sources.len();
     let mut details = Vec::<Value>::new();
@@ -586,12 +608,18 @@ pub(super) fn run(target: Target, args: SyncArgs) -> ToolResult<ToolOutput> {
         match job.document(source.clone(), index.documents.get(&id)) {
             Ok((entry, pages)) => {
                 if args.details || entry.status != "ready" {
-                    details.push(json!({
+                    let mut detail = json!({
                         "id":id, "status":entry.status, "parts":entry.source.parts,
                         "pdf":entry.source.pdf(), "pages":entry.pages,
                         "missing_page_count":pages.len(), "missing_pages":&pages[..pages.len().min(20)],
                         "ocr":entry.files.iter().map(|f|&f.markdown).collect::<Vec<_>>()
-                    }));
+                    });
+                    if !pages.is_empty()
+                        && let Some(reason) = job.reasons.get(&id)
+                    {
+                        detail["reason"] = json!(reason);
+                    }
+                    details.push(detail);
                 }
                 index.pending.remove(&id);
                 index.documents.insert(id, entry);

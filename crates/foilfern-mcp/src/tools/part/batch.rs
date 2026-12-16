@@ -336,12 +336,33 @@ impl Batch {
             result["warning_summary"] = json!(grouped);
             summary.push_str(" See warning_summary for import evidence. Use warning_details:true for full notes.");
         }
+        // A supplier refusal affects every uncached row alike. Name them once
+        // with what to do, instead of leaving one terse error per row.
+        let denial = supplier_denial(
+            result["parts"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+        );
+        if let Some((rows, retry)) = &denial {
+            result["supplier_denied"] = json!({"rows":rows,"retry_after_seconds":retry});
+        }
         let out = ToolOutput::new(summary, result)?;
         let mut out = if partial {
             out.partial().warn("Some rows failed or need review. Inspect each outcome; successful installations were retained.")
         } else {
             out
         };
+        if let Some((rows, retry)) = denial {
+            out = out.warn(format!(
+                "The supplier refused {} row(s) ({}). This is usually rate limiting or blocked network access, not a bad part ID. {}Repeat only those rows later; fetched snapshots are cached. Or take the parts from another source, such as an official KiCad symbol and footprint.",
+                rows.len(),
+                rows.join(", "),
+                retry.map_or_else(String::new, |s| format!(
+                    "Uncached requests are paused locally for {s} seconds. "
+                ))
+            ));
+        }
         if let Some(target) = self.docs {
             let online = !matches!(self.args.cache, PartCache::Offline);
             let args = docs::SyncArgs {
@@ -541,4 +562,58 @@ fn compact(
         json!({"source":source,"datasheet_url":device["datasheet_url"],"device":uuid,"name":device["name"],"outcome":status,"warnings":warnings,
         "add_component":add,"orderable_part":orderable,"candidates":if parts.len()>1 {parts} else {&[]}}),
     )
+}
+
+/// Rows the supplier refused (HTTP 403 or throttling), by designator or
+/// `#index`, and the longest local retry pause among them.
+fn supplier_denial(rows: &[Value]) -> Option<(Vec<String>, Option<u64>)> {
+    let denied: Vec<&Value> = rows
+        .iter()
+        .filter(|row| {
+            let error = &row["error"];
+            error["kind"] == "rate_limited"
+                || (error["kind"] == "network"
+                    && error["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("HTTP 403")))
+        })
+        .collect();
+    (!denied.is_empty()).then(|| {
+        let names = denied
+            .iter()
+            .map(|row| {
+                row["designator"]
+                    .as_str()
+                    .map_or_else(|| format!("#{}", row["index"]), str::to_owned)
+            })
+            .collect();
+        let retry = denied
+            .iter()
+            .filter_map(|row| row["error"]["retry_after_seconds"].as_u64())
+            .max();
+        (names, retry)
+    })
+}
+
+#[cfg(test)]
+mod denial_tests {
+    use super::*;
+
+    #[test]
+    fn refused_rows_are_named_once_with_the_longest_pause() {
+        let rows = [
+            json!({"index":0,"designator":"U1","outcome":"failed","error":{"kind":"network",
+                "message":"Supplier denied access (HTTP 403). Uncached requests to this service are paused locally for 30 seconds.","retry_after_seconds":30}}),
+            json!({"index":1,"outcome":"failed","error":{"kind":"network",
+                "message":"The supplier denied access (HTTP 403) without a retry hint."}}),
+            json!({"index":2,"designator":"R1","outcome":"failed","error":{"kind":"rate_limited",
+                "message":"Supplier returned HTTP 429.","retry_after_seconds":120}}),
+            json!({"index":3,"designator":"C1","outcome":"failed","error":{"kind":"not_found","message":"No match"}}),
+            json!({"index":4,"designator":"C2","outcome":"complete"}),
+        ];
+        let (names, retry) = supplier_denial(&rows).unwrap();
+        assert_eq!(names, ["U1", "#1", "R1"]);
+        assert_eq!(retry, Some(120));
+        assert!(supplier_denial(&rows[3..]).is_none());
+    }
 }
