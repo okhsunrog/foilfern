@@ -218,6 +218,13 @@ impl BoardSource {
         }
         self.apply_rules(&mut settings, log)?;
         board.set_settings(settings);
+        let prefs = self.routing_preferences(project)?;
+        if prefs != foilfern_core::project::board::RoutingPreferences::default() {
+            let bytes = serde_json::to_vec(&prefs)
+                .map_err(|e| invalid(format!("Cannot encode routing preferences: {e}")))?;
+            let path = foilfern_core::project::board::RoutingPreferences::asset_path(&board);
+            project.replace_asset(&path, Some(&bytes))?;
+        }
         let board = project.add_board(board, None)?;
         self.add_outline(project, board)?;
         self.add_apertures(project, board)?;
@@ -380,6 +387,40 @@ impl BoardSource {
             project.replace_asset(&NetTieGroup::asset_path(model), Some(&data))?;
         }
         Ok(())
+    }
+
+    fn routing_preferences(
+        &self,
+        project: &Project,
+    ) -> Result<foilfern_core::project::board::RoutingPreferences> {
+        let optional = |v: &Value| v.as_f64().filter(|n| *n > 0.).map(positive).transpose();
+        let connection_width =
+            optional(&self.rules["board"]["design_settings"]["rules"]["min_connection"])?;
+        let mut pair_gaps = BTreeMap::new();
+        if let Some(classes) = self.rules["net_settings"]["classes"].as_array() {
+            for c in classes {
+                let Some(name) = c["name"].as_str() else {
+                    continue;
+                };
+                let class = if name == "Default" {
+                    project
+                        .circuit()
+                        .net_class_by_name("default")
+                        .or_else(|| project.circuit().net_class_by_name(name))
+                } else {
+                    project.circuit().net_class_by_name(name)
+                };
+                if let Some((id, _)) = class
+                    && let Some(gap) = optional(&c["diff_pair_gap"])?
+                {
+                    pair_gaps.insert(id, gap);
+                }
+            }
+        }
+        Ok(foilfern_core::project::board::RoutingPreferences {
+            connection_width,
+            pair_gaps,
+        })
     }
 
     fn apply_rules(&self, settings: &mut BoardSettings, log: &MessageLogger<'_>) -> Result<()> {

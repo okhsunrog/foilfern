@@ -54,6 +54,8 @@ mod plane;
 mod plane_fragments_builder;
 mod polygon_data;
 mod reference_coverage;
+mod routing_preferences;
+pub use routing_preferences::RoutingPreferences;
 mod specctra_export;
 mod stroke_text_data;
 mod trace_path;

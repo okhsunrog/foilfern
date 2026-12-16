@@ -1771,8 +1771,8 @@ fn board_rules_and_mechanical_keepouts_survive_a_standalone_import() {
     fs::write(
         dir.path().join("input.kicad_pro"),
         r#"{
-      "net_settings":{"classes":[{"name":"Default","clearance":0.127}]},
-      "board":{"design_settings":{"rules":{"min_clearance":0}}}
+      "net_settings":{"classes":[{"name":"Default","clearance":0.127,"diff_pair_gap":0.22}]},
+      "board":{"design_settings":{"rules":{"min_clearance":0,"min_connection":0.19,"min_track_width":0.13}}}
     }"#,
     )
     .unwrap();
@@ -1786,6 +1786,18 @@ fn board_rules_and_mechanical_keepouts_survive_a_standalone_import() {
     let p = session.project().unwrap().project();
     let class = p.circuit().net_class_by_name("default").unwrap().1;
     assert_eq!(class.min_copper_copper_clearance().to_nm(), 127_000);
+    let prefs = foilfern_core::project::board::RoutingPreferences::read(p, &p.boards()[0]).unwrap();
+    assert_eq!(prefs.connection_width.unwrap().to_nm(), 190_000);
+    let (id, _) = p.circuit().net_class_by_name("default").unwrap();
+    assert_eq!(prefs.pair_gaps[&id].to_nm(), 220_000);
+    assert_eq!(
+        p.boards()[0]
+            .settings()
+            .drc_settings
+            .min_copper_width()
+            .to_nm(),
+        130_000
+    );
     let footprints = p.boards()[0]
         .devices()
         .values()

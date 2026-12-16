@@ -1064,6 +1064,10 @@ Rendering only; no file is affected.
 - Whole-board negotiated routing resolves equal-distance air-wire ties
   by anchor geometry so fresh imports can reuse a routing decision. The displayed
   air wires and DRC still follow upstream registration order.
+- Imported KiCad connection-width thresholds and preferred differential
+  gaps by net class use an optional `boards/<name>/routing-preferences.json`
+  asset. LibrePCB ignores it. The threshold is distinct from the native
+  minimum copper width. The native width and clearance checks still apply.
 - KiCad's Default via diameter and drill map to native via annular-ring
   settings. The imported drill uses at least the specified outer diameter
   and board minima. Other drill sizes follow the proportional rule with
