@@ -27,7 +27,7 @@ mod taps;
 mod tuning;
 mod width;
 pub use taps::{FilledRegion, PlaneTap, TapLead, plane_taps};
-pub use tuning::{PairMeasure, PairPath, PairRefinement, refine_pair};
+pub use tuning::{PairMeasure, PairPath, PairRefinement, measure_pair, refine_pair};
 mod directed;
 mod local_via;
 mod minimize;

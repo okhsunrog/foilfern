@@ -90,7 +90,7 @@ pub use result::{
 pub use router::{FilledRegion, PlaneTap, TapLead, coarsened_grid_pitch, plane_taps};
 pub use router::{
     LocalViaBridge, LocalViaSite, PairMeasure, PairPath, PairRefinement, find_escape_vias,
-    find_local_via, find_spaced_escape_vias, refine_pair,
+    find_local_via, find_spaced_escape_vias, measure_pair, refine_pair,
 };
 
 /// Centerline distance between two finite segments, rounded down to

@@ -107,6 +107,31 @@ fn projections(path: &Path, paths: &[Path], gap: i64) -> i64 {
     total
 }
 
+/// Recompute geometric evidence from a changed pair without building
+/// a search grid. Each trace must occur in exactly one input path.
+pub fn measure_pair(
+    pair: PairPreference,
+    paths: impl IntoIterator<Item = PairPath>,
+) -> Option<PairMeasure> {
+    let mut geometry = vec![];
+    for p in paths {
+        let lane = pair.nets.iter().position(|&n| n == p.net)?;
+        if p.points.len() < 2 || !p.layer.is_copper() {
+            return None;
+        }
+        geometry.push(Path {
+            lane,
+            layer: p.layer.copper_number(),
+            width: p.width,
+            points: p.points.into_iter().map(P::from).collect(),
+            editable: false,
+            section: p.section,
+            vias: p.vias,
+        });
+    }
+    Some(measure(&geometry, pair.gap.to_nm()))
+}
+
 fn measure(paths: &[Path], gap: i64) -> PairMeasure {
     let mut m = PairMeasure::default();
     let mut parallel = [0_i64; 2];

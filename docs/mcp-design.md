@@ -1733,6 +1733,15 @@ the continuation net names and lengths in primary lane order, the old
 and new via centers and any displaced signal. The KiCad replay verifies
 both surface paths and the via location independently on reopening.
 
+For a unique USB-C footprint with A6/B6 and A7/B7 contacts, `plug_paths`
+walks each orientation up to the series resistors and adds the length of
+the corresponding continuation. Rows are A and B. Columns follow the pair
+order. Package internals and barrel lengths are omitted. An automatic
+trial can reposition a new three-way junction at the connector if it
+reduces the worst mismatch without increasing either orientation's skew
+or the whole-net skew. The replay verifies both paths from saved anchors.
+
+
 
 When searching for a trunk, Foilfern first checks shared turns, launch length adjustments and coordinated
 through vias at opposite pad rows. For pairs left over, weighted A*

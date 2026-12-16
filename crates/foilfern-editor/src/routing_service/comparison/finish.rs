@@ -15,6 +15,7 @@ use crate::commands::{
 use crate::routing_service::{rebuild_connectivity, region};
 use crate::routing_validation::{RoutingSnapshot, RoutingValidation, capture_routing_state};
 
+mod branch;
 mod series;
 
 struct Chain {
@@ -258,6 +259,9 @@ pub(super) fn polish(
                 parallel_nm: plan.after.parallel_nm,
             }));
             *after = updated;
+            if search.has_time() {
+                branch::polish(search, editor, board, *pair, request, result, after)?;
+            }
         } else {
             editor.undo()?;
             rebuild_connectivity(editor, board)?;

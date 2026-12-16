@@ -106,7 +106,7 @@ def placement(source, output, *, retain_pours=False, keep_pad_vias=()):
     return path
 
 
-def verify(cli, path):
+def verify_with_widths(cli, path):
     report = path.with_suffix(".drc.json")
     run(
         [
@@ -136,6 +136,12 @@ def verify(cli, path):
         for item in data["violations"]
     )
     return len(data["unconnected_items"]), signatures, width_warnings
+
+
+def verify(cli, path):
+    """Keep the geometry-only API used by independent replay tools."""
+    left, issues, _ = verify_with_widths(cli, path)
+    return left, issues
 
 
 def narrow_copper(path):
@@ -412,7 +418,7 @@ def freerouting(exe, cli, placed, baseline):
     result = root / "external.kicad_pcb"
     pcb.SaveBoard(str(result), replayed)
     copy_rules(placed, result)
-    left, errors, width_warnings = verify(cli, result)
+    left, errors, width_warnings = verify_with_widths(cli, result)
     vias, length = measure(result)
     return {
         "binary": str(exe),
@@ -649,11 +655,37 @@ def check_series(pair, saved):
     )
 
 
+def check_orientations(pair, saved):
+    """Walk both orientations from USB contacts to the series parts."""
+    paths = pair["plug_paths"]
+    tails = pair["series"]["lengths_nm"]
+    for starts, expected, skew in zip(
+        paths["starts_nm"], paths["lengths_nm"], paths["skews_nm"], strict=True
+    ):
+        measured = []
+        for net, a, b, tail in zip(
+            pair["nets"], starts, paths["ends_nm"], tails, strict=True
+        ):
+            tracks = [t for t in saved["traces"] if t["net"] == net]
+            selected, _ = section_path(tracks, [a, b])
+            length = tail
+            for t in selected:
+                u, v = position(t["from"]), position(t["to"])
+                length += math.isqrt((u.x - v.x) ** 2 + (u.y - v.y) ** 2)
+            measured.append(length)
+        require(
+            measured == expected and abs(measured[0] - measured[1]) == skew,
+            "USB contact path changed on reopening",
+        )
+
+
 def check_pairs(pairs, saved):
     """Verify whole pairs and any explicitly reported sections after reopening."""
     for pair in pairs:
         if pair.get("series"):
             check_series(pair, saved)
+        if pair.get("plug_paths"):
+            check_orientations(pair, saved)
         if pair.get("adjustment"):
             check_adjustment(pair, saved)
         section = pair.get("section")
@@ -869,10 +901,10 @@ def main():
         thermal=flags.reroute_thermal,
         **geometry,
     )
-    start, before, input_warnings = verify(cli, placed)
+    start, before, input_warnings = verify_with_widths(cli, placed)
     target = root / "routed.kicad_pcb"
     vias, length = replay(placed, target, saved, thermal_ids=thermal_ids, **geometry)
-    left, after, warnings = verify(cli, target)
+    left, after, warnings = verify_with_widths(cli, target)
     report.update(
         kicad=version,
         retained_pours=geometry["retain_pours"],

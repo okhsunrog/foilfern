@@ -24,9 +24,17 @@ use crate::routing_validation::{RoutingSnapshot, RoutingValidation, capture_rout
 mod shape;
 mod topology;
 
+pub(super) fn inputs(
+    p: &Project,
+    board: &Board,
+    nets: [NetSignalId; 2],
+) -> Option<[(TraceAnchor, Point); 2]> {
+    Some(topology::parts(p, board, nets)?.map(|part| (part.anchors[0], part.pads[0])))
+}
+
 type Copper = BTreeMap<Uuid, region::Copper>;
 
-fn distance(points: &[Point]) -> i64 {
+pub(super) fn distance(points: &[Point]) -> i64 {
     points
         .windows(2)
         .map(|p| (p[1] - p[0]).length().to_nm())

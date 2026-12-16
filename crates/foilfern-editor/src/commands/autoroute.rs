@@ -119,6 +119,19 @@ pub struct RoutingPairResult {
     /// A pair of planar continuations after matched series parts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series: Option<Box<SeriesAdjustment>>,
+    /// Centerline paths through the series pair, by plug orientation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plug_paths: Option<Box<PlugPaths>>,
+}
+
+/// Rows are the A and B contacts. Columns follow the requested net order.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlugPaths {
+    pub starts_nm: [[Point; 2]; 2],
+    pub ends_nm: [Point; 2],
+    pub before_lengths_nm: [[i64; 2]; 2],
+    pub lengths_nm: [[i64; 2]; 2],
+    pub skews_nm: [u64; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -723,6 +736,7 @@ impl Autoroute {
                     aligned_span: None,
                     adjustment: None,
                     series: None,
+                    plug_paths: None,
                     section,
                     nets: request.nets.map(|id| resolve::net_name(p, Some(id))),
                     gap_nm: request.gap.to_nm(),
