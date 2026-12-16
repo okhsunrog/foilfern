@@ -2146,7 +2146,10 @@ pub(crate) fn initial_legend_json(
         edit["changed"] = json!(edit["before"] != edit["after"]);
         let mut row = json!({"status":report.status,"verified_clear":report.verified_clear(),
             "attempts":report.attempts,"checks_before":report.before_checks,"checks_after":report.final_checks,
-            "unknown_devices":report.unknown_devices,"outline_fallbacks":report.outline_fallbacks,"error":report.error,
+            "unknown_devices":report.unknown_devices,
+            "unknown_designators":crate::tools::design::legend_designators(project, &report.unknown_devices),
+            "estimated_courtyards":crate::tools::design::legend_designators(project, &report.estimated_courtyards),
+            "outline_fallbacks":report.outline_fallbacks,"error":report.error,
             "edit":edit});
         if let Some(failure) = &report.packing_failure {
             row["packing_failure"] = packing_failure_json(project, board, device, failure)?;
@@ -2159,7 +2162,12 @@ pub(crate) fn initial_legend_json(
 }
 
 pub(crate) fn initial_legend_outcome(output: ToolOutput) -> ToolOutput {
-    let output = super::layout::with_courtyard_warnings(output);
+    let mut output = super::layout::with_courtyard_warnings(output);
+    if let Some(warning) = super::design::unknown_geometry_warning(&output.result)
+        && !output.warnings.contains(&warning)
+    {
+        output = output.warn(warning);
+    }
     if output.result["initial_legend"]["has_unresolved"] == true
         || output.result["board_layout"]["initial_legend"]["has_unresolved"] == true
     {

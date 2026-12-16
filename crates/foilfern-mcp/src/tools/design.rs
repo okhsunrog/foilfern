@@ -793,6 +793,39 @@ pub(crate) fn prepare(
     }
 }
 
+/// Designators for legend diagnostics in other tool modules.
+pub(crate) fn legend_designators(
+    project: &foilfern_core::project::Project,
+    devices: &[foilfern_core::types::Uuid],
+) -> Vec<String> {
+    board_layout::legend::designators(project, devices)
+}
+
+/// Names devices that block every legend pose because nothing about their
+/// extent is known, anywhere in a result.
+pub(crate) fn unknown_geometry_warning(result: &serde_json::Value) -> Option<String> {
+    fn collect(value: &serde_json::Value, names: &mut BTreeSet<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(list) = map.get("unknown_designators").and_then(|v| v.as_array()) {
+                    names.extend(list.iter().filter_map(|n| n.as_str().map(str::to_owned)));
+                }
+                map.values().for_each(|v| collect(v, names));
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|v| collect(v, names)),
+            _ => {}
+        }
+    }
+    let mut names = BTreeSet::new();
+    collect(result, &mut names);
+    (!names.is_empty()).then(|| {
+        format!(
+            "Legend checks cannot verify any pose near {}: they have no courtyard, package outline, pads or legend drawing on this side (blocked_by unknown_device_geometry). Add a courtyard to their footprints or place these texts with board_text_move and check DRC.",
+            names.into_iter().collect::<Vec<_>>().join(", ")
+        )
+    })
+}
+
 fn prepare_one(
     source_project: Weak<parking_lot::Mutex<OpenProject>>,
     source_library: Arc<dyn LibraryElementSource>,

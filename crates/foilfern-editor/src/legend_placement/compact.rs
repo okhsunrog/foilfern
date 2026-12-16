@@ -640,6 +640,7 @@ pub fn place<E: From<Error>>(
                 final_checks: None,
                 packing_failure,
                 unknown_devices: obstacles.unknown_devices.clone(),
+                estimated_courtyards: obstacles.estimated_courtyards.clone(),
                 outline_fallbacks: obstacles.outline_fallbacks.clone(),
                 error: None,
             });

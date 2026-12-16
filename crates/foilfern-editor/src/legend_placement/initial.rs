@@ -35,6 +35,7 @@ pub struct InitialLegendReport {
     /// clear footprint default. The two poses must be reported independently.
     pub packing_failure: Option<Box<super::compact::PackingFailure>>,
     pub outline_fallbacks: Vec<Uuid>,
+    pub estimated_courtyards: Vec<Uuid>,
     pub unknown_devices: Vec<Uuid>,
     pub error: Option<String>,
 }
@@ -145,6 +146,7 @@ pub fn place<E: From<Error>>(
                 final_checks: None,
                 packing_failure: None,
                 outline_fallbacks: Vec::new(),
+                estimated_courtyards: Vec::new(),
                 unknown_devices: Vec::new(),
                 error: None,
             };
@@ -166,6 +168,9 @@ pub fn place<E: From<Error>>(
                     report
                         .outline_fallbacks
                         .clone_from(&obstacles.outline_fallbacks);
+                    report
+                        .estimated_courtyards
+                        .clone_from(&obstacles.estimated_courtyards);
                     report
                         .unknown_devices
                         .clone_from(&obstacles.unknown_devices);
@@ -319,10 +324,12 @@ impl InitialLegendReport {
                 .as_ref()
                 .is_none_or(|check| !check.clear())
     }
+    /// Estimated courtyards guide the search but do not verify the result.
     pub fn verified_clear(&self) -> bool {
         self.packing_failure.is_none()
             && self.error.is_none()
             && self.unknown_devices.is_empty()
+            && self.estimated_courtyards.is_empty()
             && self.final_checks.as_ref().is_some_and(LegendCheck::clear)
     }
 }

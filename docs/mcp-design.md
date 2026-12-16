@@ -732,6 +732,19 @@ sets the aggregate `has_unresolved` and `has_unverified` flags.
   `unknown_devices` for missing geometry. A subsequent final-check failure
   on a successfully moved label is reported in `checks_after`.
 
+Since API 90 legend checks estimate the extent of a same-side device with
+neither a courtyard nor a package outline, as imported EasyEDA and many
+KiCad footprints are: the bounding box of its pads on that side's copper
+and its own legend polygons and circles, expanded by 0.25 mm (nominal
+IPC-7351 courtyard excess). Such devices are listed by designator in
+`estimated_courtyards`. Only a device without any of that geometry stays
+in `unknown_devices` (with `unknown_designators`), and a warning names
+those devices. Each legend attempt reports `blocked_by`, a list of
+`outside_board`, `mask_overlap`, `courtyard_overlap`, `text_overlap` and
+`unknown_device_geometry`, so a rejection always states its reason.
+Estimates guide the search but are not verification: a new-device label
+checked against an estimated courtyard keeps `verified_clear: false`.
+
 Board-only `design_preview` documents accept `compare_images:true` and optional
 `image_region` in board coordinates without selecting a schematic. Set
 `include_images:false` to check board placement and routing without drawing

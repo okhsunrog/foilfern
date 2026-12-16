@@ -16,6 +16,39 @@ use crate::tools::board_edit::BoardTextTarget;
 use crate::units::{PointMm, angle, length};
 use crate::{resolve, views};
 
+/// Explicit reasons a legend pose is not clear, in the order of the checks.
+pub(crate) fn blocked_by(
+    check: &foilfern_editor::legend_placement::LegendCheck,
+    unknown_devices: &[foilfern_core::types::Uuid],
+) -> Vec<&'static str> {
+    [
+        (check.outside_board, "outside_board"),
+        (check.mask_overlap, "mask_overlap"),
+        (!check.courtyard_overlaps.is_empty(), "courtyard_overlap"),
+        (check.text_overlap, "text_overlap"),
+        (!unknown_devices.is_empty(), "unknown_device_geometry"),
+    ]
+    .into_iter()
+    .filter_map(|(hit, reason)| hit.then_some(reason))
+    .collect()
+}
+
+/// Designators of devices by component UUID, for readable diagnostics.
+pub(crate) fn designators(
+    project: &foilfern_core::project::Project,
+    devices: &[foilfern_core::types::Uuid],
+) -> Vec<String> {
+    devices
+        .iter()
+        .map(|uuid| {
+            project
+                .circuit()
+                .component_instance(foilfern_core::project::ComponentInstanceId(*uuid))
+                .map_or_else(|| uuid.to_string(), |c| c.name().as_str().to_owned())
+        })
+        .collect()
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PackLegend {
@@ -242,7 +275,8 @@ pub(super) fn apply(
                 .check(project, board, &text, device.as_ref())
                 .map_err(geometry_error)?;
             let clear = check.clear() && obstacles.unknown_devices.is_empty();
-            attempts.push(json!({"position":views::point(text.position()),"rotation":text.rotation().to_deg(),"clear":clear,"checks":check}));
+            let blocked = blocked_by(&check, &obstacles.unknown_devices);
+            attempts.push(json!({"position":views::point(text.position()),"rotation":text.rotation().to_deg(),"clear":clear,"blocked_by":blocked,"checks":check}));
             if clear {
                 chosen = Some(text);
                 break;
@@ -253,7 +287,10 @@ pub(super) fn apply(
         if let Some(obstacles) = obstacles {
             report["applicable"] = json!(chosen.is_some());
             report["outline_fallbacks"] = json!(obstacles.outline_fallbacks);
+            report["estimated_courtyards"] =
+                json!(designators(project, &obstacles.estimated_courtyards));
             report["unknown_devices"] = json!(obstacles.unknown_devices);
+            report["unknown_designators"] = json!(designators(project, &obstacles.unknown_devices));
         } else {
             report["mode"] = json!("joint");
         }
@@ -337,9 +374,13 @@ pub(super) fn review(
         let clear = check.clear() && obstacles.unknown_devices.is_empty();
         if joint {
             report["attempts"] = json!([{"position":views::point(text.position()),
-                "rotation":text.rotation().to_deg(),"clear":clear,"checks":check}]);
+                "rotation":text.rotation().to_deg(),"clear":clear,
+                "blocked_by":blocked_by(&check, &obstacles.unknown_devices),"checks":check}]);
             report["outline_fallbacks"] = json!(obstacles.outline_fallbacks);
+            report["estimated_courtyards"] =
+                json!(designators(project, &obstacles.estimated_courtyards));
             report["unknown_devices"] = json!(obstacles.unknown_devices);
+            report["unknown_designators"] = json!(designators(project, &obstacles.unknown_devices));
         }
         report["applicable"] = json!(clear);
         report["final_checks"] = json!(check);

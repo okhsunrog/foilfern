@@ -1591,6 +1591,86 @@ fn automatic_comparison_samples_fewer_vias_within_the_detour_budget() {
 }
 
 #[test]
+fn legend_search_estimates_the_extent_of_pad_only_footprints() {
+    // Imported footprints often have no courtyard or package outline.
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("lands.kicad_pcb");
+    fs::write(
+        &pcb,
+        r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 30 20) (layer "Edge.Cuts"))
+      (footprint "Test:Lands" (layer "F.Cu") (at 10 10) (attr smd)
+        (fp_text reference "U1" (at 0 -2) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+        (pad "1" smd rect (at -2 0) (size 1.2 1.2) (layers "F.Cu" "F.Mask"))
+        (pad "2" smd rect (at 2 0) (size 1.2 1.2) (layers "F.Cu" "F.Mask")))
+      (footprint "Test:Lands" (layer "F.Cu") (at 20 10) (attr smd)
+        (fp_text reference "U2" (at 0 -2) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+        (pad "1" smd rect (at -2 0) (size 1.2 1.2) (layers "F.Cu" "F.Mask"))
+        (pad "2" smd rect (at 2 0) (size 1.2 1.2) (layers "F.Cu" "F.Mask"))))"#,
+    )
+    .unwrap();
+    let (mut session, _) = create(
+        dir.path(),
+        "lands",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    let texts = foilfern_mcp::tools::board_edit::board_legend_list(
+        &session,
+        serde_json::from_value(json!({})).unwrap(),
+    )
+    .unwrap()
+    .result;
+    let target = texts["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["rendered_text"] == "U1")
+        .unwrap_or_else(|| panic!("{texts}"))["target"]
+        .clone();
+    // The body between U2's lands is occupied; free board space is clear.
+    // KiCad Y points down, so U2 lands at (20, -10).
+    let doc = json!({"version":1,"include_images":false,"board_layout":{"legend_placements":[
+        {"target":target,"candidates":[{"position":{"x":20,"y":-10}},{"position":{"x":15,"y":-17}}]}]}});
+    let out =
+        foilfern_mcp::tools::design::preview(&mut session, serde_json::from_value(doc).unwrap())
+            .unwrap();
+    let report = &out.result["board_layout"]["legend_placements"][0];
+    let mut estimated: Vec<_> = report["estimated_courtyards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    estimated.sort_unstable();
+    assert_eq!(estimated, ["U1", "U2"], "{report}");
+    assert_eq!(report["unknown_designators"], json!([]));
+    let attempts = report["attempts"].as_array().unwrap();
+    assert!(
+        attempts[0]["blocked_by"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "courtyard_overlap"),
+        "{attempts:?}"
+    );
+    assert_eq!(report["applicable"], true, "{report}");
+    assert!(
+        attempts.last().unwrap()["blocked_by"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !out.warnings
+            .iter()
+            .any(|w| w.contains("unknown_device_geometry"))
+    );
+}
+
+#[test]
 fn inner_tracks_see_the_full_unconnected_plated_land_after_import() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("inner.kicad_pcb");

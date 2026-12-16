@@ -27,9 +27,15 @@ pub struct LegendObstacles {
     clearance: Length,
     /// Devices without courtyard geometry; outlines are used as a fallback.
     pub outline_fallbacks: Vec<Uuid>,
-    /// Devices without either courtyard or outline geometry.
+    /// Devices without courtyard or outline geometry whose area was
+    /// estimated from their pads and own legend drawing plus a margin.
+    pub estimated_courtyards: Vec<Uuid>,
+    /// Devices without courtyard, outline, pad or legend geometry.
     pub unknown_devices: Vec<Uuid>,
 }
+
+/// Nominal IPC-7351 courtyard excess around an estimated device body.
+const ESTIMATED_COURTYARD_MARGIN: Length = Length::new(250_000);
 
 #[derive(Debug, Serialize)]
 pub struct LegendCheck {
@@ -46,6 +52,57 @@ impl LegendCheck {
             && self.courtyard_overlaps.is_empty()
             && !self.text_overlap
     }
+}
+
+/// Bounding box of the device's pads on `copper` and its own legend
+/// polygons and circles on `legend`, expanded by the nominal margin.
+fn estimated_courtyard(
+    d: &foilfern_core::project::board::drc::DrcDevice,
+    copper: Layer,
+    legend: &[Layer],
+) -> Result<Region> {
+    let mut lo = (i64::MAX, i64::MAX);
+    let mut hi = (i64::MIN, i64::MIN);
+    let mut include = |x: i64, y: i64| {
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    };
+    let mut pads = generator();
+    for pad in d.pads.values() {
+        pads.add_pad(pad, copper, Length::ZERO)?;
+    }
+    for (min, max) in pads.take_region()?.path_bounds() {
+        for corner in [min, max] {
+            let p = corner.rounded()?;
+            include(p.x, p.y);
+        }
+    }
+    let transform = d.transform();
+    for polygon in &d.polygons {
+        if legend.contains(&transform.map(&polygon.layer)) {
+            for vertex in transform.map(&polygon.path).vertices() {
+                include(vertex.pos.x.to_nm(), vertex.pos.y.to_nm());
+            }
+        }
+    }
+    for circle in &d.circles {
+        if legend.contains(&transform.map(&circle.layer)) {
+            let center = transform.map(&circle.center);
+            let r = circle.diameter.to_nm() / 2;
+            include(center.x.to_nm() - r, center.y.to_nm() - r);
+            include(center.x.to_nm() + r, center.y.to_nm() + r);
+        }
+    }
+    if lo.0 > hi.0 {
+        return Ok(Region::default());
+    }
+    let m = ESTIMATED_COURTYARD_MARGIN.to_nm();
+    let mut geometry = generator();
+    geometry.add_device_outline(&Path::rect(
+        foilfern_core::types::Point::from_nm(lo.0 - m, lo.1 - m),
+        foilfern_core::types::Point::from_nm(hi.0 + m, hi.1 + m),
+    ));
+    geometry.take_region()
 }
 
 fn generator() -> GeometryGenerator {
@@ -215,7 +272,13 @@ impl LegendObstacles {
         let mask = mask.take_region()?;
         let mut courtyards = Vec::new();
         let mut outline_fallbacks = Vec::new();
+        let mut estimated_courtyards = Vec::new();
         let mut unknown_devices = Vec::new();
+        let copper = if top {
+            Layer::TOP_COPPER
+        } else {
+            Layer::BOT_COPPER
+        };
         let mut other_texts = BTreeMap::new();
         for d in data.devices.values() {
             let area = |layer| -> Result<Region> {
@@ -242,10 +305,17 @@ impl LegendObstacles {
                 // Ignore opposite-side devices, whose geometry is on the other side.
                 let same_side = d.mirror != top;
                 if same_side {
-                    if region.is_empty() {
-                        unknown_devices.push(d.uuid);
-                    } else {
+                    if !region.is_empty() {
                         outline_fallbacks.push(d.uuid);
+                    } else {
+                        // Many imported footprints only draw pads and legend
+                        // lines. Their bounding box approximates the body.
+                        region = estimated_courtyard(d, copper, layers)?;
+                        if region.is_empty() {
+                            unknown_devices.push(d.uuid);
+                        } else {
+                            estimated_courtyards.push(d.uuid);
+                        }
                     }
                 }
             }
@@ -272,6 +342,7 @@ impl LegendObstacles {
             other_texts,
             clearance: *data.settings.min_silkscreen_stopmask_clearance(),
             outline_fallbacks,
+            estimated_courtyards,
             unknown_devices,
         })
     }
@@ -385,6 +456,7 @@ mod tests {
             other_texts: BTreeMap::new(),
             clearance: Length::new(100_000),
             outline_fallbacks: Vec::new(),
+            estimated_courtyards: Vec::new(),
             unknown_devices: Vec::new(),
         };
         let region = |min, max| {

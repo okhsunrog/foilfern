@@ -24,7 +24,7 @@ use crate::tools::trace_path::{self, PadAddress, PadIdentity};
 use crate::units::{PointMm, angle};
 use crate::{resolve, views};
 
-mod legend;
+pub(super) mod legend;
 mod repair;
 
 #[derive(Debug, Deserialize, JsonSchema)]
