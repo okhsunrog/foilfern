@@ -120,6 +120,9 @@ pub struct RoutingComparison {
 #[derive(Debug, Serialize)]
 pub struct ComparisonEntry {
     pub candidate: Uuid,
+    /// Board-wide trace and via dimensions raised to a rule minimum.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rule_adjustments: Vec<crate::commands::RuleAdjustment>,
     pub order: RoutingOrder,
     pub via_cost_mm: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -398,6 +401,12 @@ impl RoutingComparisonJob {
             let candidate = trial.freeze(board, details, before.clone(), after)?;
             let info = candidate.info();
             let entry = ComparisonEntry {
+                rule_adjustments: match &info.details {
+                    RoutingCandidateDetails::Builtin { routing, .. } => {
+                        routing.rule_adjustments.clone()
+                    }
+                    _ => Vec::new(),
+                },
                 thermal_relief,
                 candidate: info.candidate,
                 return_path: info.return_path.as_ref().map(|r| r.summary.clone()),

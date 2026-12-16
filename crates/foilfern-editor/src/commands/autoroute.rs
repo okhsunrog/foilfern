@@ -59,6 +59,7 @@ pub use reference::{
     ReturnGap, ReturnPathPreference, ReturnPathReview, ReturnPathSummary, ReturnTransition,
 };
 mod rules;
+pub use rules::RuleAdjustment;
 mod taps;
 pub(crate) use taps::reconnect_planes;
 
@@ -444,6 +445,9 @@ pub struct AutorouteResult {
     /// Unlocked devices with exact frontier hits or a failed endpoint.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub placement_hints: Vec<RoutingPlacementHint>,
+    /// Board-wide trace and via dimensions raised to a rule minimum.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_adjustments: Vec<RuleAdjustment>,
     /// Number of air wires given to the router.
     pub air_wires: usize,
     /// Number of routed connections.
@@ -627,6 +631,12 @@ impl Autoroute {
             None => None,
         };
         let started = std::time::Instant::now();
+        let rule_adjustments = rules::Inputs::new(
+            tx.project(),
+            resolve::board(tx.project(), Some(board))?,
+            &self,
+        )
+        .adjustments();
         let mut extracted =
             extract_with_branches(tx.project(), board, &self, nets.as_ref(), branches)?;
         let links =
@@ -746,6 +756,7 @@ impl Autoroute {
             .collect();
         Ok(AutorouteResult {
             board,
+            rule_adjustments,
             pair_results,
             escape_plans: result
                 .escape_plans

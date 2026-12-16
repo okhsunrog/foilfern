@@ -35,6 +35,39 @@ fn serialize_mm<S: serde::Serializer>(length: &Length, serializer: S) -> Result<
     serializer.serialize_f64(length.to_mm())
 }
 
+impl Source {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Request { field }
+            | Self::BoardDesign { field }
+            | Self::BoardDrc { field }
+            | Self::NetClass { field, .. } => field,
+            Self::BuiltinDefault => "builtin_default",
+            Self::BuiltinAuto => "builtin_auto",
+            Self::BoardStackup => "board_stackup",
+            Self::BoardRequirement => "board_requirement",
+        }
+    }
+}
+
+/// A board-wide routing dimension raised to a rule minimum before search.
+/// Net class widths are reported per net by `rule_report`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct RuleAdjustment {
+    /// `trace_width`, `via_drill` or `via_size`.
+    pub field: String,
+    /// Whether the caller supplied the value instead of a board default.
+    pub requested: bool,
+    /// Requested or default value in nm.
+    pub base_nm: i64,
+    /// Value used for new copper in nm.
+    pub effective_nm: i64,
+    /// Rule that raised the value, e.g. `min_pth_annular_ring`.
+    pub rule: String,
+    /// Configured value of that rule in nm.
+    pub rule_nm: i64,
+}
+
 fn drc(field: &'static str, length: Length) -> RuleValue {
     RuleValue {
         length,
@@ -326,6 +359,36 @@ impl<'a> Inputs<'a> {
             "min_drill_board_clearance",
             *self.drc.min_drill_board_clearance(),
         )
+    }
+
+    /// Board-wide dimensions that differ from the request or default.
+    pub(super) fn adjustments(&self) -> Vec<RuleAdjustment> {
+        let drill = self.via_drill();
+        let effective_drill = drill.effective();
+        let annular = self.min_annular_ring();
+        let entries = [
+            ("trace_width", self.trace_width(None), None),
+            ("via_drill", drill, None),
+            (
+                "via_size",
+                self.via_diameter(effective_drill),
+                Some(annular.length),
+            ),
+        ];
+        entries
+            .into_iter()
+            .filter_map(|(field, dimension, rule_value)| {
+                let effective = dimension.effective();
+                (effective > dimension.base.0).then(|| RuleAdjustment {
+                    field: field.to_owned(),
+                    requested: matches!(dimension.base.1, Source::Request { .. }),
+                    base_nm: dimension.base.0.to_nm(),
+                    effective_nm: effective.to_nm(),
+                    rule: dimension.minimum.source.field().to_owned(),
+                    rule_nm: rule_value.unwrap_or(dimension.minimum.length).to_nm(),
+                })
+            })
+            .collect()
     }
 
     pub(super) fn routing_rules(&self) -> RoutingRules {

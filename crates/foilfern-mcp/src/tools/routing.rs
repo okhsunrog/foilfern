@@ -9,7 +9,7 @@ use foilfern_core::types::{Point, Uuid};
 use foilfern_editor::ProjectEditor;
 use foilfern_editor::commands::{
     Autoroute, ComponentRef, ConnectLocalVia, NetRef, PadNeckDown, RoutingOrder,
-    RoutingPairPreference, StitchPlaneIsland,
+    RoutingPairPreference, RuleAdjustment, StitchPlaneIsland,
 };
 use foilfern_editor::routing_service::{
     AutomaticRouting, RegionalRoutingRequest, RoutingCandidate, RoutingCandidateDetails,
@@ -954,6 +954,12 @@ pub fn finish_comparison(session: &mut Session, trials: RoutingTrials) -> ToolRe
         "Compared builtin routing trials; live board unchanged.",
         &comparison,
     )?;
+    // Trials share the physical dimensions, only search order and costs differ.
+    if let Some(entry) = comparison.candidates.first() {
+        for warning in rule_adjustment_warnings(&entry.rule_adjustments) {
+            output = output.warn(warning);
+        }
+    }
     if let Some(entry) = recommended {
         if entry.after.unrouted > 0 {
             output = output
@@ -972,8 +978,48 @@ pub fn finish_comparison(session: &mut Session, trials: RoutingTrials) -> ToolRe
     Ok(output)
 }
 
+/// Explains each board-wide dimension the router raised to a rule minimum.
+/// Rules are named by their `design_rules_set` parameter.
+fn rule_adjustment_warnings(adjustments: &[RuleAdjustment]) -> Vec<String> {
+    let mm = |nm: i64| foilfern_core::types::Length::new(nm).to_mm();
+    adjustments
+        .iter()
+        .map(|a| {
+            let rule = match a.rule.as_str() {
+                "min_pth_annular_ring" => "min_annular_ring",
+                "min_pth_drill_diameter" => "min_drill_diameter",
+                other => other,
+            };
+            let what = if a.requested {
+                format!("Requested {}", a.field)
+            } else {
+                format!("Board default {}", a.field)
+            };
+            let cause = if a.field == "via_size" {
+                format!(
+                    "via drill {} mm plus 2 x {rule} {} mm",
+                    mm(a.effective_nm - 2 * a.rule_nm),
+                    mm(a.rule_nm)
+                )
+            } else {
+                format!("{rule} {} mm", mm(a.rule_nm))
+            };
+            format!(
+                "{what} {} mm was raised to {} mm: {cause}. To keep the smaller value, lower {rule} with design_rules_set if the manufacturer allows it.",
+                mm(a.base_nm),
+                mm(a.effective_nm)
+            )
+        })
+        .collect()
+}
+
 fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<ToolOutput> {
     let mut out = ToolOutput::new(summary, info)?;
+    if let RoutingCandidateDetails::Builtin { routing, .. } = &info.details {
+        for warning in rule_adjustment_warnings(&routing.rule_adjustments) {
+            out = out.warn(warning);
+        }
+    }
     if let RoutingCandidateDetails::Copper { copper, .. } = &info.details {
         if copper.pad_apertures.is_some() {
             out = out.warn(

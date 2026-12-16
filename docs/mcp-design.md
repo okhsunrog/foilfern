@@ -1221,6 +1221,12 @@ permitted thicknesses, layer count and colors describe manufacturing
 capabilities stored in the native profile. The DRC preview reports checks
 implemented by native board DRC.
 
+`default_via` (API 88) in the read and apply results reports the via that
+builtin routing creates without an explicit size: the `drill`, the
+`via_annular_ring_diameter` from the design rules, the `min_diameter` of
+the drill plus twice `min_annular_ring`, and the resulting `diameter`.
+A requested `via_size` below `min_diameter` is raised to it.
+
 The read and apply results also contain `pad_escape`. A preview returns
 `pad_escape.before` and `pad_escape.after`. This diagnostic uses nominal
 distances in integer nanometers, independently of native DRC, its curve
@@ -1505,7 +1511,13 @@ against the saved rules before commit. The project asset is
 
 `routing_prepare` accepts builtin board/nets/layers and optional dimensions in
 mm, plus `expected_revision`. Requested and default trace widths are raised to
-the board and applicable net-class minimum widths. It captures an isolated native snapshot, releases
+the board and applicable net-class minimum widths. Since API 88
+`routing.rule_adjustments` lists each board-wide `trace_width`, `via_drill`
+or `via_size` raised to a rule minimum, with `requested`, `base_nm`,
+`effective_nm`, the DRC `rule` and its `rule_nm`, and each entry adds a
+warning in mm that names the `design_rules_set` parameter. Comparison
+candidates carry the same list. Net-class values remain per net in
+`routing_diagnose`. It captures an isolated native snapshot, releases
 the host locks, runs builtin search and before/after DRC, and retains the exact
 mutation candidate only if its source project session and revision still match.
 It does not edit the live board or its revision, dirty state, undo/redo or files.

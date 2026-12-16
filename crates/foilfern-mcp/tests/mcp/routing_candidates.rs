@@ -3192,6 +3192,55 @@ fn trace_preferences_resolve_layer_aliases_and_keep_the_original_bounds() {
 }
 
 #[test]
+fn prepare_reports_dimensions_raised_to_rule_minimums() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    board_edit::design_rules_set(
+        &mut session,
+        args(json!({"default_via_drill":0.3, "min_annular_ring":0.2})),
+    )
+    .unwrap();
+    let rules = foilfern_mcp::tools::design_rules::get(&session, args(json!({})))
+        .unwrap()
+        .result;
+    assert_eq!(rules["default_via"]["drill"], 0.3);
+    assert_eq!(rules["default_via"]["min_diameter"], 0.7);
+    assert!(rules["default_via"]["diameter"].as_f64().unwrap() >= 0.7);
+
+    let out = routing::routing_prepare(
+        &mut session,
+        args(json!({"trace_width":0.15, "via_drill":0.3, "via_size":0.6})),
+    )
+    .unwrap();
+    let adjustments = &out.result["routing"]["rule_adjustments"];
+    assert_eq!(
+        adjustments,
+        &json!([
+            {"field":"trace_width","requested":true,"base_nm":150000,"effective_nm":200000,
+             "rule":"min_copper_width","rule_nm":200000},
+            {"field":"via_size","requested":true,"base_nm":600000,"effective_nm":700000,
+             "rule":"min_pth_annular_ring","rule_nm":200000}
+        ])
+    );
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.contains("via_size 0.6 mm was raised to 0.7 mm")
+                && w.contains("min_annular_ring 0.2 mm")),
+        "{:?}",
+        out.warnings
+    );
+
+    let fitting = routing::routing_prepare(
+        &mut session,
+        args(json!({"trace_width":0.25, "via_drill":0.3, "via_size":0.8})),
+    )
+    .unwrap();
+    assert!(fitting.result["routing"].get("rule_adjustments").is_none());
+    assert!(!fitting.warnings.iter().any(|w| w.contains("was raised")));
+}
+
+#[test]
 fn diagnostics_report_rule_precedence_and_effective_dimensions() {
     use foilfern_core::types::{Length, UnsignedLength};
 

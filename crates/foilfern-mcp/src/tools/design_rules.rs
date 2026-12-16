@@ -527,7 +527,28 @@ fn readback(settings: &BoardSettings) -> Value {
     ] {
         report[field] = values[field].clone();
     }
+    report["default_via"] = default_via(settings);
     report
+}
+
+/// New builtin vias without an explicit size use the larger of the design
+/// rule diameter and the DRC minimum ring around the default drill.
+fn default_via(settings: &BoardSettings) -> Value {
+    let drill = settings.design_rules.default_via_drill_diameter();
+    let from_rules = foilfern_core::geometry::Via::calc_size_from_rules(
+        drill,
+        &settings.design_rules.via_annular_ring(),
+    );
+    let min_ring = *settings.drc_settings.min_pth_annular_ring();
+    let minimum = *drill + min_ring * 2;
+    let diameter = (*from_rules).max(minimum);
+    json!({
+        "drill": mm(*drill),
+        "diameter": mm(diameter),
+        "via_annular_ring_diameter": mm(*from_rules),
+        "min_diameter": mm(minimum),
+        "min_diameter_source": "default_via_drill + 2 * min_annular_ring",
+    })
 }
 
 pub fn get(session: &Session, args: BoardArgs) -> ToolResult<ToolOutput> {
