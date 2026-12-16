@@ -199,7 +199,7 @@ and intentional PCB-only omissions are distinguished from missing models.
 Use `tools/list` for the tool inventory and request schemas.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `86`, including placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `87`, including thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1541,6 +1541,29 @@ Recognized USB pairs use the imported class gap when available, otherwise
 a track width, subject to clearance. Analytic alignment is tried first.
 An inferred pair is a preference. Confirm the saved geometry in
 `pair_results`, including any partial or independent solutions.
+
+For an unwired two-layer board with different board-sized pours on its
+faces, a failed first trial can trigger a longest-first retry at the
+original pitch with negotiated displacement. It uses the existing trial
+budget. The attempt records `negotiated` and the effective pitch and costs.
+
+With an enabled KiCad `min_resolved_spokes` of two to four, these trials
+can also report `thermal_relief`. The check samples the actual filled
+copper in four directions across the thermal gap of rectangular SMD lands.
+It compares previously supported lands without explicit tracks, excluding
+ambiguous plane membership. `initially_at_risk` and `unresolved` count
+new shortfalls before and after repair. Examples identify the pads and
+their input, trial and final counts. Missing connections remain subject to
+ordinary connectivity checks.
+
+On a connected board a repair can slide a new straight run along its
+parallel 45-degree shoulders, preserving the centerline length, endpoints
+and width. Up to four local attempts share the time budget. Each needs
+a fresh plane fill, restored support, no new shortfall and full validation.
+A remaining shortfall prevents automatic recommendation. Native DRC and
+this estimate have different scopes. Use KiCad refill and DRC to check
+source-specific thermal rules, including overrides and manual spokes.
+`automatic.adapt:false` disables the adaptive retry and relief pass.
 
 When a generated trace is displaced, the router checks whether retained
 branches still reach both requested endpoints through earlier copper.

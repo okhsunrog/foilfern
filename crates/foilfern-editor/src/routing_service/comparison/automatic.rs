@@ -11,7 +11,7 @@ use foilfern_core::types::{Layer, Length, Point, PositiveLength, Uuid};
 use foilfern_i18n::tr;
 use serde::Serialize;
 
-use super::{ComparisonEntry, ComparisonPlan, RoutingComparisonJob};
+use super::{ComparisonEntry, ComparisonPlan, RoutingComparisonJob, relief};
 use crate::commands::{Autoroute, RoutingEffort, RoutingOrder, resolve_board, resolve_net};
 use crate::routing_service::{
     RoutingCandidateDetails, RoutingCandidateInfo, RoutingError, RoutingService, region,
@@ -120,6 +120,9 @@ pub struct Attempt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pair_detours_enabled: Option<bool>,
     pub optimize_vias: bool,
+    pub negotiated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thermal_relief: Option<relief::Review>,
     /// A price experiment may pass DRC yet lose to its starting solution.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub excessive_detour: bool,
@@ -165,6 +168,15 @@ struct Pours {
 }
 
 impl Pours {
+    fn opposite_surfaces(&self) -> bool {
+        self.prefer.is_some()
+            && self
+                .large
+                .get(&Layer::TOP_COPPER)
+                .zip(self.large.get(&Layer::BOT_COPPER))
+                .is_some_and(|(a, b)| a != b)
+    }
+
     fn inspect(board: &Board) -> Self {
         let mut pours = Self::default();
         let outside = board
@@ -330,6 +342,8 @@ pub(super) struct Search {
     inner_planes: BTreeSet<Layer>,
     pours: Pours,
     preferred_outer: bool,
+    surface_retry: bool,
+    pub(super) relief: Option<relief::Plan>,
     coarse_pitch: Option<i64>,
     adaptive: bool,
     plated_span: Option<Length>,
@@ -406,8 +420,17 @@ impl Search {
         } else {
             None
         };
+        let surface_retry =
+            pours.opposite_surfaces() && adaptive::eligible(&options, request, board);
+        let relief = if surface_retry {
+            relief::Plan::capture(project, board)?
+        } else {
+            None
+        };
         Ok(Self {
             options,
+            surface_retry,
+            relief,
             inferred: None,
             coarse_pitch,
             adaptive,
@@ -605,6 +628,8 @@ impl Search {
         self.lost_plane_nets
             .extend(&info.validation.unrouted_regressions);
         self.attempts.push(Attempt {
+            negotiated: request.negotiated,
+            thermal_relief: entry.thermal_relief.clone(),
             pair_detours_enabled: (!request.pair_preferences.is_empty())
                 .then_some(request.pair_detours.unwrap_or(true)),
             initial_plane_taps: info
@@ -635,6 +660,7 @@ impl Search {
             added,
         });
         let complete = entry.acceptable
+            && entry.thermal_risks()==0
             && selected_unrouted == 0
             && entry.regressed_nets == 0
             // Inferred pair hints do not require a fully coupled trunk.
@@ -722,6 +748,9 @@ impl Search {
                     });
                 }
                 extend_requests(requests, routing.grid_pitch, &self.inner_planes);
+                if self.surface_retry && !complete {
+                    prioritize_trunks(requests);
+                }
             }
             if reference_control {
                 reference_trials(requests, selected_unrouted, self.options.max_trials);
@@ -877,6 +906,25 @@ fn finer(seed: &Autoroute, pitch: i64) -> Autoroute {
     fine
 }
 
+/// On a two-sided board with a broad pour on each face, let the
+/// longest signals leave the bank before short connections consume
+/// their exits. Keep the original lattice so a finer grid cannot move
+/// track centers and pinch the next lane. Preserve any explicit cost.
+fn prioritize_trunks(requests: &mut Vec<Autoroute>) {
+    let mut trial = requests[0].clone();
+    trial.order = Some(RoutingOrder::LongestFirst);
+    trial.negotiated = true;
+    let default = foilfern_autoroute::RoutingRules::default().via_cost;
+    trial.via_cost.get_or_insert(default + default);
+    if let Some(i) = requests.iter().position(|r| r == &trial) {
+        if i <= 1 {
+            return;
+        }
+        requests.remove(i);
+    }
+    requests.insert(1, trial);
+}
+
 fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<Layer>) {
     use RoutingOrder::{ConstrainedFirst, LongestFirst, ShortestFirst};
     let seed = requests[0].clone();
@@ -931,6 +979,38 @@ fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<L
 mod tests {
     use super::*;
 
+    #[test]
+    fn opposing_planes_retry_long_routes_on_the_original_grid() {
+        let mut planes = Pours::default();
+        let power = NetSignalId(Uuid::new_random());
+        let ground = NetSignalId(Uuid::new_random());
+        planes.large.insert(Layer::TOP_COPPER, power);
+        planes.large.insert(Layer::BOT_COPPER, ground);
+        assert!(!planes.opposite_surfaces());
+        planes.prefer = Some(Layer::BOT_COPPER);
+        assert!(planes.opposite_surfaces());
+        planes.large.insert(Layer::TOP_COPPER, ground);
+        assert!(!planes.opposite_surfaces());
+        let first = Autoroute {
+            order: Some(RoutingOrder::ConstrainedFirst),
+            via_cost: Some(Length::new(2_900_000)),
+            bend_cost: Some(Length::new(250_000)),
+            grid_pitch: PositiveLength::new(Length::new(91_000)).ok(),
+            ..Default::default()
+        };
+        let mut q = vec![first.clone()];
+        extend_requests(&mut q, 91_000, &BTreeSet::new());
+        prioritize_trunks(&mut q);
+        let expected = Autoroute {
+            order: Some(RoutingOrder::LongestFirst),
+            negotiated: true,
+            ..first.clone()
+        };
+        assert_eq!(q[0], first);
+        assert_eq!(q[1], expected);
+        prioritize_trunks(&mut q);
+        assert_eq!(q.iter().filter(|r| **r == expected).count(), 1);
+    }
     #[test]
     fn automatic_pair_control_needs_a_failed_detour_and_keeps_caller_settings() {
         let request = Autoroute {

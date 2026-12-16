@@ -15,6 +15,9 @@ pub struct RoutingPreferences {
     /// from the minimum track width, which is enforced by native DRC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_width: Option<PositiveLength>,
+    /// Imported minimum number of resolved thermal spokes, when enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_resolved_spokes: Option<u32>,
     /// Preferred edge gap for an explicitly identified pair on this class.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pair_gaps: BTreeMap<NetClassId, PositiveLength>,

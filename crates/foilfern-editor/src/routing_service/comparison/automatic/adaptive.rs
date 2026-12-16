@@ -161,12 +161,7 @@ fn companion(name: &str) -> Option<String> {
     None
 }
 
-pub(super) fn configure(
-    options: &mut AutomaticRouting,
-    project: &Project,
-    id: BoardId,
-    request: &mut Autoroute,
-) -> Result<Option<InferredSettings>, RoutingError> {
+pub(super) fn eligible(options: &AutomaticRouting, request: &Autoroute, board: &Board) -> bool {
     if !options.adapt
         || request.nets.is_some()
         || request.region.is_some()
@@ -182,10 +177,19 @@ pub(super) fn configure(
         || !request.avoid_plane_nets.is_empty()
         || options.plane_fanout == Some(false)
     {
-        return Ok(None);
+        return false;
     }
+    placement(board)
+}
+
+pub(super) fn configure(
+    options: &mut AutomaticRouting,
+    project: &Project,
+    id: BoardId,
+    request: &mut Autoroute,
+) -> Result<Option<InferredSettings>, RoutingError> {
     let board = resolve_board(project, Some(id))?;
-    if !placement(board) {
+    if !eligible(options, request, board) {
         return Ok(None);
     }
     let pours = Pours::inspect(board);

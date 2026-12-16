@@ -1079,6 +1079,9 @@ Rendering only; no file is affected.
 - Opt-in KiCad `reroute_thermal` retains existing through-via arrays
   enclosed in individual same-net surface lands. It drops isolated and
   partly enclosed vias. Array membership is a geometric heuristic.
+- KiCad's enabled `min_resolved_spokes` value is retained in the routing
+  preferences asset. Opposing surface pours can use it in automatic trial
+  selection. It does not change native DRC, plane fill or file syntax.
 - Imported KiCad connection-width thresholds and preferred differential
   gaps by net class use an optional `boards/<name>/routing-preferences.json`
   asset. LibrePCB ignores it. The threshold is distinct from the native

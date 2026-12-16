@@ -422,7 +422,13 @@ impl BoardSource {
                 }
             }
         }
+        let settings = &self.rules["board"]["design_settings"];
+        let min_resolved_spokes = settings["rules"]["min_resolved_spokes"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > 0 && settings["rule_severities"]["starved_thermal"] != "ignore");
         Ok(foilfern_core::project::board::RoutingPreferences {
+            min_resolved_spokes,
             connection_width,
             pair_gaps,
         })

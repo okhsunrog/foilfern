@@ -6,6 +6,7 @@ use std::time::Instant;
 mod alignment;
 mod automatic;
 mod finish;
+mod relief;
 pub use automatic::AutomaticRouting;
 use automatic::{AutomaticReport, Search};
 
@@ -142,10 +143,16 @@ pub struct ComparisonEntry {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pair_results: Vec<RoutingPairResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub thermal_relief: Option<relief::Review>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub return_path: Option<crate::commands::ReturnPathSummary>,
 }
 
 impl ComparisonEntry {
+    fn thermal_risks(&self) -> usize {
+        self.thermal_relief.as_ref().map_or(0, |r| r.unresolved)
+    }
+
     fn unmet_preferences(&self) -> usize {
         self.trace_preferences.iter().filter(|p| !p.met).count()
             + self
@@ -160,7 +167,7 @@ impl ComparisonEntry {
             !self.acceptable,
             self.new_error_count,
             self.non_connectivity_errors,
-            self.regressed_nets,
+            (self.regressed_nets, self.thermal_risks()),
             self.critical_unrouted,
             self.selected_unrouted,
             self.after.unrouted,
@@ -243,6 +250,7 @@ impl RoutingService {
             .find(|entry| {
                 entry.acceptable
                     && entry.regressed_nets == 0
+                    && entry.thermal_risks() == 0
                     && (trials.automatic.is_none() || entry.after.unrouted < trials.before.unrouted)
             })
             .map(|entry| entry.candidate);
@@ -365,6 +373,13 @@ impl RoutingComparisonJob {
                 alignment::polish(search, &mut trial.sandbox, board, &mut details, &mut after)?;
                 finish::polish(search, &mut trial.sandbox, board, &mut details, &mut after)?;
             }
+            let thermal_relief = if let Some(search) = &automatic
+                && let Some(plan) = &search.relief
+            {
+                Some(plan.review(search, &critical, &mut trial.sandbox, board, &mut after)?)
+            } else {
+                None
+            };
             let non_connectivity_errors = after.non_connectivity_errors();
             let critical_unrouted = after.unrouted_on(&critical);
             let (vias, trace_length_mm) = copper_cost(trial.sandbox.project(), board)?;
@@ -383,6 +398,7 @@ impl RoutingComparisonJob {
             let candidate = trial.freeze(board, details, before.clone(), after)?;
             let info = candidate.info();
             let entry = ComparisonEntry {
+                thermal_relief,
                 candidate: info.candidate,
                 return_path: info.return_path.as_ref().map(|r| r.summary.clone()),
                 pair_results: match &info.details {
