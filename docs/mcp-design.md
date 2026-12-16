@@ -1532,8 +1532,11 @@ requests and avoidance regions. `automatic.adapt:false` disables inference.
 USB data pairs, optional launch width and length, and the imported KiCad
 connection-width threshold. Inference enables internal plane access and
 negotiation. A short launch may use 75% of the default width or the
-applicable minimum, whichever is larger, for up to five drill diameters
-(capped at 1.5 mm). The usual width and clearance checks still apply.
+applicable minimum, whichever is larger. The automatic length starts at
+five drill diameters. In crowded rows it can extend past a neighboring
+finger by the clearance plus the nominal trace radius so the first
+full-width segment fits. The 1.5 mm cap and explicit settings still apply.
+The usual width and clearance checks remain mandatory.
 Recognized USB pairs use the imported class gap when available, otherwise
 a track width, subject to clearance. Analytic alignment is tried first.
 An inferred pair is a preference. Confirm the saved geometry in
@@ -2008,9 +2011,13 @@ finished fills and return paths after routing.
 The builtin `neck_down` option takes `width` and `max_length` in mm.
 After searching, Foilfern tries the nominal width on each reduced pad
 launch and then the default track width if it lies between the two.
-This pass checks existing and newly routed copper, leaves device positions
-and centerlines alone, and skips scoped regions and paired lanes. Review
-`routing.trace_width_profile` for the reductions that remain.
+It can slide a short bend, reconnect beyond the original width change
+or fit a wider path through a short channel. Existing copper, branch taps
+and via centers stay fixed. The pass skips scoped regions and paired lanes.
+A pad that is blocked at nominal width can also use a bounded, reduced lead
+directly to a plane tap. The limit covers the entire lead, including any
+bend. Review `routing.trace_width_profile` for the grid routes and the
+reopened copper for additional plane leads.
 
 Each explicit trace may specify `segment_widths` in mm, ordered from
 `from` to `to`. Give one width for each segment, including the last one

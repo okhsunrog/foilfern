@@ -221,6 +221,65 @@ struct Choice {
 }
 
 impl Router<'_> {
+    /// Reuse the requested neck-down limits for an otherwise inaccessible
+    /// pad. A nearby full-width grid node is not required for a direct tap
+    /// because the via already reaches the filled copper.
+    fn tap_lead(
+        &self,
+        net: u32,
+        i: usize,
+        origin: P,
+        at: P,
+        layer: usize,
+        nominal: PositiveLength,
+    ) -> Option<Run> {
+        let lead = |width: PositiveLength| {
+            let half = width.to_nm() / 2 + width.to_nm() % 2;
+            let elbow = self.local_via_lead(origin, at, layer, net, half)?;
+            let mut points = vec![origin];
+            points.extend(elbow);
+            points.push(at);
+            Some(Run {
+                points,
+                layer,
+                width,
+            })
+        };
+        if let Some(run) = lead(nominal) {
+            return Some(run);
+        }
+        let rules = &self.problem.rules;
+        let neck = rules.neck_downs.get(&self.nets[net as usize])?;
+        if !self.problem.pad_terminals.contains(&TerminalId(i))
+            || self.check_segment_strict(
+                origin,
+                origin,
+                layer,
+                net,
+                nominal.to_nm() / 2 + nominal.to_nm() % 2,
+            )
+        {
+            return None;
+        }
+        let limit = neck.max_length.to_nm() as f64;
+        if super::width::length(&[origin, at]) > limit {
+            return None;
+        }
+        super::width::launch_widths(nominal, rules.trace_width)
+            .skip(1)
+            .chain([neck.width])
+            .filter(|&w| w >= neck.width && w < nominal)
+            .find_map(|width| {
+                let run = lead(width)?;
+                (super::width::length(&run.points) <= limit
+                    && !self
+                        .vacant_masks
+                        .iter()
+                        .any(|w| self.exposes(w, std::slice::from_ref(&run), &[])))
+                .then_some(run)
+            })
+    }
+
     /// Check short octilinear leads or via-only contacts. Search from
     /// terminal coordinates, including when those are off the global grid.
     fn tap_site(
@@ -274,16 +333,7 @@ impl Router<'_> {
                         if self.problem.copper_layers[self.routing[layer]] == to.layer {
                             return None;
                         }
-                        let elbow =
-                            self.local_via_lead(origin, at, layer, net, width.to_nm() / 2)?;
-                        let mut points = vec![origin];
-                        points.extend(elbow);
-                        points.push(at);
-                        Some(Run {
-                            points,
-                            layer,
-                            width,
-                        })
+                        self.tap_lead(net, i, origin, at, layer, width)
                     }) else {
                         continue;
                     };
@@ -359,6 +409,63 @@ mod tests {
         )
     }
 
+    #[test]
+    fn plane_lead_uses_the_widest_approved_escape_from_a_crowded_finger() {
+        use foilfern_core::types::Length;
+        let size = |n| PositiveLength::new(Length::new(n)).unwrap();
+        let (mut p, regions) = example();
+        let net = regions[0].net;
+        p.rules.negotiated = true;
+        p.rules.clearance = Length::new(127_000);
+        p.rules.copper_margin = Length::new(10_000);
+        p.rules.trace_width = size(300_000);
+        p.rules.net_trace_widths.insert(net, size(500_000));
+        p.rules.via_diameter = size(419_000);
+        p.rules.via_drill = size(200_000);
+        let finger = |x| {
+            Shape::rect(
+                Point::from_nm(x, 5_000_000),
+                Length::new(300_000),
+                Length::new(1_900_000),
+            )
+        };
+        p.terminals[0].shape = finger(5_000_000);
+        for x in [4_500_000, 5_500_000] {
+            p.add_obstacle(crate::Obstacle::keepout(
+                finger(x),
+                LayerScope::single(Layer::TOP_COPPER),
+            ));
+        }
+        let mut neck = crate::NeckDown {
+            width: size(225_000),
+            max_length: size(1_000_000),
+        };
+        assert!(plane_taps(&p, &regions).unwrap().is_empty());
+        p.rules.neck_downs.insert(net, neck);
+        assert!(plane_taps(&p, &regions).unwrap().is_empty());
+        neck.max_length = size(1_337_000);
+        p.rules.neck_downs.insert(net, neck);
+        let taps = plane_taps(&p, &regions).unwrap();
+        assert_eq!(taps.len(), 1);
+        let lead = taps[0].lead.as_ref().unwrap();
+        assert_eq!(lead.width, size(375_000));
+        assert!(lead.elbow.is_none());
+        let delta = taps[0].position - point(5, 5);
+        assert_eq!(delta.x.to_nm(), 0);
+        assert!((1_160_000..=1_337_000).contains(&delta.length().to_nm()));
+        neck.width = size(450_000);
+        p.rules.neck_downs.insert(net, neck);
+        assert!(plane_taps(&p, &regions).unwrap().is_empty());
+        p.rules.neck_downs.insert(
+            net,
+            crate::NeckDown {
+                width: size(225_000),
+                ..neck
+            },
+        );
+        p.pad_terminals.clear();
+        assert!(plane_taps(&p, &regions).unwrap().is_empty());
+    }
     #[test]
     fn tap_requires_a_foreign_component_on_the_same_net_and_a_permitted_via() {
         let (mut p, mut regions) = example();

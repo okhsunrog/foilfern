@@ -36,19 +36,53 @@ pub struct InferredSettings {
 struct Land {
     position: Point,
     short: i64,
+    size: Option<[i64; 2]>,
+    nominal: i64,
+    clearance: i64,
     net: NetSignalId,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Pressure {
+    rows: usize,
+    reach: i64,
+}
+
+/// Full-width copper cannot start between these fingers. A bounded
+/// launch needs room to pass the end of the neighboring land before
+/// the first normal-width cap. Actual copper is still checked exactly.
+fn exit_length(pair: &[Land], pitch: i128, vertical: bool) -> i64 {
+    let cross = usize::from(vertical);
+    let mut length = 0;
+    for (pad, neighbor) in [(pair[0], pair[1]), (pair[1], pair[0])] {
+        let Some(size) = neighbor.size else {
+            continue;
+        };
+        let space = pad
+            .clearance
+            .max(neighbor.clearance)
+            .saturating_add(crate::commands::CLEARANCE_MARGIN.to_nm());
+        let center = i128::from(size[cross]) + i128::from(pad.nominal) + 2 * i128::from(space);
+        if pitch * 2 < center && size[1 - cross] > size[cross] {
+            let end =
+                (i128::from(size[1 - cross]) + i128::from(pad.nominal) + 1) / 2 + i128::from(space);
+            length = length.max(end.min(1_500_000) as i64);
+        }
+    }
+    length
 }
 
 /// Gap between adjacent lands versus one trace plus two clearances.
 /// Three consecutive obstructed intervals constitute a congested row.
 /// Counting only axis-aligned rows and the shorter pad dimension avoids
 /// inferring pressure from a long pad oriented along the other axis.
-fn rows(lands: &mut [Land], space: i64) -> usize {
-    let mut count = 0;
+fn rows(lands: &mut [Land], space: i64) -> Pressure {
+    let mut pressure = Pressure::default();
     for vertical in [false, true] {
         let coordinates = |p: Point| if vertical { (p.x, p.y) } else { (p.y, p.x) };
         lands.sort_by_key(|p| coordinates(p.position));
         let mut run = 0usize;
+        let mut length = 0;
         for pair in lands.windows(2) {
             let (line, a) = coordinates(pair[0].position);
             let (other, b) = coordinates(pair[1].position);
@@ -60,15 +94,20 @@ fn rows(lands: &mut [Land], space: i64) -> usize {
                 && 2 * pitch < lands + 2 * i128::from(space)
             {
                 run += 1;
+                length = length.max(exit_length(pair, pitch, vertical));
                 if run == 3 {
-                    count += 1;
+                    pressure.rows += 1;
+                }
+                if run >= 3 {
+                    pressure.reach = pressure.reach.max(length);
                 }
             } else {
                 run = 0;
+                length = 0;
             }
         }
     }
-    count
+    pressure
 }
 
 // A KiCad placement can contain coincident pad links, internal land
@@ -179,6 +218,7 @@ pub(super) fn configure(
     let spacing = drc.min_copper_copper_clearance().to_nm();
     let space = base.saturating_add(spacing.saturating_mul(2));
     let mut dense = 0;
+    let mut reach = 0;
     let mut owners = BTreeMap::<NetSignalId, BTreeSet<_>>::new();
     let mut names = BTreeMap::new();
     let mut ambiguous = BTreeSet::new();
@@ -202,14 +242,29 @@ pub(super) fn configure(
             owners.entry(net).or_default().insert(device.component());
             let pad_data = pad.properties();
             if !pad_data.is_tht() {
+                let (w, h) = (pad_data.width().to_nm(), pad_data.height().to_nm());
+                let class = project.circuit().net_class(signal.net_class());
                 lands.push(Land {
+                    size: match pad.rotation().to_micro_deg().rem_euclid(180_000_000) {
+                        0 => Some([w, h]),
+                        90_000_000 => Some([h, w]),
+                        _ => None,
+                    },
+                    nominal: class
+                        .and_then(|c| c.default_trace_width())
+                        .map_or(base, |v| v.to_nm()),
+                    clearance: class.map_or(spacing, |c| {
+                        spacing.max(c.min_copper_copper_clearance().to_nm())
+                    }),
                     net,
                     position: pad.position(),
-                    short: pad_data.width().min(pad_data.height()).to_nm(),
+                    short: w.min(h),
                 });
             }
         }
-        dense += rows(&mut lands, space);
+        let pressure = rows(&mut lands, space);
+        dense += pressure.rows;
+        reach = reach.max(pressure.reach);
     }
     if dense == 0 {
         return Ok(None);
@@ -266,9 +321,10 @@ pub(super) fn configure(
     if floor > 0 && floor < base {
         let width = PositiveLength::new(Length::new(floor.max(base - base / 4)))
             .map_err(crate::Error::from)?;
-        let max_length =
-            PositiveLength::new(Length::new(drill.to_nm().saturating_mul(5).min(1_500_000)))
-                .map_err(crate::Error::from)?;
+        let max_length = PositiveLength::new(Length::new(
+            drill.to_nm().saturating_mul(5).max(reach).min(1_500_000),
+        ))
+        .map_err(crate::Error::from)?;
         request.neck_down = Some(PadNeckDown { width, max_length });
     }
     if !selected.is_empty() {
@@ -353,14 +409,36 @@ mod tests {
                             Point::from_nm(p, 0)
                         },
                         short: 250_000,
+                        size: Some(if vertical {
+                            [1_900_000, 250_000]
+                        } else {
+                            [250_000, 1_900_000]
+                        }),
+                        nominal: 300_000,
+                        clearance: 127_000,
                         net: NetSignalId(Uuid::new_random()),
                     }
                 })
                 .collect();
-            assert_eq!(rows(&mut pads, 250_000), 0);
-            assert_eq!(rows(&mut pads, 500_000), 1);
+            assert_eq!(rows(&mut pads, 250_000), Pressure::default());
+            assert_eq!(rows(&mut pads, 500_000), Pressure { rows: 1, reach: 0 });
+            pads[1].nominal = 500_000;
+            assert_eq!(
+                rows(&mut pads, 500_000),
+                Pressure {
+                    rows: 1,
+                    reach: 1_337_000
+                }
+            );
+            pads[0].size = Some([4_000_000; 2]);
+            pads[2].size = Some(if vertical {
+                [5_000_000, 250_000]
+            } else {
+                [250_000, 5_000_000]
+            });
+            assert_eq!(rows(&mut pads, 500_000).reach, 1_500_000);
             pads[3].net = pads[2].net;
-            assert_eq!(rows(&mut pads, 500_000), 0);
+            assert_eq!(rows(&mut pads, 500_000), Pressure::default());
         }
     }
 }

@@ -228,7 +228,7 @@ fn reverse(runs: &mut [Run]) {
     }
 }
 
-fn length(points: &[P]) -> f64 {
+pub(super) fn length(points: &[P]) -> f64 {
     points
         .windows(2)
         .map(|p| {
@@ -241,7 +241,7 @@ fn length(points: &[P]) -> f64 {
 
 /// Restore the class width first. For wide rails try intermediate
 /// widths in quarter-trace increments down to the normal board width.
-fn launch_widths(
+pub(super) fn launch_widths(
     nominal: PositiveLength,
     normal: PositiveLength,
 ) -> impl Iterator<Item = PositiveLength> {
