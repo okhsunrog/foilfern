@@ -13,6 +13,7 @@ use std::{
     collections::{BTreeMap, BinaryHeap, HashMap},
 };
 
+mod launch;
 mod motion;
 mod ports;
 mod search;
@@ -193,15 +194,27 @@ impl<'a, 'p> Context<'a, 'p> {
         end: &Port,
         reverse_n: bool,
     ) -> Option<Candidate> {
-        let mut runs = start.lanes.clone().map(|points| {
-            vec![Run {
-                points,
+        let mut runs = [0, 1].map(|i| {
+            let mut lane = Vec::new();
+            if let Some((layer, leads)) = &start.surface {
+                lane.push(Run {
+                    points: leads[i].clone(),
+                    layer: *layer,
+                    width: self.width,
+                });
+            }
+            lane.push(Run {
+                points: start.lanes[i].clone(),
                 layer: poses[0].layer,
                 width: self.width,
-            }]
+            });
+            lane
         });
         let mut trunk = 0i64;
         let mut crossovers = Vec::new();
+        if start.surface.is_some() {
+            crossovers.push(false);
+        }
         for w in poses.windows(2) {
             let crossed = w[0].hand != w[1].hand;
             let m = if crossed {
@@ -240,6 +253,13 @@ impl<'a, 'p> Context<'a, 'p> {
             lane.last_mut()?
                 .points
                 .extend_from_slice(&end.lanes[i][1..]);
+            if let Some((layer, leads)) = &end.surface {
+                lane.push(Run {
+                    points: leads[i].clone(),
+                    layer: *layer,
+                    width: self.width,
+                });
+            }
             for r in lane.iter_mut() {
                 r.points.dedup();
                 merge_collinear(&mut r.points);
@@ -247,6 +267,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     return None;
                 }
             }
+        }
+        if end.surface.is_some() {
+            crossovers.push(false);
         }
         if reverse_n {
             runs[1].reverse();

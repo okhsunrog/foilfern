@@ -7,6 +7,9 @@ use crate::LayerScope;
 pub(super) struct Port {
     pub lanes: [Vec<P>; 2],
     pub lengths: [i64; 2],
+    /// Pad-side runs up to the two through vias, if a layer change
+    /// occurs immediately at the launch.
+    pub surface: Option<(usize, [Vec<P>; 2])>,
 }
 
 impl Context<'_, '_> {
@@ -97,7 +100,11 @@ impl Context<'_, '_> {
                             let lengths = lanes
                                 .each_ref()
                                 .map(|lane| lane.windows(2).map(|p| distance(p[0], p[1])).sum());
-                            ports.entry(pose).or_insert(Port { lanes, lengths });
+                            ports.entry(pose).or_insert(Port {
+                                lanes,
+                                lengths,
+                                surface: None,
+                            });
                         }
                     }
                 }

@@ -1678,7 +1678,9 @@ It first checks shared turns, launch length adjustments and coordinated
 through vias at opposite pad rows. For pairs left over, weighted A*
 moves both traces together. When pad centers line up along the
 direction of travel, either trace can pass the nearer land on its
-way to the paired section. The search tracks direction and layer,
+way to the paired section. The search also checks short leads to a
+pair of through vias at either end, so the common section can start
+or finish on another layer. The search tracks direction and layer,
 checks 45-degree bends and can change layer repeatedly. Each transition
 checks both via lands, drills and leads. The whole pair must pass the
 final geometry check. Set `pair_detours:false` to restrict pairing to

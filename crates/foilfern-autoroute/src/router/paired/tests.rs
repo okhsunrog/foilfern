@@ -508,6 +508,47 @@ fn paired_paths_steer_around_a_slot_on_one_face() {
     verify_detour(0);
 }
 #[test]
+fn tight_pad_banks_can_start_and_end_on_paired_vias() {
+    let mut p = pair_board(0);
+    // Only the narrow areas at the two ends of the top face are
+    // accessible. The trunk must start on the other face.
+    p.add_obstacle(Obstacle::keepout(
+        Shape::rect(
+            Point::from_nm(12_500_000, 8_000_000),
+            Length::new(15_400_000),
+            Length::new(18_000_000),
+        ),
+        LayerScope::single(Layer::TOP_COPPER),
+    ));
+    let trial = crate::route(&p).unwrap();
+    assert!(trial.is_complete(), "{trial:?}");
+    assert_eq!(trial.paired.len(), 1, "{trial:?}");
+    let pair = &trial.paired[0];
+    assert_eq!(pair.transitions.len(), 2);
+    assert!(
+        pair.transitions[0]
+            .centers
+            .iter()
+            .all(|via| via.x.to_nm() < 4_800_000)
+    );
+    assert!(
+        pair.transitions[1]
+            .centers
+            .iter()
+            .all(|via| via.x.to_nm() > 20_200_000)
+    );
+    assert!(pair.trunk_nm > 12_000_000);
+    for route in &trial.routes {
+        assert_eq!(route.segments[0].layer, Layer::TOP_COPPER);
+        assert_eq!(route.segments.last().unwrap().layer, Layer::TOP_COPPER);
+        assert!(route.segments.iter().any(|s| s.layer == Layer::BOT_COPPER));
+        assert_eq!(route.vias.len(), 2);
+    }
+    p.rules.no_vias.insert(pair.nets[1]);
+    assert!(crate::route(&p).unwrap().paired.is_empty());
+}
+
+#[test]
 fn paired_paths_cross_a_barrier_and_come_back() {
     verify_detour(2);
 }

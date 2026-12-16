@@ -27,7 +27,8 @@ fn estimate(p: Pose, goals: &[(Pose, i64)], via_cost: i64) -> i64 {
             // Only bias the spatial distance. Overpricing future vias in
             // the heuristic makes an immediate change back to the original
             // face artificially attractive, before reaching an obstacle.
-            octile + (octile + tail) / 2 + via + tail
+            let remaining = octile.saturating_add(*tail);
+            remaining.saturating_add(remaining / 2).saturating_add(via)
         })
         .min()
         .unwrap_or(i64::MAX)
@@ -112,17 +113,19 @@ impl Context<'_, '_> {
     ) -> Option<Candidate> {
         let [p, n] = self.wires;
         let (u, v) = if reverse_n { (n.b, n.a) } else { (n.a, n.b) };
-        let starts = self.ports([p.a, u], false);
+        let mut starts = self.ports([p.a, u], false);
+        self.add_via_ports([p.a, u], false, &mut starts);
         if starts.is_empty() || stop() {
             return None;
         }
-        let goals = self.ports([p.b, v], true);
+        let mut goals = self.ports([p.b, v], true);
+        self.add_via_ports([p.b, v], true, &mut goals);
         if goals.is_empty() {
             return None;
         }
         let estimates = goals
             .iter()
-            .map(|(pose, port)| (*pose, port.lengths[0].max(port.lengths[1])))
+            .map(|(pose, port)| (*pose, self.port_price(*pose, port)))
             .collect::<Vec<_>>();
         let mut queue = Queue::default();
         for (&pose, port) in &starts {
@@ -133,7 +136,7 @@ impl Context<'_, '_> {
             {
                 continue;
             }
-            let cost = self.cost(pose.layer, port.lengths[0].max(port.lengths[1]));
+            let cost = self.port_price(pose, port);
             queue.push(
                 Step {
                     pose,
