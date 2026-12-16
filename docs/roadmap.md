@@ -153,7 +153,7 @@ Keep point-to-point repairs exact and count connectivity after reopening.
 - [x] Coordinate through vias between staggered opposite-face pad rows.
 - [x] Extend pairing around obstacles and across multiple layers. Check
   lane spacing, skew and vias after applying and reopening.
-- [ ] Prefer continuous return paths using real reference fills and evaluate
+- [x] Prefer continuous return paths using real reference fills and evaluate
   layer transitions against nearby ground connections after refill.
 - [ ] Feed failed searches back to placement. Compare small permitted moves
   against unchanged geometry with the same routing and DRC checks.

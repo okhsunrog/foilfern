@@ -1706,6 +1706,161 @@ fn staged_routing_reports_pending_and_deferred_nets() {
 }
 
 #[test]
+fn return_path_reports_layer_changes_and_unbacked_layers() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut session, _) = plane_crossing_session(temp.path());
+    board_edit::plane_add(
+        &mut session,
+        args(json!({"net":"A","layer":"inner1","connect_style":"solid"})),
+    )
+    .unwrap();
+    let original = board_value(&session);
+    // On this three-layer board Top and Bottom share the middle plane.
+    // Selecting only the bottom pour leaves neither signal layer backed.
+    for (layer, radius, common, distant) in [
+        ("inner1", 0.5, true, 0),
+        ("bottom", 0.5, false, 2),
+        ("bottom", 3.0, false, 0),
+    ] {
+        let options = json!({
+            "nets":["B"], "layers":["bottom"], "grid_pitch":0.2, "trace_width":0.2,
+            "return_path":{"reference_net":"A","signal_nets":["B"],
+                "reference_layers":[layer],"contact_radius":radius,"guide":false,
+                "full_width":true}
+        });
+        let result = routing::routing_prepare(&mut session, args(options))
+            .unwrap()
+            .result;
+        let review = &result["return_path"];
+        let summary = &review["summary"];
+        assert_eq!(summary["signal_vias"], 2, "{review}");
+        assert_eq!(summary["distant_changes"], distant);
+        assert_eq!(
+            summary["changes_without_common_plane"],
+            if common { 0 } else { 2 }
+        );
+        assert_eq!(
+            summary["nonadjacent_nm"],
+            if common {
+                json!(0)
+            } else {
+                summary["total_nm"].clone()
+            }
+        );
+        assert_eq!(
+            summary["penalty_nm"].as_u64().unwrap(),
+            summary["uncovered_nm"].as_u64().unwrap() + distant as u64 * (radius * 1e6) as u64
+        );
+        assert_eq!(review["transitions"].as_array().unwrap().len(), 2);
+        for transition in review["transitions"].as_array().unwrap() {
+            assert_eq!(transition["common_plane"], common);
+            assert!(transition["distance_nm"].as_u64().unwrap() > 2_000_000);
+        }
+        assert_eq!(review["by_net"]["B"], *summary);
+        assert_eq!(board_value(&session), original);
+    }
+}
+
+#[test]
+fn return_path_comparison_avoids_a_slot_and_remeasures_after_refill() {
+    use foilfern_core::geometry::ZoneRules;
+    use foilfern_core::types::{Layer, Point};
+    use foilfern_editor::commands::{AddZone, closed_path};
+    use foilfern_mcp::tools::ground_reference;
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    board_edit::plane_add(
+        &mut session,
+        args(json!({"net":"B","layer":"bottom","keep_islands":true,"min_width":0})),
+    )
+    .unwrap();
+    let via = board_edit::via_add(
+        &mut session,
+        args(json!({"position":{"x":17,"y":10.975},"net":"B","drill":0.3,"size":0.8})),
+    )
+    .unwrap()
+    .result["uuid"]
+        .clone();
+    for (from, to) in [("R2.2", via), ("R1.2", json!("R2.2"))] {
+        board_edit::trace_add(
+            &mut session,
+            args(json!({"from":from,"to":to,"layer":"top","width":0.2})),
+        )
+        .unwrap();
+    }
+    session
+        .project_mut()
+        .unwrap()
+        .editor
+        .execute(AddZone {
+            board: None,
+            layers: [Layer::BOT_COPPER].into_iter().collect(),
+            rules: ZoneRules::NO_PLANES,
+            outline: closed_path(&[
+                Point::from_nm(9_000_000, 8_000_000),
+                Point::from_nm(11_000_000, 8_000_000),
+                Point::from_nm(11_000_000, 10_500_000),
+                Point::from_nm(9_000_000, 10_500_000),
+            ]),
+        })
+        .unwrap();
+    let original = board_value(&session);
+    let params = json!({"automatic":{"max_trials":2,"keep":2},"options":{
+        "nets":["A"],"layers":["top"],"trace_width":0.2,"critical_nets":["A"],
+        "return_path":{"reference_net":"B"}
+    }});
+    let result = automatic_comparison(&mut session, params.clone());
+    let steps = result["automatic"]["attempts"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{result}");
+    let (guided, ordinary) = (&steps[0]["return_path"], &steps[1]["return_path"]);
+    assert_eq!(guided["guided"], true);
+    assert_eq!(ordinary["guided"], false);
+    assert_eq!(ordinary["uncovered_nm"], 2_000_000, "{result}");
+    assert!(
+        guided["uncovered_nm"].as_u64().unwrap() < 100_000,
+        "{result}"
+    );
+    assert_eq!(guided["nonadjacent_nm"], 0);
+    assert_eq!(result["candidates"][0]["return_path"], *guided);
+    assert_eq!(board_value(&session), original);
+    let selected = result["recommended"].clone();
+    let view = routing::routing_preview(&session, args(json!({"candidate":selected})))
+        .unwrap()
+        .result;
+    assert_eq!(view["return_path"]["summary"], *guided);
+    let applied = routing::routing_apply(&mut session, args(json!({"candidate":selected})))
+        .unwrap()
+        .result;
+    assert_eq!(applied["validation"]["after"]["unrouted"], 0);
+    assert_eq!(applied["return_path"]["summary"], *guided);
+    let independent = ground_reference::run(
+        ground_reference::prepare(
+            &session,
+            args(json!({
+                "reference":{"signal_nets":["A"],"reference_net":"B","reference_layer":"bottom"}
+            })),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .result;
+    let length = independent["coverage"]["nets"][0]["gaps"]["length_mm"]
+        .as_f64()
+        .unwrap();
+    assert!((guided["uncovered_nm"].as_f64().unwrap() - length * 1e6).abs() < 3.);
+    session.project_mut().unwrap().editor.undo().unwrap();
+    assert_eq!(board_value(&session), original);
+    for invalid in [
+        json!({"reference_net":"A","signal_nets":["B"]}),
+        json!({"reference_net":"B","signal_nets":["B"]}),
+        json!({"reference_net":"B","signal_nets":["A"],"reference_layers":["top"]}),
+        json!({"reference_net":"B","signal_nets":["A"],"contact_radius":0}),
+    ] {
+        assert!(routing::prepare_job(&session, args(json!({"return_path":invalid}))).is_err());
+    }
+}
+
+#[test]
 fn reference_coverage_finds_a_hole_and_previews_a_reroute_with_no_air_wires() {
     use foilfern_core::geometry::ZoneRules;
     use foilfern_core::types::{Layer, Point};

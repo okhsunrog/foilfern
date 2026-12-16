@@ -34,6 +34,7 @@ pub(crate) struct Guide {
     original_contacts: Vec<u32>,
     contacts: Vec<u32>,
     via_radius: f64,
+    signal_radius: f64,
     reach: i64,
     via_cost: u32,
     grid: Grid,
@@ -45,6 +46,45 @@ pub(crate) struct Cost<'a> {
     signal: bool,
 }
 
+/// A center sample alone misses diagonals grazing the edge of a slot.
+/// Distance to the nearest unsupported cell in grid steps, in two scans.
+/// Use the widest selected signal for this shared, conservative search hint.
+/// Final clipping uses each individual segment's actual width.
+fn support_mask(cells: &mut [u32], columns: usize, margin: u32) -> Vec<bool> {
+    for cell in &mut *cells {
+        if *cell != FREE {
+            *cell = u32::MAX;
+        }
+    }
+    for i in 0..cells.len() {
+        let left = !i.is_multiple_of(columns);
+        if left {
+            cells[i] = cells[i].min(cells[i - 1].saturating_add(1));
+        }
+        if i >= columns {
+            let from = i - columns - usize::from(left);
+            let to = i - columns + usize::from(!(i + 1).is_multiple_of(columns));
+            for j in from..=to {
+                cells[i] = cells[i].min(cells[j].saturating_add(1));
+            }
+        }
+    }
+    for i in (0..cells.len()).rev() {
+        let right = !(i + 1).is_multiple_of(columns);
+        if right {
+            cells[i] = cells[i].min(cells[i + 1].saturating_add(1));
+        }
+        if i + columns < cells.len() {
+            let from = i + columns - usize::from(!i.is_multiple_of(columns));
+            let to = i + columns + usize::from(right);
+            for j in from..=to {
+                cells[i] = cells[i].min(cells[j].saturating_add(1));
+            }
+        }
+    }
+    cells.iter().map(|&distance| distance > margin).collect()
+}
+
 impl Guide {
     pub(super) fn new(problem: &RoutingProblem, grid: Grid, routing: &[usize]) -> Option<Self> {
         let target = problem.return_path.as_ref()?;
@@ -54,6 +94,14 @@ impl Guide {
         let mut same = vec![None; routing.len()];
         let mut mask = vec![FREE; cells];
         let via_radius = problem.rules.via_diameter.to_nm() as f64 / 2.;
+        let signal_radius = target
+            .signal_nets
+            .iter()
+            .map(|n| problem.rules.trace_width_of(n).to_nm())
+            .max()
+            .unwrap_or_default() as f64
+            / 2.;
+        let margin_cells = (signal_radius / grid.pitch as f64).ceil() as u32;
         let mut via_fixed = vec![FREE; cells];
         let fixed: Vec<_> = problem
             .obstacles
@@ -96,7 +144,7 @@ impl Guide {
                 let core = Core::Polygon(path.iter().copied().map(P::from).collect());
                 grid.rasterize(&mut mask, &core, 0., 1);
             }
-            let support = mask.iter().map(|&v| v != FREE).collect();
+            let support = support_mask(&mut mask, grid.nx, margin_cells);
             mask.fill(FREE);
             // A later search may only be allowed to edit the aggressor.
             // Retain the projection of fixed signal traces during rollback.
@@ -143,6 +191,7 @@ impl Guide {
             original_contacts: mask.clone(),
             contacts: mask,
             via_radius,
+            signal_radius,
             reach,
             via_cost,
             grid,
@@ -177,7 +226,7 @@ impl Guide {
                     self.grid.rasterize(
                         &mut plane.cuts,
                         &shape,
-                        h + plane.clearance.max(clearance) as f64,
+                        h + plane.clearance.max(clearance) as f64 + self.signal_radius,
                         1,
                     );
                 }
@@ -201,7 +250,7 @@ impl Guide {
             self.grid.rasterize(
                 &mut self.via_cuts,
                 &Core::Point(p),
-                self.via_radius + clearance as f64,
+                self.via_radius + clearance as f64 + self.signal_radius,
                 1,
             );
         }
@@ -313,6 +362,29 @@ mod tests {
 
     fn pt(x: i64, y: i64) -> Point {
         Point::from_nm(x * 1_000_000, y * 1_000_000)
+    }
+
+    #[test]
+    fn edges_of_a_reference_void_have_a_width_margin_without_row_wrap() {
+        for columns in 1..=7 {
+            let count = columns * 5;
+            for hole in 0..count {
+                for radius in 1..=3u32 {
+                    let mut fill = vec![1; count];
+                    fill[hole] = FREE;
+                    let mask = support_mask(&mut fill, columns, radius);
+                    for (i, &covered) in mask.iter().enumerate() {
+                        assert_eq!(
+                            covered,
+                            (i / columns)
+                                .abs_diff(hole / columns)
+                                .max((i % columns).abs_diff(hole % columns))
+                                > radius as usize
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn example() -> (RoutingProblem, NetId) {

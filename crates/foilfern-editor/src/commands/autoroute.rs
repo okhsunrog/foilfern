@@ -51,6 +51,10 @@ use crate::error::{Error, Result};
 use foilfern_core::project::board_requirements::{Check, Requirements, Severity};
 
 mod diagonal;
+mod reference;
+pub use reference::{
+    ReturnGap, ReturnPathPreference, ReturnPathReview, ReturnPathSummary, ReturnTransition,
+};
 mod rules;
 
 /// Safety margin added to all clearances of the routing problem (10 µm).
@@ -197,6 +201,8 @@ pub struct Autoroute {
     pub pair_preferences: Vec<RoutingPairPreference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pair_detours: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_path: Option<Box<ReturnPathPreference>>,
     /// Initial order within each priority tier; omitted keeps builtin defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<RoutingOrder>,
@@ -1661,6 +1667,13 @@ fn extract_with_branches(
         copper_layers: &copper_layers,
     };
     builder.problem.region = region;
+    if let Some(target) = options
+        .return_path
+        .as_ref()
+        .filter(|target| target.guide != Some(false))
+    {
+        builder.problem.return_path = Some(target.guidance(p, b)?);
+    }
     if branches.is_empty() && region.is_none() {
         builder.problem.pair_preferences = options
             .pair_preferences

@@ -1681,6 +1681,37 @@ unmet preferences after connectivity checks in comparisons. Inspect
 `effort.pair_searches`, `pair_expansions` and `pair_detours`. These
 are geometric results. Impedance and electrical delay remain unmeasured.
 
+#### Prefer a continuous reference under selected signals
+
+On `routing_prepare` or `routing_compare.options` specify the reference
+net and either signal names or critical nets and pair preferences.
+
+```json
+{"critical_nets":["USB_DP","USB_DM"],
+ "return_path":{"reference_net":"GND","full_width":true,"contact_radius":1.5}}
+```
+
+Omit `reference_layers` for all pours on the reference net, or pass
+a list such as `["inner1"]`. Explicit `signal_nets` overrides the
+critical and paired set. Search discourages void crossings and cuts
+under earlier signals. Automatic comparison with a second trial available
+tries an otherwise identical unguided control. Set `guide:true` to
+guide every trial or `guide:false` to measure only.
+
+The comparison entries and attempts report `return_path`. Preview
+and apply include its `summary`, `by_net`, up to 16 gap intervals
+and up to 16 layer changes. The final fill is rebuilt independently.
+Each trace uses the adjacent selected pour layer with least uncovered
+length. A trace with no such layer contributes its whole length to both
+`nonadjacent_nm` and `uncovered_nm`. Measurement defaults to centerlines.
+`full_width:true` includes round ends and actual widths.
+
+`penalty_nm` adds one contact radius (default 1.5 mm) to uncovered
+length per signal via without a shared adjacent reference layer or
+nearby reference through contact. It breaks ties after connectivity,
+preferences and warnings, before via count. No contacts are inserted.
+These geometric indicators cannot establish the electrical return current.
+
 `constrained_first` with negotiation starts each search from the end
 with fewer usable access sites, including existing same-net copper.
 `effort.reversed_searches` counts target-side starts. Routes retain

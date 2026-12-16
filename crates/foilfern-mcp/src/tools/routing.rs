@@ -46,6 +46,93 @@ pub struct PairPreferenceArgs {
     pub gap: f64,
 }
 
+/// Compare projected support on connected reference pours after refill.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReturnPathArgs {
+    /// Net name or UUID of the return conductor.
+    pub reference_net: String,
+    /// Copper layers carrying the reference net. Omit for all its pours.
+    #[serde(default)]
+    pub reference_layers: Vec<String>,
+    /// Signals to evaluate. Omit to use the declared critical nets and pairs.
+    #[serde(default)]
+    pub signal_nets: Vec<String>,
+    /// Radius for reporting a nearby reference through contact, in mm (default 1.5).
+    pub contact_radius: Option<f64>,
+    /// Include the full track width in the final measurement.
+    #[serde(default)]
+    pub full_width: bool,
+    /// True guides the search, false only measures it. Automatic mode can
+    /// compare both with unchanged dimensions when omitted.
+    pub guide: Option<bool>,
+}
+
+impl ReturnPathArgs {
+    fn resolve(
+        self,
+        p: &Project,
+        board: BoardId,
+        command: &Autoroute,
+    ) -> ToolResult<Box<foilfern_editor::commands::ReturnPathPreference>> {
+        let reference_net = crate::resolve::net(p, &self.reference_net)?.0;
+        let board = p
+            .board(board)
+            .ok_or_else(|| ToolError::not_found("Board not found."))?;
+        let available: BTreeSet<_> = board
+            .planes()
+            .values()
+            .filter(|plane| plane.net() == Some(reference_net))
+            .map(|plane| plane.layer())
+            .collect();
+        let layers = if self.reference_layers.is_empty() {
+            available.clone()
+        } else {
+            self.reference_layers
+                .iter()
+                .map(|name| board_edit::copper_layer(name))
+                .collect::<ToolResult<BTreeSet<_>>>()?
+        };
+        if layers.is_empty() || !layers.is_subset(&available) {
+            return Err(ToolError::invalid(
+                "Each reference layer needs a pour on the selected reference net.",
+            ));
+        }
+        let mut signals = BTreeSet::new();
+        if self.signal_nets.is_empty() {
+            for pair in &command.pair_preferences {
+                signals.extend(pair.nets);
+            }
+            for item in &command.critical_nets {
+                if let NetRef::Id(id) = item {
+                    signals.insert(*id);
+                }
+            }
+            signals.remove(&reference_net);
+        } else {
+            for key in &self.signal_nets {
+                signals.insert(crate::resolve::net(p, key)?.0);
+            }
+        }
+        if signals.is_empty() || signals.contains(&reference_net) {
+            return Err(ToolError::invalid(
+                "Select at least one signal distinct from the reference net.",
+            ));
+        }
+        Ok(Box::new(foilfern_editor::commands::ReturnPathPreference {
+            reference_net,
+            signal_nets: signals,
+            reference_layers: layers,
+            contact_radius: board_edit::positive(
+                self.contact_radius.unwrap_or(1.5),
+                "contact_radius",
+            )?,
+            full_width: self.full_width,
+            guide: self.guide,
+        }))
+    }
+}
+
 /// Builtin-only options; external backends are deliberately not accepted.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -117,6 +204,8 @@ pub struct RoutingPrepareArgs {
     /// Run coupled path search around obstacles after direct pair attempts
     /// (default true). False retains only analytical pair patterns.
     pub pair_detours: Option<bool>,
+    /// Prefer continuous reference copper and measure support after refill.
+    pub return_path: Option<ReturnPathArgs>,
     /// Net names or UUIDs to route first and protect from lower priority nets.
     #[serde(default)]
     pub critical_nets: Vec<String>,
@@ -539,6 +628,10 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
     command.pair_preferences = pairs;
     command.pair_detours = args.pair_detours;
     command.critical_nets = net_refs(project, &args.critical_nets)?;
+    command.return_path = args
+        .return_path
+        .map(|target| target.resolve(project, board, &command))
+        .transpose()?;
     command.avoid_plane_nets = net_refs(project, &args.avoid_plane_nets)?;
     command.avoid_courtyards = component_refs(project, &args.avoid_courtyards)?;
     command.avoid_surface_courtyards = component_refs(project, &args.avoid_surface_courtyards)?;

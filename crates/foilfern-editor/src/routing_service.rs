@@ -95,6 +95,9 @@ pub struct RoutingCandidateInfo {
     /// Optional follow-up passes on selected plane nets after checked refills.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refill: Option<RefillReport>,
+    /// Recomputed on the final, refilled copper, before freezing the patch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_path: Option<Box<crate::commands::ReturnPathReview>>,
     #[serde(flatten)]
     pub details: RoutingCandidateDetails,
     pub mutation_count: usize,
@@ -569,6 +572,23 @@ impl RoutingSource {
             refill,
             ..
         } = self;
+        let return_path = match &details {
+            RoutingCandidateDetails::Builtin { request, .. } => Some(request.as_ref()),
+            RoutingCandidateDetails::Copper { route, .. }
+            | RoutingCandidateDetails::Edit { route, .. } => route.as_ref().map(|r| &r.request),
+            RoutingCandidateDetails::Regional { regional, .. } => Some(&regional.request),
+            RoutingCandidateDetails::Staged { staged } => Some(&staged.request),
+            RoutingCandidateDetails::Repair { repair } => Some(&repair.route),
+            RoutingCandidateDetails::LocalVia { .. }
+            | RoutingCandidateDetails::PlaneStitch { .. } => None,
+        }
+        .and_then(|request| request.return_path.as_deref())
+        .map(|target| {
+            let p = sandbox.project();
+            let b = crate::commands::resolve_board(p, Some(board))?;
+            target.review(p, b).map(Box::new)
+        })
+        .transpose()?;
         let validation = details.validate(&before, &after);
         // Undo on the private sandbox exposes exact forward mutations.
         // A compound candidate can produce multiple entries.
@@ -584,6 +604,7 @@ impl RoutingSource {
                 baseline_reused,
                 refill,
                 details,
+                return_path,
                 mutation_count: mutations.len(),
                 validation,
             },

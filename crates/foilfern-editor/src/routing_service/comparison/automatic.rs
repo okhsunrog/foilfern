@@ -114,6 +114,8 @@ pub struct Attempt {
     pub selected_unrouted: usize,
     pub unrouted: usize,
     pub unmet_preferences: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_path: Option<crate::commands::ReturnPathSummary>,
     pub added: AddedCopper,
 }
 
@@ -540,6 +542,7 @@ impl Search {
             selected_unrouted,
             unrouted: entry.after.unrouted,
             unmet_preferences,
+            return_path: entry.return_path.clone(),
             added,
         });
         let complete = entry.acceptable
@@ -551,6 +554,15 @@ impl Search {
             self.solutions += 1;
         }
         let count = self.attempts.len();
+        // A path that looks good before refill can lose its reference
+        // when other nets use the same area. Compare one unguided search
+        // with otherwise identical settings on exactly the same placement.
+        let reference_control = count == 1
+            && count < self.options.max_trials
+            && request
+                .return_path
+                .as_ref()
+                .is_some_and(|target| target.guide.is_none());
         // On a large multilayer board, spend the second slot on a
         // complete result before losing the opportunity to the time limit.
         // On other boards use the final slot for that comparison.
@@ -567,8 +579,9 @@ impl Search {
             && self.started.elapsed() < self.options.max_time;
         self.stop = if selected_before == 0 {
             Some(StopReason::NoSelectedGaps)
-        } else if self.solutions >= self.options.keep || final_polish {
-            if can_optimize
+        } else if !reference_control && (self.solutions >= self.options.keep || final_polish) {
+            if complete
+                && can_optimize
                 && self.attempts.len() < self.options.max_trials
                 && self.started.elapsed() < self.options.max_time
             {
@@ -618,6 +631,13 @@ impl Search {
                     });
                 }
                 extend_requests(requests, routing.grid_pitch, &self.inner_planes);
+            }
+            if reference_control {
+                let mut baseline = request.as_ref().clone();
+                if let Some(target) = &mut baseline.return_path {
+                    target.guide = Some(false);
+                }
+                requests.insert(count, baseline);
             }
             // If ordinary and regional routing both left opens, try a
             // different assignment of the pad exits before making the grid

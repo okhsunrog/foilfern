@@ -358,6 +358,15 @@ demonstrated recovered copper and unchanged DRC and air-wire counts.
 `reference_coverage` now measures individual signal traces, and
 `routing_preview` accepts the same reference selection for a fresh candidate.
 
+**Guide search.** The optional `return_path` preference uses connected
+fragments with holes. A grid margin based on the widest selected signal
+keeps diagonals away from voids. Fixed signals and routed branches protect
+their projections on adjacent reference layers. Foreign tracks and vias
+add temporary cuts. A rollback rebuilds both maps. The final score clips
+the saved candidate's traces against fresh copper independently of these
+estimates. It also reports the closest reference through contact at each
+change of layer. The caller chooses the reference net.
+
 **Find the gap.** The caller selects signal nets and the reference net and
 layer. Start with straight trace segments on a signal layer next to the
 selected reference layer. Project each trace centerline onto the freshly

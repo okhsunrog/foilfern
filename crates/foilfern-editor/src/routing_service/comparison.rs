@@ -139,6 +139,8 @@ pub struct ComparisonEntry {
     pub trace_preferences: Vec<TracePreferenceResult>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pair_results: Vec<RoutingPairResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_path: Option<crate::commands::ReturnPathSummary>,
 }
 
 impl ComparisonEntry {
@@ -162,6 +164,7 @@ impl ComparisonEntry {
             self.after.unrouted,
             self.unmet_preferences(),
             self.new_warnings,
+            self.return_path.as_ref().map(|r| r.penalty_nm),
             self.vias,
         )
     }
@@ -358,6 +361,7 @@ impl RoutingComparisonJob {
             let info = candidate.info();
             let entry = ComparisonEntry {
                 candidate: info.candidate,
+                return_path: info.return_path.as_ref().map(|r| r.summary.clone()),
                 pair_results: match &info.details {
                     RoutingCandidateDetails::Builtin { routing, .. } => {
                         routing.pair_results.clone()

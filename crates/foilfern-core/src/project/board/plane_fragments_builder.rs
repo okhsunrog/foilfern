@@ -512,7 +512,7 @@ impl PlaneJob {
     }
 
     /// Rebuilds the selected layer and extracts all connected fills of the net.
-    pub(super) fn reference_fragments(
+    pub fn reference_fragments(
         mut self,
         layer: Layer,
         net: NetSignalId,
