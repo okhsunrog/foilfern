@@ -5,8 +5,8 @@
 
 Run with uv and a Python that can import KiCad's pcbnew module. Input is
 a KiCad PCB with its sibling project. The tool never opens the original in
-a CAD editor. It copies it first, removes tracks, vias and copper pours,
-and retains the outline, footprints, rule areas and other fixed artwork.
+a CAD editor. It removes tracks and vias from a copy, preserving the outline,
+footprints, rule areas and fixed artwork. Use --retain-pours to keep zones.
 """
 
 import argparse
@@ -51,14 +51,14 @@ def copy_rules(source, target):
             shutil.copyfile(rules, target.with_suffix(suffix))
 
 
-def placement(source, output):
+def placement(source, output, *, retain_pours=False):
     original = output / "control.kicad_pcb"
     shutil.copyfile(source, original)
     copy_rules(source, original)
     board = pcb.LoadBoard(str(original))
     for index in reversed(range(board.GetAreaCount())):
         zone = board.GetArea(index)
-        if zone.IsOnCopperLayer() and not zone.GetIsRuleArea():
+        if not retain_pours and zone.IsOnCopperLayer() and not zone.GetIsRuleArea():
             board.Delete(zone)
     for track in list(board.GetTracks()):
         board.Delete(track)
@@ -180,11 +180,11 @@ def copper(items):
     return counts
 
 
-def replay(source, target, saved):
+def replay(source, target, saved, *, retain_pours=False):
     board = pcb.LoadBoard(str(source))
     require(not list(board.GetTracks()), "Source still contains tracks or vias")
     require(
-        not any(
+        retain_pours or not any(
             z.IsOnCopperLayer() and not z.GetIsRuleArea()
             for z in (board.GetArea(i) for i in range(board.GetAreaCount()))
         ),
@@ -299,7 +299,10 @@ def freerouting(exe, cli, placed, baseline):
     }
 
 
-def request_for(placement_path):
+def request_for(placement_path, *, retain_pours=False):
+    if retain_pours:
+        # A forced Default width also overrides every declared power rail.
+        return {"options": {}, "automatic": {"max_time_ms": 300_000}}
     project = json.loads(placement_path.with_suffix(".kicad_pro").read_text())
     default = next(
         c for c in project["net_settings"]["classes"] if c["name"] == "Default"
@@ -376,7 +379,7 @@ def check_pairs(pairs, saved):
         )
 
 
-def route(exe, placement_path, request):
+def route(exe, placement_path, request, *, retain_pours=False):
     root = placement_path.parent
     args = [exe, "--workspace", root / "workspace"]
 
@@ -395,7 +398,7 @@ def route(exe, placement_path, request):
             "name": "Trial",
             "directory": str(root / "native"),
             "kicad_board": str(placement_path),
-            "kicad_routing": "placement",
+            "kicad_routing": "reroute" if retain_pours else "placement",
             "create_board": False,
         },
         flags=["--save"],
@@ -458,6 +461,11 @@ def main():
         type=Path,
         help="routing_compare JSON, otherwise use Default class widths",
     )
+    parser.add_argument(
+        "--retain-pours",
+        action="store_true",
+        help="Keep copper zones, remove tracks and vias, inherit net-class widths",
+    )
     flags = parser.parse_args()
     source = flags.board.resolve(strict=True)
     require(source.suffix == ".kicad_pcb", "Supply the KiCad board file")
@@ -471,17 +479,22 @@ def main():
         version == pcb.GetBuildVersion(),
         "Use the same KiCad version for pcbnew and kicad-cli",
     )
-    placed = placement(source, root)
+    placed = placement(source, root, retain_pours=flags.retain_pours)
     start, before = verify(cli, placed)
     request = (
-        json.loads(flags.request.read_text()) if flags.request else request_for(placed)
+        json.loads(flags.request.read_text())
+        if flags.request
+        else request_for(placed, retain_pours=flags.retain_pours)
     )
-    saved, report = route(flags.mcp.resolve(strict=True), placed, request)
+    saved, report = route(
+        flags.mcp.resolve(strict=True), placed, request, retain_pours=flags.retain_pours
+    )
     target = root / "routed.kicad_pcb"
-    vias, length = replay(placed, target, saved)
+    vias, length = replay(placed, target, saved, retain_pours=flags.retain_pours)
     left, after = verify(cli, target)
     report.update(
         kicad=version,
+        retained_pours=flags.retain_pours,
         unconnected_before=start,
         unconnected_after=left,
         vias=vias,
