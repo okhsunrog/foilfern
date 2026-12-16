@@ -138,6 +138,20 @@ def verify_with_widths(cli, path):
     return len(data["unconnected_items"]), signatures, width_warnings
 
 
+def routing_warnings(path):
+    """Reuse KiCad's report for loose ends and narrow connections."""
+    data = json.loads(path.with_suffix(".drc.json").read_text())
+    return dict(
+        Counter(
+            item["type"]
+            for item in data["violations"]
+            if item.get("severity") == "warning"
+            and not item.get("excluded")
+            and item["type"] in {"track_dangling", "via_dangling", "connection_width"}
+        )
+    )
+
+
 def verify(cli, path):
     """Keep the geometry-only API used by independent replay tools."""
     left, issues, _ = verify_with_widths(cli, path)
@@ -475,6 +489,7 @@ def freerouting(exe, cli, placed, baseline):
         "binary": str(exe),
         "routing_s": round(duration, 2),
         "connection_width_warnings": width_warnings,
+        "routing_warnings": routing_warnings(result),
         **width_report(result),
         "unconnected_after": left,
         "new_errors": counters(errors - baseline),
@@ -880,6 +895,12 @@ def route(
     choice = next(
         c for c in result["candidates"] if c["candidate"] == result["recommended"]
     )
+    if automatic.get("attempts"):
+        entry["attempt_count"] = len(automatic["attempts"])
+        entry["selected_attempt"] = choice["attempt"]
+        entry["selected_order"] = choice["order"]
+    if choice.get("thermal_relief"):
+        entry["thermal_relief"] = choice["thermal_relief"]
     if choice.get("pair_results") or request.get("options", {}).get("pair_preferences"):
         entry["pair_results"] = choice["pair_results"]
         check_pairs(entry["pair_results"], saved)
@@ -964,6 +985,7 @@ def main():
         input_vias=measure(placed)[0],
         placement_width_warnings=input_warnings,
         connection_width_warnings=warnings,
+        routing_warnings=routing_warnings(target),
         **width_report(target),
         unconnected_before=start,
         unconnected_after=left,

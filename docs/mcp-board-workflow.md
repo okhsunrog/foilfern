@@ -66,7 +66,10 @@ does not authorize new drilling in any land. To test it independently use
 `uv run scripts/check-kicad-routing.py PCB OUT --reroute-thermal`.
 The checker matches every retained via back to the original by position,
 net, copper diameter and drill, and records the KiCad UUIDs.
-The check also reports KiCad connection-width warnings after refill.
+The report includes the selected trial and any automatic thermal relief
+review. Check `routing_warnings` for KiCad's dangling tracks, dangling
+vias and connection-width warnings after refill. These are separate
+from new DRC errors.
 For tracks below `min_connection`, `narrow_copper` counts those entirely
 inside same-net pads separately. The polygon check uses outer trace
 bounds and inner pad bounds. A partial overlap counts as exposed.
