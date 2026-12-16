@@ -6,7 +6,8 @@
 Run with uv and a Python that can import KiCad's pcbnew module. Input is
 a KiCad PCB with its sibling project. The tool never opens the original in
 a CAD editor. It removes tracks and vias from a copy, preserving the outline,
-footprints, rule areas and fixed artwork. Use --retain-pours to keep zones.
+footprints, rule areas and fixed artwork. Use --retain-pours to keep zones
+or --reroute-thermal to also keep source via arrays enclosed in SMD pads.
 """
 
 import argparse
@@ -217,10 +218,49 @@ def copper(items):
     return counts
 
 
-def replay(source, target, saved, *, retain_pours=False, keep_pad_vias=()):
+def native_via(board, item, codes):
+    require(
+        (item["start_layer"], item["end_layer"]) == ("top_cu", "bot_cu"),
+        "Only through vias are supported",
+    )
+    via = pcb.PCB_VIA(board)
+    via.SetPosition(position(item))
+    via.SetWidth(round(item["effective_size"] * 1e6))
+    via.SetDrill(round(item["effective_drill"] * 1e6))
+    via.SetLayerPair(pcb.F_Cu, pcb.B_Cu)
+    via.SetNetCode(codes[item["net"]])
+    return via
+
+
+def retain_arrays(source, placement_path, imported):
+    """Match native selection back to individual, unchanged source drills."""
     board = pcb.LoadBoard(str(source))
-    fixed = pad_vias(board, keep_pad_vias) if keep_pad_vias else set()
-    require(len(board.GetTracks()) == len(fixed), "Unexpected tracks or vias on input")
+    codes = footprint_nets(board, imported["devices"])
+    expected = copper(native_via(board, item, codes) for item in imported["vias"])
+    retained = set()
+    for track in list(board.GetTracks()):
+        if isinstance(track, pcb.PCB_VIA) and track.GetViaType() == pcb.VIATYPE_THROUGH:
+            key = next(iter(copper([track])))
+            if expected[key]:
+                expected[key] -= 1
+                retained.add(track.m_Uuid.AsString())
+                continue
+        board.Delete(track)
+    require(not +expected, "Thermal import changed or invented a source via")
+    pcb.SaveBoard(str(placement_path), board)
+    measure(placement_path, copper(board.GetTracks()))
+    return retained
+
+
+def replay(
+    source, target, saved, *, retain_pours=False, keep_pad_vias=(), thermal_ids=()
+):
+    board = pcb.LoadBoard(str(source))
+    fixed = pad_vias(board, keep_pad_vias) if keep_pad_vias else set(thermal_ids)
+    require(
+        {t.m_Uuid.AsString() for t in board.GetTracks()} == fixed,
+        "Unexpected or missing input tracks or vias",
+    )
     remaining = copper(board.GetTracks())
     require(
         retain_pours
@@ -250,16 +290,7 @@ def replay(source, target, saved, *, retain_pours=False, keep_pad_vias=()):
         track.SetNetCode(codes[trace["net"]])
         board.Add(track)
     for item in saved["vias"]:
-        require(
-            (item["start_layer"], item["end_layer"]) == ("top_cu", "bot_cu"),
-            "Only through vias are supported",
-        )
-        via = pcb.PCB_VIA(board)
-        via.SetPosition(position(item))
-        via.SetWidth(round(item["effective_size"] * 1e6))
-        via.SetDrill(round(item["effective_drill"] * 1e6))
-        via.SetLayerPair(pcb.F_Cu, pcb.B_Cu)
-        via.SetNetCode(codes[item["net"]])
+        via = native_via(board, item, codes)
         key = next(iter(copper([via])))
         if remaining[key]:
             remaining[key] -= 1
@@ -516,7 +547,9 @@ def check_pairs(pairs, saved):
         )
 
 
-def route(exe, placement_path, request, *, retain_pours=False, keep_pad_vias=()):
+def route(
+    exe, placement_path, request, *, retain_pours=False, keep_pad_vias=(), thermal=False
+):
     root = placement_path.parent
     args = [exe, "--workspace", root / "workspace"]
 
@@ -530,18 +563,26 @@ def route(exe, placement_path, request, *, retain_pours=False, keep_pad_vias=())
     build = invoke("server_info")["result"]["build"]
     require(build["cargo_profile"] == "release", "Build the release binary first")
     mode = "reroute" if retain_pours else "placement"
+    source = placement_path
+    if thermal:
+        source = root / "control.kicad_pcb"
+        mode = "reroute_thermal"
     created = invoke(
         "project_create",
         {
             "name": "Trial",
             "directory": str(root / "native"),
-            "kicad_board": str(placement_path),
+            "kicad_board": str(source),
             "kicad_routing": "preserve" if keep_pad_vias else mode,
             "create_board": False,
         },
         flags=["--save"],
     )
     project = created["result"]["path"]
+    thermal_ids = set()
+    if thermal:
+        initial = invoke("board_get", project=project)["result"]
+        thermal_ids = retain_arrays(source, placement_path, initial)
     start = time.monotonic()
     patch = root / "routes.ffpatch"
     compare = invoke(
@@ -569,16 +610,17 @@ def route(exe, placement_path, request, *, retain_pours=False, keep_pad_vias=())
         "native_errors": checked["errors"],
         "native_new_errors": applied["result"]["validation"]["new_error_count"],
     }
-    if request.get("options", {}).get("pair_preferences"):
-        recommendation = compare["result"]["recommended"]
-        choice = next(
-            c
-            for c in compare["result"]["candidates"]
-            if c["candidate"] == recommendation
-        )
+    result = compare["result"]
+    automatic = result.get("automatic") or {}
+    if automatic.get("inferred"):
+        entry["inferred"] = automatic["inferred"]
+    choice = next(
+        c for c in result["candidates"] if c["candidate"] == result["recommended"]
+    )
+    if choice.get("pair_results") or request.get("options", {}).get("pair_preferences"):
         entry["pair_results"] = choice["pair_results"]
         check_pairs(entry["pair_results"], saved)
-    return saved, entry
+    return saved, entry, thermal_ids
 
 
 def main():
@@ -604,7 +646,13 @@ def main():
         action="store_true",
         help="Keep copper zones, remove tracks and vias, inherit net-class widths",
     )
-    parser.add_argument(
+    retention = parser.add_mutually_exclusive_group()
+    retention.add_argument(
+        "--reroute-thermal",
+        action="store_true",
+        help="Keep pours and through via arrays enclosed in SMD pads, using the native importer",
+    )
+    retention.add_argument(
         "--keep-pad-vias",
         action="append",
         default=[],
@@ -625,24 +673,31 @@ def main():
         "Use the same KiCad version for pcbnew and kicad-cli",
     )
     geometry = {
-        "retain_pours": flags.retain_pours,
+        "retain_pours": flags.retain_pours or flags.reroute_thermal,
         "keep_pad_vias": flags.keep_pad_vias,
     }
     placed = placement(source, root, **geometry)
-    start, before = verify(cli, placed)
     request = (
         json.loads(flags.request.read_text())
         if flags.request
-        else request_for(placed, retain_pours=flags.retain_pours)
+        else request_for(placed, retain_pours=geometry["retain_pours"])
     )
-    saved, report = route(flags.mcp.resolve(strict=True), placed, request, **geometry)
+    saved, report, thermal_ids = route(
+        flags.mcp.resolve(strict=True),
+        placed,
+        request,
+        thermal=flags.reroute_thermal,
+        **geometry,
+    )
+    start, before = verify(cli, placed)
     target = root / "routed.kicad_pcb"
-    vias, length = replay(placed, target, saved, **geometry)
+    vias, length = replay(placed, target, saved, thermal_ids=thermal_ids, **geometry)
     left, after = verify(cli, target)
     report.update(
         kicad=version,
-        retained_pours=flags.retain_pours,
+        retained_pours=geometry["retain_pours"],
         retained_pad_vias=flags.keep_pad_vias,
+        retained_thermal_vias=sorted(thermal_ids),
         input_vias=measure(placed)[0],
         unconnected_before=start,
         unconnected_after=left,

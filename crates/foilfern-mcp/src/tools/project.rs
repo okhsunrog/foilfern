@@ -40,6 +40,7 @@ pub struct WorkspacePathArgs {
 pub enum KiCadRouting {
     Preserve,
     Reroute,
+    RerouteThermal,
     Placement,
 }
 impl From<KiCadRouting> for foilfern_import::kicad::BoardRouting {
@@ -47,6 +48,7 @@ impl From<KiCadRouting> for foilfern_import::kicad::BoardRouting {
         match choice {
             KiCadRouting::Preserve => Self::Preserve,
             KiCadRouting::Reroute => Self::Reroute,
+            KiCadRouting::RerouteThermal => Self::RerouteThermal,
             KiCadRouting::Placement => Self::Placement,
         }
     }
@@ -92,8 +94,9 @@ pub struct ProjectCreateArgs {
     /// alone supplies its component and pad nets without inventing a schematic.
     pub kicad_board: Option<String>,
     /// preserve keeps copper, reroute drops tracks and vias, placement also
-    /// drops copper pours. Defaults to preserve for a PCB alone and reroute
-    /// with a schematic.
+    /// drops copper pours. reroute_thermal retains pours and existing through
+    /// via arrays inside SMD pads. Defaults to preserve for a PCB alone and
+    /// reroute with a schematic.
     pub kicad_routing: Option<KiCadRouting>,
 }
 

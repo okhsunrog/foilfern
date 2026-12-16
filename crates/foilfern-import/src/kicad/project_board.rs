@@ -283,7 +283,10 @@ impl BoardSource {
         }
         self.add_net_ties(project, board, log)?;
         self.add_zones(project, board, log)?;
-        if self.routing == super::BoardRouting::Preserve {
+        if matches!(
+            self.routing,
+            super::BoardRouting::Preserve | super::BoardRouting::RerouteThermal
+        ) {
             self.import_copper(project, board, log)?;
         } else if ["via", "segment", "arc"]
             .iter()

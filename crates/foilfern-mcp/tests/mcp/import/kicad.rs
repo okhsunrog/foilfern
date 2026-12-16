@@ -1164,6 +1164,85 @@ fn automatic_comparison_prices_existing_plated_access_and_respects_explicit_cost
 }
 
 #[test]
+fn reroute_thermal_keeps_only_complete_same_land_arrays_and_no_old_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("arrays.kicad_pcb");
+    let mut source = String::from(
+        r#"(kicad_pcb (version 20260206)
+        (general (thickness 1.6))
+        (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+        (gr_rect (start 0 0) (end 18 12) (layer "Edge.Cuts"))
+        (zone (net "GND") (layer "B.Cu") (connect_pads yes (clearance 0.3)) (min_thickness 0.2)
+          (polygon (pts (xy 0 0) (xy 18 0) (xy 18 12) (xy 0 12))))
+        (footprint "Test:Thermal" (layer "F.Cu") (at 4 5) (attr smd)
+          (property "Reference" "U1" (at 0 3 0) (layer "F.SilkS") (effects (font (size 1 1))))
+          (pad "1" smd rect (at 0 0 90) (size 3 1.4) (layers "F.Cu" "F.Mask") (net "GND"))
+          (pad "2" smd circle (at 5 0) (size 3 3) (layers "F.Cu" "F.Mask") (net "GND"))
+          (pad "3" smd rect (at 10 0) (size 3 2) (layers "F.Cu" "F.Mask") (net "VDD")))
+        (segment (start 4 4.2) (end 9 5) (width 0.25) (layer "F.Cu") (net "GND"))"#,
+    );
+    // Two fully enclosed vias. The others respectively overhang, belong
+    // to another net, straddle a round corner, are isolated or free.
+    for (x, y) in [
+        (4., 4.2),
+        (4., 5.8),
+        (4.5, 5.),
+        (14., 5.),
+        (10., 6.),
+        (9., 5.),
+        (16., 9.),
+    ] {
+        source.push_str(&format!(
+            r#"(via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "GND"))"#
+        ));
+    }
+    source.push(')');
+    fs::write(&pcb, source).unwrap();
+    for (mode, expected) in [
+        ("preserve", 7),
+        ("reroute", 0),
+        ("placement", 0),
+        ("reroute_thermal", 2),
+    ] {
+        let (mut session, path) = create(
+            dir.path(),
+            mode,
+            json!({"kicad_board":pcb,"kicad_routing":mode}),
+        )
+        .unwrap();
+        reopen(&mut session, path);
+        let b = board(&session);
+        assert_eq!(
+            b["planes"].as_array().unwrap().len(),
+            usize::from(mode != "placement")
+        );
+        let vias = b["vias"].as_array().unwrap();
+        assert_eq!(vias.len(), expected, "{mode}");
+        let traces = b["traces"].as_array().unwrap();
+        match mode {
+            "reroute_thermal" => {
+                let mut ys = vec![];
+                for v in vias {
+                    assert_eq!(v["net"], "GND");
+                    assert_eq!(v["effective_size"], 0.6);
+                    assert_eq!(v["effective_drill"], 0.3);
+                    assert_eq!(v["position"]["x"], 4.0);
+                    ys.push((v["position"]["y"].as_f64().unwrap() * 1000.).round() as i32);
+                }
+                ys.sort();
+                assert_eq!(ys, [-5800, -4200]);
+                assert_eq!(traces.len(), 2);
+                for t in traces {
+                    assert!(["from", "to"].iter().any(|k| t[*k]["pad"] == "U1.1"));
+                }
+            }
+            "preserve" => assert!(traces.iter().any(|t| t["width"] == 0.25)),
+            _ => assert!(traces.is_empty()),
+        }
+    }
+}
+
+#[test]
 fn automatic_setup_follows_geometry_and_preserves_explicit_requests() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("dense.kicad_pcb");

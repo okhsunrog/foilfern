@@ -1064,6 +1064,9 @@ Rendering only; no file is affected.
 - Whole-board negotiated routing resolves equal-distance air-wire ties
   by anchor geometry so fresh imports can reuse a routing decision. The displayed
   air wires and DRC still follow upstream registration order.
+- Opt-in KiCad `reroute_thermal` retains existing through-via arrays
+  enclosed in individual same-net surface lands. It drops isolated and
+  partly enclosed vias. Array membership is a geometric heuristic.
 - Imported KiCad connection-width thresholds and preferred differential
   gaps by net class use an optional `boards/<name>/routing-preferences.json`
   asset. LibrePCB ignores it. The threshold is distinct from the native

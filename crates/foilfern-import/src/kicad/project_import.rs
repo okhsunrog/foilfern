@@ -96,6 +96,9 @@ pub enum BoardRouting {
     Preserve,
     /// Keep the pours but reroute the board.
     Reroute,
+    /// Keep pours and existing arrays of through vias fully inside
+    /// individual same-net surface pads. No new drills are inferred.
+    RerouteThermal,
     /// Keep footprint copper, mask/paste and keepouts only.
     Placement,
 }

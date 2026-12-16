@@ -54,9 +54,20 @@ to a fresh directory. Source files are read only.
 | --- | --- |
 | `preserve` | Placement, tracks, vias and copper zone outlines |
 | `reroute` | Placement and copper zone outlines |
+| `reroute_thermal` | As `reroute`, plus existing arrays of through vias enclosed by SMD lands |
 | `placement` | Placement only, including footprint copper |
 
-All three keep the board outline, supported keepouts, mask and paste
+Use `reroute_thermal` on a routed donor when the existing pad drill
+patterns are part of the input. KiCad does not label their purpose.
+The importer requires two or more distinct through-via centers on the
+same net inside a single SMD land. The entire via annulus must fit.
+Inspect `board_get` and `board_assembly_review` before routing. This mode
+does not authorize new drilling in any land. To test it independently use
+`uv run scripts/check-kicad-routing.py PCB OUT --reroute-thermal`.
+The checker matches every retained via back to the original by position,
+net, copper diameter and drill, and records the KiCad UUIDs.
+
+All modes keep the board outline, supported keepouts, mask and paste
 polygons, layer count, thickness and supported rules. Standard through-hole
 pads retain the full copper land on inner layers. Inspect custom padstacks
 and unused-layer removal separately. Back-side footprints

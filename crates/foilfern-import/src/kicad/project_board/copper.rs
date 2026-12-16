@@ -13,6 +13,7 @@ use foilfern_core::types::{Layer, Length, MaskConfig, Point, PositiveLength, Uui
 use foilfern_core::utils::message_logger::MessageLogger;
 use foilfern_core::utils::transform::Transform;
 mod contacts;
+mod thermal;
 
 use super::super::KiCadTypeConverter;
 use super::{BoardSource, Error, Result, copper_layer, find_net, invalid, point, positive};
@@ -78,6 +79,8 @@ impl BoardSource {
         };
         let mut copper = Copper::default();
         let mut contacts = contacts::Contacts::default();
+        let thermal = self.routing == super::super::BoardRouting::RerouteThermal;
+        let mut arrays = thermal::PadArrays::default();
         let mut lands: BTreeMap<Key, Vec<(Point, Length)>> = BTreeMap::new();
         let minimum = b
             .settings()
@@ -94,11 +97,14 @@ impl BoardSource {
                 for &layer in layers.iter().filter(|l| pad.is_on_layer(**l)) {
                     if let Some(shapes) = geometries.get(&layer) {
                         for shape in shapes {
-                            let outlines = shape
+                            let outlines: Vec<_> = shape
                                 .to_outlines()?
                                 .iter()
                                 .map(|p| transform.map(p))
                                 .collect();
+                            if thermal && !pad.properties().is_tht() {
+                                arrays.add_pad(net, &outlines)?;
+                            }
                             contacts.pad((Some(net), layer), pad.position(), outlines);
                             lands
                                 .entry((Some(net), layer))
@@ -115,6 +121,7 @@ impl BoardSource {
                 }
             }
         }
+        let mut vias = vec![];
         for node in self.root.children_named("via") {
             let net = net_of(node)?;
             let position = point(node, "at")?;
@@ -128,6 +135,14 @@ impl BoardSource {
             if !layers.contains(&start) || !layers.contains(&end) {
                 return Err(invalid("Via spans a disabled copper layer."));
             }
+            if thermal
+                && (start != Layer::TOP_COPPER
+                    || end != Layer::BOT_COPPER
+                    || net.is_none()
+                    || drill.is_none())
+            {
+                continue;
+            }
             let via = Via::new(
                 Uuid::new_random(),
                 start,
@@ -137,8 +152,27 @@ impl BoardSource {
                 Some(size),
                 MaskConfig::Automatic,
             )?;
+            if thermal && let Some(n) = net {
+                arrays.record(n, position, size)?;
+            }
+            vias.push((net, via, size));
+        }
+        let keep = arrays.retained();
+        if thermal {
+            log.info(&format!(
+                "Omitted KiCad tracks and retained {} existing through vias in surface-pad arrays.",
+                keep.len()
+            ));
+        }
+        for (net, via, size) in vias {
+            let position = via.position();
+            if thermal && !net.is_some_and(|id| keep.contains(&(id, position))) {
+                continue;
+            }
             for &layer in &layers {
-                if (start.copper_number()..=end.copper_number()).contains(&layer.copper_number()) {
+                if (via.start_layer().copper_number()..=via.end_layer().copper_number())
+                    .contains(&layer.copper_number())
+                {
                     lands
                         .entry((net, layer))
                         .or_default()
@@ -163,6 +197,7 @@ impl BoardSource {
             .root
             .children_named("segment")
             .chain(self.root.children_named("arc"))
+            .take_while(|_| !thermal)
         {
             let layer = copper_layer(node.required_child("layer/@0")?.value()?)?;
             if !layers.contains(&layer) {
@@ -193,7 +228,7 @@ impl BoardSource {
                 }
             }
         }
-        if self.root.child("arc").is_some() {
+        if !thermal && self.root.child("arc").is_some() {
             log.warning("Curved KiCad tracks were flattened into native straight segments at 0.005 mm arc tolerance.");
         }
         for (key, anchors) in &copper.anchors {
