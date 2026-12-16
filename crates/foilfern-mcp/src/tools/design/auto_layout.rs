@@ -51,6 +51,7 @@ fn anchor(component: &str, pin: &str, target: &str, orientation: AnchorStyle) ->
         wire: true,
         orientation: Some(orientation),
         side: None,
+        flexible: true,
     }
 }
 
@@ -418,6 +419,8 @@ mod tests {
                 .iter()
                 .all(|a| a.target == "ic.1" && a.orientation == Some(AnchorStyle::Across))
         );
+        // Inferred anchors may hang across when the inline position is taken.
+        assert!(p.anchors.iter().all(|a| a.flexible));
         assert_eq!(
             doc.wire_groups
                 .iter()

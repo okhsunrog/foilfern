@@ -114,7 +114,9 @@ the next task merely because their last paragraph once said "next".
   falls back to labels for a support part without room, reporting both in
   `auto_layout.labeled`. The Sprig STM32F030 board (IC, three headers, four
   capacitors, LED chain) now needs only the IC position and `connections`;
-  the result had no page defects or overlaps and ERC was clean.
+  the result had no page defects or overlaps and ERC was clean. With API 89
+  the NRST capacitor, blocked in line by the supply bank, hangs across its
+  pin instead of falling back to labels, so all support parts are wired.
 - **Native part reuse and design review (2026-12-13, API 77)** —
   [Reuse devices from an open project](mcp-design.md#reuse-devices-embedded-in-a-native-project)
   in an empty workspace, including shared dependencies and referenced STEP

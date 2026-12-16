@@ -262,6 +262,9 @@ struct PinAnchor {
     /// Side of the wire for across parts (default down for horizontal pins,
     /// right for vertical pins). All anchors sharing a target use one side.
     side: Option<AnchorSide>,
+    /// Inferred by auto_layout: a single inline part may hang across instead.
+    #[serde(skip)]
+    flexible: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -2519,18 +2522,34 @@ fn place_anchors<'a>(
                     orientation,
                     group: placed_group.clone(),
                 };
-                let placed = match tx.run(attempt(orientation).with_pending(&pending)) {
-                    Err(foilfern_editor::Error::InvalidArgument(_))
-                        if matches!(orientation, AnchorOrientation::Across { .. })
-                            && sides.is_empty()
-                            && placed_group.is_empty() =>
+                let mut used = orientation;
+                let mut result = tx.run(attempt(orientation).with_pending(&pending));
+                if let Err(foilfern_editor::Error::InvalidArgument(_)) = &result {
+                    if matches!(orientation, AnchorOrientation::Across { .. })
+                        && sides.is_empty()
+                        && placed_group.is_empty()
                     {
                         side = (-side.0, -side.1);
-                        tx.run(attempt(AnchorOrientation::Across { side }).with_pending(&pending))
+                        used = AnchorOrientation::Across { side };
+                        result = tx.run(attempt(used).with_pending(&pending));
+                    } else if matches!(orientation, AnchorOrientation::Inline)
+                        && anchor.flexible
+                        && !several
+                    {
+                        // An inferred shunt can hang beside its pin when the
+                        // line beyond the pin is taken. Keep the inline error.
+                        for across in [side, (-side.0, -side.1)] {
+                            let alternative = AnchorOrientation::Across { side: across };
+                            let placed = tx.run(attempt(alternative).with_pending(&pending));
+                            if placed.is_ok() {
+                                used = alternative;
+                                result = placed;
+                                break;
+                            }
+                        }
                     }
-                    result => result,
                 }
-                .map_err(|error| {
+                let placed = result.map_err(|error| {
                     ToolError::invalid(format!(
                         "Anchor {}.{} at {target_ref}: {error}",
                         anchor.component, anchor.pin
@@ -2544,7 +2563,7 @@ fn place_anchors<'a>(
                 let mut change = json!({"field":"anchor_position","component":anchor.component,
                 "pin":anchor.pin,"target":target_ref,"position":views::point(placed.position),
                 "rotation":units::deg(placed.rotation),"distance_mm":placed.distance.to_mm(),
-                "orientation":match orientation {
+                "orientation":match used {
                     AnchorOrientation::Row { .. } => "row",
                     AnchorOrientation::Inline | AnchorOrientation::Series => "inline",
                     AnchorOrientation::Across { .. } => "across",

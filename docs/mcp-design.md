@@ -3121,7 +3121,11 @@ the layout again without it. Each part falls back at most once. Parts
 placed before it in a bank keep their wires. `auto_layout.labeled` lists
 each labeled part with `reason` `no_support_role` or `no_clear_anchor`,
 plus the placement error. A fallback adds a warning. `candidates`
-includes the trials of every pass. Other inference errors, such as a
+includes the trials of every pass. Since API 89 an inferred single inline
+part without room along its pin first hangs across the wire, on the
+default side and then the other, before it falls back to labels. The
+diff reports the orientation used. Explicit anchors keep their requested
+orientation. Other inference errors, such as a
 branch with no path to the fixed part, still reject the document.
 
 Before scoring a newly wired candidate, the planner can slide overlapping
