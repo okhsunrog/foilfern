@@ -317,10 +317,52 @@ def request_for(placement_path, *, retain_pours=False):
     }
 
 
+def section_path(traces, ends):
+    """Recover a pad-to-pad section by anchor identity on the saved board."""
+    edges, pads = {}, {}
+
+    def anchor(obj):
+        if "pad_uuid" in obj:
+            key = ("pad", obj["pad"], obj["pad_uuid"])
+            p = position(obj)
+            pads.setdefault((p.x, -p.y), set()).add(key)
+            return key
+        for kind in ("junction", "via"):
+            if kind in obj:
+                return kind, obj[kind]
+        raise ValueError(f"Unknown track endpoint {obj}")
+
+    for t in traces:
+        a, b = anchor(t["from"]), anchor(t["to"])
+        edges.setdefault(a, []).append((b, t))
+        edges.setdefault(b, []).append((a, t))
+    start, end = [pads.get((p["x"], p["y"]), set()) for p in ends]
+    require(len(start) == len(end) == 1, "Missing or ambiguous paired endpoint")
+    source, target = next(iter(start)), next(iter(end))
+    queue = [source]
+    parents = {source: None}
+    for node in queue:
+        for other, trace in edges[node]:
+            if other not in parents:
+                parents[other] = node, trace
+                queue.append(other)
+    require(source != target and target in parents, "Broken paired section")
+    path = []
+    holes = set()
+    while target != source:
+        target, trace = parents[target]
+        path.append(trace)
+        if target[0] == "via":
+            holes.add(target[1])
+    return path, holes
+
+
 def check_pairs(pairs, saved):
-    """Check all paired length claims against the reopened point-to-point tracks."""
+    """Verify whole pairs and any explicitly reported sections after reopening."""
     for pair in pairs:
-        geometry = pair.get("coupled")
+        section = pair.get("section")
+        require(not section or not pair.get("coupled"), "Mixed whole and partial pair")
+        geometry = section["geometry"] if section else pair.get("coupled")
         if not geometry:
             continue
         transitions = geometry.get("transitions", [])
@@ -343,7 +385,13 @@ def check_pairs(pairs, saved):
             expected_layers.add(end)
         lengths = []
         for index, net in enumerate(pair["nets"]):
-            holes = [position(v) for v in saved["vias"] if v["net"] == net]
+            traces = [t for t in saved["traces"] if t["net"] == net]
+            vias = [v for v in saved["vias"] if v["net"] == net]
+            if section:
+                traces, selected = section_path(traces, section["ends_nm"][index])
+                vias = [v for v in vias if v["uuid"] in selected]
+                require(len(vias) == len(selected), "Missing paired via on section")
+            holes = [position(v) for v in vias]
             claimed = [t["centers_nm"][index] for t in transitions]
             require(
                 Counter((p.x, -p.y) for p in holes)
@@ -354,9 +402,7 @@ def check_pairs(pairs, saved):
             taps = Counter()
             length = 0
             layers = set()
-            for trace in saved["traces"]:
-                if trace["net"] != net:
-                    continue
+            for trace in traces:
                 layers.add(trace["layer"])
                 a, b = position(trace["from"]), position(trace["to"])
                 if claimed:

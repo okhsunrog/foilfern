@@ -241,6 +241,11 @@ pub struct PairTransition {
 /// launches. Lengths refer to the full tracks including both launches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairedRoute {
+    /// Original requests identifying exactly these two trunks on readback.
+    pub requests: [usize; 2],
+    /// Present only on multi-terminal chains. Other branches are not
+    /// included in the lengths or layer-change evidence.
+    pub section_ends: Option<[[Point; 2]; 2]>,
     /// True for a successful coupled graph search around obstacles.
     pub detour: bool,
     pub nets: [NetId; 2],

@@ -107,6 +107,15 @@ pub struct RoutingPairResult {
     pub gap_nm: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coupled: Option<CoupledGeometry>,
+    /// For multi-terminal chains, only the selected inter-package path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<Box<CoupledSection>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CoupledSection {
+    pub ends_nm: [[Point; 2]; 2],
+    pub geometry: CoupledGeometry,
 }
 
 /// Through-via centers follow the request's net order. Layer changes
@@ -642,27 +651,33 @@ impl Autoroute {
             .iter()
             .map(|request| {
                 let nets = request.nets.map(|id| id.0);
-                let coupled = result
-                    .paired
-                    .iter()
-                    .find(|pair| pair.nets == nets)
-                    .map(|pair| CoupledGeometry {
-                        layer: pair.layer,
-                        via_centers_nm: pair.via_centers,
-                        transitions: pair
-                            .transitions
-                            .iter()
-                            .map(|change| CoupledTransition {
-                                layers: change.layers,
-                                centers_nm: change.centers,
-                            })
-                            .collect(),
-                        detour: pair.detour,
-                        lengths_nm: pair.lengths_nm,
-                        skew_nm: pair.lengths_nm[0].abs_diff(pair.lengths_nm[1]),
-                        trunk_nm: pair.trunk_nm,
+                let matched = result.paired.iter().find(|pair| pair.nets == nets);
+                let mut coupled = matched.map(|pair| CoupledGeometry {
+                    layer: pair.layer,
+                    via_centers_nm: pair.via_centers,
+                    transitions: pair
+                        .transitions
+                        .iter()
+                        .map(|change| CoupledTransition {
+                            layers: change.layers,
+                            centers_nm: change.centers,
+                        })
+                        .collect(),
+                    detour: pair.detour,
+                    lengths_nm: pair.lengths_nm,
+                    skew_nm: pair.lengths_nm[0].abs_diff(pair.lengths_nm[1]),
+                    trunk_nm: pair.trunk_nm,
+                });
+                let section = matched
+                    .and_then(|pair| pair.section_ends)
+                    .and_then(|ends_nm| {
+                        Some(Box::new(CoupledSection {
+                            ends_nm,
+                            geometry: coupled.take()?,
+                        }))
                     });
                 RoutingPairResult {
+                    section,
                     nets: request.nets.map(|id| resolve::net_name(p, Some(id))),
                     gap_nm: request.gap.to_nm(),
                     coupled,

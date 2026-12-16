@@ -107,6 +107,50 @@ fn diagonal_corner_offset_keeps_the_requested_perpendicular_pitch() {
 }
 
 #[test]
+fn dominant_sections_stay_distinct_from_unpaired_straps_and_forks() {
+    let mut p = pair_board(0);
+    for (i, y) in [(0, 5), (3, 6)] {
+        let t = p.terminals[i].clone();
+        let position = pt(1, y);
+        let id = p.add_terminal(Terminal {
+            position,
+            shape: Shape::rect(position, Length::new(700_000), Length::new(400_000)),
+            ..t
+        });
+        p.pad_terminals.insert(id);
+        p.connect(id, TerminalId(i));
+    }
+    let trial = crate::route(&p).unwrap();
+    assert!(trial.is_complete(), "{trial:?}");
+    let pair = &trial.paired[0];
+    assert_eq!(pair.requests, [0, 1]);
+    let ends = pair.section_ends.unwrap();
+    for (lane, request) in pair.requests.into_iter().enumerate() {
+        let path = trial.routes.iter().find(|r| r.request == request).unwrap();
+        assert_eq!(
+            ends[lane],
+            [path.segments[0].start, path.segments.last().unwrap().end]
+        );
+        assert_eq!(
+            pair.lengths_nm[lane],
+            path.segments
+                .iter()
+                .map(|s| (s.end - s.start).length().to_nm())
+                .sum::<i64>()
+        );
+    }
+    let fork = pt(3, 3);
+    let branch = p.add_terminal(Terminal {
+        position: fork,
+        shape: Shape::rect(fork, Length::new(700_000), Length::new(400_000)),
+        ..p.terminals[0].clone()
+    });
+    p.pad_terminals.insert(branch);
+    p.connect(TerminalId(0), branch);
+    assert!(crate::route(&p).unwrap().paired.is_empty());
+}
+
+#[test]
 fn unmatched_requests_never_leave_half_a_pair() {
     for scenario in 0..7 {
         let mut p = pair_board(0);

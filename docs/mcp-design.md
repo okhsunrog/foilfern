@@ -1659,7 +1659,15 @@ must be selected, each at most once. The gap in mm applies to the
 parallel trunk between the launches. Normal clearances still apply
 at the pads. Use the same priority tier for both nets.
 
-The router tries two-pad, equal-width pairs in the supplied order.
+The router tries equal-width pairs in the supplied order. On fresh
+multi-pad chains such as USB with an ESD package it can also pair the
+longest connection on each lane when both spans stand out and their
+ends align. The remaining straps use ordinary routing. This reports
+`section.ends_nm` (two pad centers per net) and `section.geometry`.
+A section never populates `coupled` or satisfies a whole-pair target.
+Forks, ambiguous spans and existing trace networks fall back to ordinary
+routing. The KiCad replay verifies section lengths by walking the saved
+trace anchors.
 It first checks shared turns, launch length adjustments and coordinated
 through vias at opposite pad rows. For pairs left over, weighted A*
 moves both traces together. The search tracks direction and layer,

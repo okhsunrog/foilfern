@@ -2367,9 +2367,9 @@ impl<'p> Router<'p> {
             .pairs
             .into_iter()
             .filter(|pair| {
-                pair.nets
-                    .iter()
-                    .all(|id| routes.iter().any(|r| r.net == *id))
+                pair.nets.iter().zip(pair.requests).all(|(id, request)| {
+                    routes.iter().any(|r| r.net == *id && r.request == request)
+                })
             })
             .collect();
         RoutingResult {

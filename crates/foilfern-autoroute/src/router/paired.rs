@@ -386,31 +386,74 @@ impl Router<'_> {
 
     /// Only single, complete pad-to-pad spans qualify. A branch of a
     /// larger net must never be reported as a matched electrical path.
+    /// On a fresh chain (e.g. connector, ESD package, termination)
+    /// select the one long inter-package connection, keeping local
+    /// straps as ordinary requests. Ambiguous forks and prewired nets
+    /// are left to independent routing.
     fn pair_wire(&self, net: crate::NetId) -> Option<usize> {
-        let mut wires = self
+        let mut incident = std::collections::BTreeMap::<usize, usize>::new();
+        let mut choices = Vec::new();
+        for (i, w) in self
             .wires
             .iter()
             .enumerate()
-            .filter(|(_, w)| self.nets[w.net as usize] == net);
-        let (i, w) = wires.next()?;
-        if wires.next().is_some()
-            || self.is_connected(i)
-            || self.net_region(w.net).is_some()
-            || self.wire_route[i].is_some()
-            || ![w.a, w.b]
-                .into_iter()
-                .all(|t| self.problem.pad_terminals.contains(&TerminalId(t)))
-            || self
-                .problem
-                .terminals
-                .iter()
-                .filter(|t| t.net == net)
-                .count()
-                != 2
+            .filter(|(_, w)| self.nets[w.net as usize] == net)
+        {
+            if self.is_connected(i)
+                || self.net_region(w.net).is_some()
+                || self.wire_route[i].is_some()
+            {
+                return None;
+            }
+            for t in [w.a, w.b] {
+                if !self.problem.pad_terminals.contains(&TerminalId(t)) {
+                    return None;
+                }
+                let degree = incident.entry(t).or_default();
+                *degree += 1;
+                if *degree > 2 {
+                    return None;
+                }
+            }
+            let at = |idx: usize| P::from(self.problem.terminals[idx].position);
+            choices.push((distance(at(w.a), at(w.b)), i));
+        }
+        let total = self
+            .problem
+            .terminals
+            .iter()
+            .filter(|t| t.net == net)
+            .count();
+        if total != incident.len() || total != choices.len() + 1 {
+            return None;
+        }
+        choices.sort_unstable_by(|a, b| b.cmp(a));
+        let &(length, index) = choices.first()?;
+        if choices
+            .get(1)
+            .is_some_and(|(next, _)| length < next.saturating_mul(2))
         {
             return None;
         }
-        Some(i)
+        Some(index)
+    }
+
+    fn multipoint_pair(&self, wires: [Wire; 2]) -> bool {
+        wires.iter().any(|w| {
+            self.wires
+                .iter()
+                .filter(|v| w.net == v.net)
+                .nth(1)
+                .is_some()
+        })
+    }
+
+    fn aligned_sections(&self, [p, n]: [Wire; 2]) -> bool {
+        let at = |idx: usize| P::from(self.problem.terminals[idx].position);
+        let limit = distance(at(p.a), at(p.b)).min(distance(at(n.a), at(n.b))) / 3;
+        [[n.a, n.b], [n.b, n.a]]
+            .into_iter()
+            .any(|[a, b]| distance(at(a), at(p.a)) <= limit && distance(at(b), at(p.b)) <= limit)
     }
 
     pub(super) fn seed_pairs(
@@ -433,6 +476,7 @@ impl Router<'_> {
             };
             let wires = [self.wires[i], self.wires[j]];
             if i == j
+                || (self.multipoint_pair(wires) && !self.aligned_sections(wires))
                 || wires
                     .iter()
                     .any(|wire| self.is_critical(wire.net) != critical)
@@ -549,7 +593,12 @@ impl Router<'_> {
             );
             self.rip_count[k] = self.problem.rules.max_rip_ups;
         }
+        let wires = keys.map(|i| self.wires[i]);
         self.pairs.push(PairedRoute {
+            requests: wires.map(|w| w.request),
+            section_ends: self
+                .multipoint_pair(wires)
+                .then(|| wires.map(|w| [w.a, w.b].map(|i| self.problem.terminals[i].position))),
             detour,
             nets: pair.nets,
             layer,

@@ -675,6 +675,77 @@ fn paired_layer_changes_preserve_via_centers_in_net_order_on_reopen() {
 }
 
 #[test]
+fn multipoint_pairs_report_only_the_main_section_on_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("chain.kicad_pcb");
+    let mut source = pair_source("F", 8);
+    source.pop();
+    source.push_str(
+        r#"
+        (footprint "Test:J" (layer "F.Cu") (at 1.2 5) (attr smd)
+        (property "Reference" "J3" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" smd rect (at 0 0) (size 0.6 0.4) (layers "F.Cu" "F.Mask") (net "D+"))
+        (pad "2" smd rect (at 0 1) (size 0.6 0.4) (layers "F.Cu" "F.Mask") (net "D-"))))"#,
+    );
+    fs::write(&pcb, source).unwrap();
+    let (mut session, path) = create(
+        dir.path(),
+        "chain",
+        json!({"kicad_board":pcb,"kicad_routing":"placement"}),
+    )
+    .unwrap();
+    let trial = routing::routing_prepare(
+        &mut session,
+        serde_json::from_value(json!({
+            "pair_preferences":[{"nets":["D+","D-"],"gap":0.35}],"trace_width":0.25
+        }))
+        .unwrap(),
+    )
+    .unwrap()
+    .result;
+    let pair = &trial["routing"]["pair_results"][0];
+    assert!(pair.get("coupled").is_none());
+    let section = &pair["section"];
+    assert_eq!(section["geometry"]["skew_nm"], 0, "{trial}");
+    assert_eq!(section["ends_nm"].as_array().unwrap().len(), 2);
+    assert_eq!(trial["validation"]["after"]["unrouted"], 0);
+    routing::routing_apply(
+        &mut session,
+        serde_json::from_value(json!({"candidate":trial["candidate"]})).unwrap(),
+    )
+    .unwrap();
+    reopen(&mut session, path);
+    let b = board(&session);
+    assert_eq!(b["air_wires"], json!([]));
+    let coord = |p: &Value, k: &str| (p["position"][k].as_f64().unwrap() * 1e6).round() as i64;
+    for (lane, name) in ["D+", "D-"].into_iter().enumerate() {
+        let mut length = 0;
+        let mut strap = false;
+        for t in b["traces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["net"] == name)
+        {
+            let a = &t["from"];
+            let b = &t["to"];
+            if [a, b]
+                .iter()
+                .any(|e| e["pad"].as_str().is_some_and(|s| s.starts_with("J3.")))
+            {
+                strap = true;
+                continue;
+            }
+            let dx = coord(a, "x") - coord(b, "x");
+            let dy = coord(a, "y") - coord(b, "y");
+            length += (dx * dx + dy * dy).isqrt();
+        }
+        assert!(strap);
+        assert_eq!(section["geometry"]["lengths_nm"][lane], length);
+    }
+}
+
+#[test]
 fn paired_preferences_report_fallback_and_replay_both_matched_paths() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("pair.kicad_pcb");
