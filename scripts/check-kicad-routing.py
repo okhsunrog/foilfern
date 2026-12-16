@@ -304,6 +304,9 @@ def retain_arrays(source, placement_path, imported):
         board.Delete(track)
     require(not +expected, "Thermal import changed or invented a source via")
     pcb.SaveBoard(str(placement_path), board)
+    # pcbnew can migrate a sibling .kicad_pro while saving this board.
+    # Replay under the exact input rules, including project metadata.
+    copy_rules(source, placement_path)
     measure(placement_path, copper(board.GetTracks()))
     return retained
 
