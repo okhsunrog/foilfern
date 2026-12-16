@@ -120,7 +120,7 @@ def read_drills(file):
             raise ValueError(f"Unsupported drill path in {file.name}")
 
 
-def artwork(files, board):
+def artwork(files, board, *, kicad_export=False):
     """Match X2 file functions, independent of user-defined filename suffixes."""
     count = board["copper_layers"]
     copper = {}
@@ -128,6 +128,7 @@ def artwork(files, board):
     surfaces = {}
     hashes = {}
     plated = False
+    projects = set()
     for file in sorted(files):
         raw = file.read_bytes()
         hashes[file.name] = hashlib.sha256(raw).hexdigest()
@@ -138,8 +139,32 @@ def artwork(files, board):
             require(len(matches) == 1, f"Missing or ambiguous TF.{name} in {file.name}")
             return matches[0].split(",")
 
-        require(board["uuid"] in attribute("ProjectId"), f"Wrong board in {file.name}")
         function, *fields = attribute("FileFunction")
+        if kicad_export:
+            # Only for files created in this process. KiCad uses the
+            # basename for its project ID and omits the ID from drills.
+            require(file.name.startswith("check-"), "Unexpected KiCad plot name")
+            require(
+                attribute("GenerationSoftware")[0].lower() == "kicad",
+                "Expected KiCad plot",
+            )
+            if file.suffix == ".gbr":
+                pid = attribute("ProjectId")
+                require(
+                    pid[0] == "check" and attribute("SameCoordinates") == ["Original"],
+                    "Unexpected KiCad board or origin",
+                )
+                projects.add(tuple(pid))
+                require(len(projects) == 1, "Mixed KiCad plot sets")
+            else:
+                require(
+                    file.suffix == ".drl" and function in {"Plated", "NonPlated"},
+                    "Unexpected KiCad drill file",
+                )
+        else:
+            require(
+                board["uuid"] in attribute("ProjectId"), f"Wrong board in {file.name}"
+            )
         if function == "Copper":
             require(attribute("FilePolarity") == ["Positive"], "Negative copper file")
             require(re.fullmatch("L[0-9]+", fields[0]), "Missing copper layer number")
@@ -327,7 +352,7 @@ class Connectivity:
         return groups
 
 
-def check(board, files):
+def check(board, files, *, contacts=None, kicad_export=False):
     sites = [
         (pad, device["side"] == "bottom")
         for device in board["devices"]
@@ -342,7 +367,7 @@ def check(board, files):
         ),
         "Unsupported pad side or missing plated hole",
     )
-    copper, holes, surfaces, hashes = artwork(files, board)
+    copper, holes, surfaces, hashes = artwork(files, board, kicad_export=kicad_export)
     matches, pad_holes = match_drills(board, holes, sites)
     graph = Connectivity(copper, holes)
     groups = collections.defaultdict(list)
@@ -402,13 +427,18 @@ def check(board, files):
     for (kind, side), image in sorted(surfaces.items()):
         n = 1 if side == "Top" else board["copper_layers"]
         sh.prepare(image)
-        surface_counts[kind + "_" + side] = sum(
-            h.start <= n <= h.end
-            and image.intersects(graph.holes[i])
-            and image.intersection(graph.holes[i]).area > 0
+        affected = {
+            i
             for i, h in enumerate(holes)
             if i in matches
-        )
+            and h.start <= n <= h.end
+            and image.intersects(graph.holes[i])
+            and image.intersection(graph.holes[i]).area > 0
+        }
+        label = kind + "_" + side
+        surface_counts[label] = len(affected)
+        if contacts is not None:
+            contacts[label] = {matches[i]["uuid"] for i in affected}
     return {
         "ok": not (opens or shorts or missing or graph.missing_barrels),
         "board": board["uuid"],
@@ -428,6 +458,95 @@ def check(board, files):
         "unassigned_area_mm2": sum(unassigned),
         "drill_contacts": surface_counts,
         "sha256": hashes,
+    }
+
+
+def kicad_plots(args, root, board):
+    """Export a new, private KiCad plot set with the sibling project rules."""
+    source = args.compare_kicad.resolve(strict=True)
+    require(source.suffix == ".kicad_pcb", "Provide a matching .kicad_pcb")
+    directory = root / "kicad"
+    directory.mkdir()
+    target = directory / "check.kicad_pcb"
+    for suffix in (".kicad_pcb", ".kicad_pro", ".kicad_dru"):
+        part = source.with_suffix(suffix)
+        if suffix == ".kicad_dru" and not part.exists():
+            continue
+        shutil.copyfile(part, target.with_suffix(suffix))
+    output = directory / "plots"
+    output.mkdir()
+    layers = [
+        "F.Cu",
+        *[f"In{i}.Cu" for i in range(1, board["copper_layers"] - 1)],
+        "B.Cu",
+        "F.Mask",
+        "B.Mask",
+        "F.Paste",
+        "B.Paste",
+    ]
+    cli = shutil.which(args.kicad_cli)
+    require(cli, "Missing kicad-cli")
+    cli = Path(cli).resolve(strict=True)
+
+    def invoke(*params):
+        job = subprocess.run(
+            [cli, *params],
+            check=False,
+            cwd=directory,
+            capture_output=True,
+            text=True,
+            timeout=420,
+        )
+        require(
+            not job.returncode,
+            job.stderr[-500:] or job.stdout[-500:] or "KiCad export failed",
+        )
+        return job.stdout.strip()
+
+    version = invoke("version")
+    require(version.startswith("10."), "Use KiCad 10 for plot comparison")
+    dest = ["--output", str(output) + os.sep, target.name]
+    invoke(
+        "pcb",
+        "export",
+        "gerbers",
+        "--no-protel-ext",
+        "--layers",
+        ",".join(layers),
+        "--precision",
+        "6",
+        "--check-zones",
+        *dest,
+    )
+    invoke(
+        "pcb",
+        "export",
+        "drill",
+        "--format",
+        "excellon",
+        "--excellon-separate-th",
+        "--excellon-units",
+        "mm",
+        "--excellon-oval-format",
+        "route",
+        *dest,
+    )
+    files = [f for f in output.iterdir() if f.suffix in {".gbr", ".drl"}]
+    return version, files
+
+
+def aperture_delta(native, reference):
+    """Count changes by matched via, including swaps at equal totals."""
+    expected = {kind + "_" + side for kind in ("Soldermask", "Paste") for side in SIDES}
+    require(set(native) == set(reference) == expected, "Missing a mask or paste face")
+    return {
+        label: {
+            "only_native": len(native[label] - reference[label]),
+            "only_kicad": len(reference[label] - native[label]),
+            "sample_vias": sorted(native[label] ^ reference[label])[:8],
+        }
+        for label in sorted(expected)
+        if native[label] != reference[label]
     }
 
 
@@ -504,13 +623,38 @@ def read_project(args, root):
             all(f.resolve().is_relative_to(layers) for f in files),
             "Unexpected output location",
         )
-    result = check(results[1], files)
+    compare = args.compare_kicad is not None
+    native = {} if compare else None
+    result = check(results[1], files, contacts=native)
+    if compare:
+        version, source_files = kicad_plots(args, root, results[1])
+        reference = {}
+        other = check(results[1], source_files, contacts=reference, kicad_export=True)
+        other.pop("board")
+        other["version"] = version
+        delta = aperture_delta(native, reference)
+        result["kicad"] = other
+        result["via_aperture_deltas"] = delta
+        result["ok"] = result["ok"] and other["ok"] and not delta
     result["build"] = results[0]["build"]
     return result
 
 
 def controls():
-    """An actual two-layer plot and drill file, then four independent faults."""
+    """An actual two-layer plot and drill file, plus negative controls."""
+    contacts = {
+        "Soldermask_Top": {"a"},
+        "Soldermask_Bot": set(),
+        "Paste_Top": set(),
+        "Paste_Bot": set(),
+    }
+    changed = {**contacts, "Soldermask_Top": {"b"}}
+    require(not aperture_delta(contacts, contacts), "Identical contacts differ")
+    swapped = aperture_delta(contacts, changed)["Soldermask_Top"]
+    require(
+        swapped["only_native"] == swapped["only_kicad"] == 1,
+        "Missed changed openings at equal counts",
+    )
     board = {
         "uuid": "00000000-0000-4000-8000-000000000001",
         "copper_layers": 2,
@@ -662,6 +806,7 @@ M30
             "round_for_slot",
             "wrong_slot_length",
             "wrong_slot_direction",
+            "swapped_mask_contacts",
         ],
     }
 
@@ -678,10 +823,20 @@ def main():
         type=Path,
         help="Inspect an existing flat .gbr/.drl directory instead of a fresh export",
     )
+    parser.add_argument(
+        "--compare-kicad",
+        type=Path,
+        metavar="BOARD.kicad_pcb",
+        help="Also generate independent KiCad plots, check connectivity and compare mask and paste drill contacts",
+    )
+    parser.add_argument("--kicad-cli", default=os.environ.get("KICAD_CLI", "kicad-cli"))
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
-        require(not args.project and not args.cam, "Self-test takes no board")
+        require(
+            not args.project and not args.cam and not args.compare_kicad,
+            "Self-test takes no board",
+        )
         result = controls()
     else:
         if not args.project:

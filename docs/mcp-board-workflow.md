@@ -361,6 +361,8 @@ reports new violations, opens, length and vias. By default this test
 removes copper pours and uses the Default class dimensions. Add
 `--retain-pours` to remove only tracks and vias, inherit net-class
 widths and check the new copper against the original refilled zones.
+Use `--reroute-thermal` to keep those pours and detect existing via arrays
+under SMD pads, with no pad selectors or routing request file.
 Use `--keep-pad-vias U1.33` to retain existing same-net through vias
 whose centers lie on that SMD pad. Repeat for other lands. This preserves
 the existing holes with no other tracks, uses native pad contacts and
@@ -379,6 +381,15 @@ The check matches plated pad drills and straight slots as well as vias.
 It checks each barrel against every layer in its span. Drill contacts
 with surface openings are reported separately for vias. Curved slots
 and multi-segment drill paths are outside the supported input.
+
+For a KiCad round trip use
+`uv run scripts/check-gerber.py PROJECT.lpp --compare-kicad BOARD.kicad_pcb`.
+Provide the matching routed PCB with its project file and KiCad 10 CLI.
+The check exports a fresh KiCad plot set in a temporary directory, verifies
+its connectivity against the same pad sites, and compares individual
+drill contacts with mask and paste on both faces. Equal counts can hide
+different exposed vias. A difference fails this check. Passing does not
+imply identical plane fills, aperture outlines or impedance.
 
 ## Review builtin routing before applying it
 
