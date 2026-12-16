@@ -1252,7 +1252,7 @@ fn retained_surface_pours_probe_only_enabled_thermal_contacts() {
         (gr_rect (start 0 0) (end 18 12) (layer "Edge.Cuts"))
         (zone (net "PWR") (layer "F.Cu") (connect_pads (clearance 0.25)) (min_thickness 0.2)
           (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))
-          (polygon (pts (xy 0 0) (xy 18 0) (xy 18 12) (xy 0 12))))
+          (polygon (pts (xy 0 0) (xy 12 0) (xy 12 12) (xy 0 12))))
         (zone (net "GND") (layer "B.Cu") (connect_pads yes (clearance 0.25)) (min_thickness 0.2)
           (polygon (pts (xy 0 0) (xy 18 0) (xy 18 12) (xy 0 12))))
         (footprint "Test:J" (layer "F.Cu") (at 4 5) (attr smd)

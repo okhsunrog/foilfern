@@ -420,13 +420,25 @@ impl Search {
         } else {
             None
         };
-        let surface_retry =
-            pours.opposite_surfaces() && adaptive::eligible(&options, request, board);
-        let relief = if surface_retry {
+        let surfaces =
+            board.copper_layers().len() == 2 && adaptive::eligible(&options, request, board);
+        let relief = if surfaces {
             relief::Plan::capture(project, board)?
         } else {
             None
         };
+        // A zone with large cutouts can still feed a row of SMD pads.
+        // Look for those actual contacts on the face opposite the broad
+        // pour. Do not treat its cutouts as usable routing area.
+        let surface_retry = surfaces
+            && (pours.opposite_surfaces()
+                || pours.prefer.is_some_and(|layer| {
+                    pours.large.get(&layer).is_some_and(|&net| {
+                        relief
+                            .as_ref()
+                            .is_some_and(|plan| plan.feeds_opposite_face(layer, net))
+                    })
+                }));
         Ok(Self {
             options,
             surface_retry,

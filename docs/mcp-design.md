@@ -1542,12 +1542,14 @@ a track width, subject to clearance. Analytic alignment is tried first.
 An inferred pair is a preference. Confirm the saved geometry in
 `pair_results`, including any partial or independent solutions.
 
-For an unwired two-layer board with different board-sized pours on its
-faces, a failed first trial can trigger a longest-first retry at the
-original pitch with negotiated displacement. It uses the existing trial
+On an unwired two-layer board, a failed first trial can trigger a
+longest-first retry at the original pitch with negotiated displacement.
+This requires a board-sized pour and a different net on the other face,
+either in a second broad pour or feeding verified thermal contacts. It uses the existing trial
 budget. The attempt records `negotiated` and the effective pitch and costs.
 
-With an enabled KiCad `min_resolved_spokes` of two to four, these trials
+With an enabled KiCad `min_resolved_spokes` of two to four, adaptive
+two-layer trials
 can also report `thermal_relief`. The check samples the actual filled
 copper in four directions across the thermal gap of rectangular SMD lands.
 It compares previously supported lands without explicit tracks, excluding

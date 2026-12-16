@@ -197,6 +197,10 @@ impl Plan {
         Ok((!sites.is_empty()).then_some(Self { minimum, sites }))
     }
 
+    pub(super) fn feeds_opposite_face(&self, layer: Layer, net: NetSignalId) -> bool {
+        self.sites.iter().any(|s| s.layer != layer && s.net != net)
+    }
+
     fn measure(&self, board: &Board) -> Vec<u8> {
         let mut pours = BTreeMap::new();
         self.sites
@@ -356,6 +360,9 @@ mod tests {
             minimum: 2,
             sites: vec![s],
         };
+        assert!(!plan.feeds_opposite_face(Layer::TOP_COPPER, NetSignalId(Uuid::new_random())));
+        assert!(!plan.feeds_opposite_face(Layer::BOT_COPPER, plan.sites[0].net));
+        assert!(plan.feeds_opposite_face(Layer::BOT_COPPER, NetSignalId(Uuid::new_random())));
         assert!(plan.risks(&[0b1001]).is_empty());
         assert_eq!(plan.risks(&[0b1000]), BTreeSet::from([0]));
     }
