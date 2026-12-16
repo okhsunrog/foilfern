@@ -28,17 +28,35 @@ fn peripheral(key: &str, root: &str, part: &super::NewComponent) -> bool {
     if key == root {
         return false;
     }
+    // Several pads on one net (a four-pin switch, a regulator enable tied
+    // to its input) are one connection of the part.
     let local: BTreeSet<_> = part
         .connections
         .values()
         .filter(|net| *net != "GND")
         .collect();
-    let signals = part
-        .connections
-        .values()
-        .filter(|net| *net != "GND")
-        .count();
-    local.is_empty() || local.len() > 2 || signals != local.len()
+    local.is_empty() || local.len() > 2
+}
+
+/// Why a part is drawn with labeled stubs instead of local wiring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Labeled {
+    /// Not a shunt or series part, such as a connector.
+    NoSupportRole,
+    /// Its nets reach the fixed part only through labeled parts.
+    NoPath,
+    /// A series part on a net another series part already uses.
+    SharedSeriesNet,
+}
+
+impl Labeled {
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::NoSupportRole => "no_support_role",
+            Self::NoPath => "no_path",
+            Self::SharedSeriesNet => "shared_series_net",
+        }
+    }
 }
 
 fn anchor(component: &str, pin: &str, target: &str, orientation: AnchorStyle) -> PinAnchor {
@@ -84,7 +102,7 @@ fn reversals(n: usize) -> Vec<Vec<usize>> {
 pub(super) fn infer(
     doc: &mut DesignDocument,
     labeled: &BTreeSet<String>,
-) -> ToolResult<(impl Iterator<Item = Plan> + use<>, Vec<String>)> {
+) -> ToolResult<(impl Iterator<Item = Plan> + use<>, Vec<(String, Labeled)>)> {
     if doc.schematic.is_none()
         || doc.board_layout.is_some()
         || doc.block.is_some()
@@ -127,8 +145,19 @@ pub(super) fn infer(
         .iter()
         .filter(|(key, _)| !peripherals.contains(key) && !labeled.contains(*key))
     {
-        let mut local = Vec::new();
+        let mut local: Vec<(&String, &String)> = Vec::new();
         for (pin, net) in &part.connections {
+            // The fixed part keeps every pin. A support part joins each net
+            // through its first pad on it; the others get labeled stubs.
+            if key != root
+                && (local.iter().any(|(_, n)| *n == net)
+                    || (net == "GND"
+                        && nets.get(net.as_str()).is_some_and(|pins| {
+                            pins.iter().any(|p| p.starts_with(&format!("{key}.")))
+                        })))
+            {
+                continue;
+            }
             nets.entry(net).or_default().push(format!("{key}.{pin}"));
             if net != "GND" {
                 local.push((pin, net));
@@ -159,11 +188,50 @@ pub(super) fn infer(
     // A series part is not automatically a valid attachment point
     // for other parts on a shared IC rail. An isolated two-ended
     // branch with one load at either fixed pin (a crystal) is distinct.
-    let mut used_by_bridge = BTreeSet::new();
     let mut targets = root_pins.clone();
     // Independent series branches share only the fixed component and GND.
     // Prefer the less populated net (e.g. the switch node, not feedback)
     // without changing single-part tie order.
+    // A part between two nets of the fixed part (a pull-up, a boot switch)
+    // hangs at the less populated signal pin; its rail end keeps a label.
+    // An isolated two-ended branch with one load at either end stays a
+    // series part (see loaded_pair below).
+    let mut rail_pins = BTreeSet::new();
+    let loaded = |net: &str| {
+        root_counts.get(net) == Some(&1)
+            && nets[net].len() == 3
+            && leaves.iter().filter(|(_, _, n)| *n == net).count() == 1
+    };
+    let (ties, bridges): (Vec<_>, Vec<_>) = bridges.into_iter().partition(|(_, pins)| {
+        pins.iter()
+            .all(|(_, net)| root_pins.contains_key(net.as_str()))
+            && !pins.iter().all(|(_, net)| loaded(net))
+    });
+    for (key, pins) in ties {
+        let weight = |net: &str| (nets[net].len(), root_counts[net], net.to_owned());
+        let [signal, rail] = if weight(pins[1].1) < weight(pins[0].1) {
+            [pins[1], pins[0]]
+        } else {
+            pins
+        };
+        rail_pins.insert(format!("{key}.{}", rail.0));
+        leaves.push((key, signal.0, signal.1));
+    }
+    // The first series part on a net, in key order, keeps it. A later
+    // one keeps labels; its own branches follow as stranded parts.
+    let mut claimed = BTreeSet::new();
+    let mut shared = Vec::new();
+    let bridges: Vec<_> = bridges
+        .into_iter()
+        .filter(|(key, pins)| {
+            if pins.iter().any(|(_, net)| claimed.contains(net.as_str())) {
+                shared.push((*key).clone());
+                return false;
+            }
+            claimed.extend(pins.iter().map(|(_, net)| net.as_str()));
+            true
+        })
+        .collect();
     let multiple = bridges.len() > 1;
     let mut primary = Vec::new();
     let mut alternate = Vec::new();
@@ -181,19 +249,8 @@ pub(super) fn infer(
                     && nets[net.as_str()].len() == 3
                     && leaves.iter().filter(|(_, _, n)| *n == *net).count() == 1
             });
-        if between_root_pins && !loaded_pair {
-            return Err(ToolError::invalid(format!(
-                "{key} spans two fixed nets {} and {} on {root}. Use explicit anchors and wire_groups, or position all parts and use schematic_tidy.",
-                pins[0].1, pins[1].1
-            )));
-        }
         let mut choices = Vec::new();
         for (pin, net) in pins {
-            if !used_by_bridge.insert(net.as_str()) {
-                return Err(ToolError::invalid(format!(
-                    "Series parts share {net} at {key}. Use explicit anchors and wire_groups."
-                )));
-            }
             if let Some(target) = root_pins.get(net.as_str()) {
                 choices.push(anchor(
                     key,
@@ -221,11 +278,28 @@ pub(super) fn infer(
             alternate.push((primary.len() - 1, other));
         }
     }
+    // Nets that labeled parts carry. A branch that reaches the fixed part
+    // only through them is labeled as well instead of failing the page.
+    let labeled_nets: BTreeSet<&str> = peripherals
+        .iter()
+        .chain(labeled)
+        .chain(&shared)
+        .flat_map(|key| parts[key].connections.values().map(String::as_str))
+        .filter(|net| *net != "GND")
+        .collect();
+    let mut stranded = Vec::new();
     let mut branches = Vec::new();
+    // Branches hanging from a labeled series part have no target either.
     for (key, pin, net) in leaves {
-        let target = targets.get(net.as_str()).ok_or_else(|| {
-            ToolError::invalid(format!("No path from {key}.{pin} on {net} to {root}."))
-        })?;
+        let Some(target) = targets.get(net.as_str()) else {
+            if labeled_nets.contains(net.as_str()) {
+                stranded.push(key.clone());
+                continue;
+            }
+            return Err(ToolError::invalid(format!(
+                "No path from {key}.{pin} on {net} to {root}."
+            )));
+        };
         let bank = nets[net.as_str()].len() > 2 && root_pins.contains_key(net.as_str());
         let series = root_pins.get(net.as_str()) != Some(target);
         let row = multiple && !series && nets[net.as_str()].len() == 2;
@@ -253,6 +327,8 @@ pub(super) fn infer(
     let peripheral_nets: BTreeSet<String> = peripherals
         .iter()
         .chain(labeled)
+        .chain(&stranded)
+        .chain(&shared)
         .flat_map(|key| parts[key].connections.values().cloned())
         .collect();
     for net in peripheral_nets {
@@ -264,6 +340,16 @@ pub(super) fn infer(
         if !doc.add_nets.iter().any(|name| name == net) {
             doc.add_nets.push(net.into());
         }
+        let pins: Vec<String> = pins
+            .into_iter()
+            .filter(|pin| {
+                !rail_pins.contains(pin)
+                    && !stranded.iter().chain(&shared).any(|key| {
+                        pin.strip_prefix(key.as_str())
+                            .is_some_and(|r| r.starts_with('.'))
+                    })
+            })
+            .collect();
         // Direct connections and banks are drawn by the anchors themselves.
         // Feedback and branches on series parts need a single routed group.
         if net != "GND"
@@ -329,7 +415,17 @@ pub(super) fn infer(
             });
             std::iter::once(first).chain(second)
         });
-    Ok((plans, peripherals))
+    let labeled = peripherals
+        .into_iter()
+        .map(|key| (key, Labeled::NoSupportRole))
+        .chain(stranded.into_iter().map(|key| (key, Labeled::NoPath)))
+        .chain(
+            shared
+                .into_iter()
+                .map(|key| (key, Labeled::SharedSeriesNet)),
+        )
+        .collect();
+    Ok((plans, labeled))
 }
 
 /// Sort direct shunts by physical pin order, independently of document
@@ -435,15 +531,55 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_across_two_fixed_nets_needs_explicit_intent() {
+    fn a_switch_across_two_fixed_nets_hangs_at_the_signal_pin() {
         let mut doc = topology(
             serde_json::json!({"1":"VCC","2":"BOOT","3":"VCC"}),
             serde_json::json!({"1":"VCC","2":"BOOT"}),
         );
-        let error = infer(&mut doc, &BTreeSet::new()).err().unwrap();
-        for token in ["link", "VCC", "BOOT", "explicit"] {
-            assert!(error.message.contains(token));
-        }
+        let (mut plans, labeled) = infer(&mut doc, &BTreeSet::new()).unwrap();
+        assert!(labeled.is_empty());
+        let plan = plans.next().unwrap();
+        let link = plan.anchors.iter().find(|a| a.component == "link").unwrap();
+        assert_eq!((link.pin.as_str(), link.target.as_str()), ("2", "ic.2"));
+        // The rail end keeps its own label instead of a wire to the IC rail.
+        let vcc = doc.wire_groups.iter().find(|g| g.net == "VCC").unwrap();
+        assert!(!vcc.pins.as_ref().unwrap().contains(&"link.1".to_owned()));
+    }
+
+    #[test]
+    fn duplicate_pads_count_once_and_stranded_branches_are_labeled() {
+        // A four-pin switch with two pads on each net is a GND shunt.
+        let mut doc = topology(
+            serde_json::json!({"1":"VCC","2":"RST"}),
+            serde_json::json!({"1":"RST","2":"RST","3":"GND","4":"GND"}),
+        );
+        let (mut plans, labeled) = infer(&mut doc, &BTreeSet::new()).unwrap();
+        assert!(labeled.is_empty());
+        let plan = plans.next().unwrap();
+        assert!(
+            plan.anchors
+                .iter()
+                .any(|a| a.component == "link" && a.target == "ic.2")
+        );
+
+        // A pull-up on a connector-only net has no path to the IC.
+        let mut doc = topology(
+            serde_json::json!({"1":"VCC","2":"OUT"}),
+            serde_json::json!({"1":"SENSE","2":"GND"}),
+        );
+        doc.add_components.insert(
+            "header".into(),
+            serde_json::from_value(serde_json::json!({
+                "designator":"J1","value":"pins","connections":{"1":"SENSE","2":"VCC","3":"OUT"}
+            }))
+            .unwrap(),
+        );
+        let (_, labeled) = infer(&mut doc, &BTreeSet::new()).unwrap();
+        assert!(
+            labeled.contains(&("link".to_owned(), Labeled::NoPath)),
+            "{labeled:?}"
+        );
+        assert!(doc.add_nets.contains(&"SENSE".to_owned()));
     }
 
     #[test]
@@ -484,7 +620,7 @@ mod tests {
             .unwrap(),
         );
         let (mut plans, labeled) = infer(&mut doc, &BTreeSet::new()).unwrap();
-        assert_eq!(labeled, ["header"]);
+        assert_eq!(labeled, [("header".to_owned(), Labeled::NoSupportRole)]);
         let plan = plans.next().unwrap();
         assert!(plan.anchors.iter().all(|a| a.component != "header"));
         assert!(

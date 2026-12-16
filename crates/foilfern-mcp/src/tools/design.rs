@@ -746,7 +746,7 @@ pub(crate) fn prepare(
         if let Some(mut result) = best {
             let labeled: Vec<_> = peripherals
                 .iter()
-                .map(|key| json!({"component":key,"reason":"no_support_role"}))
+                .map(|(key, why)| json!({"component":key,"reason":why.reason()}))
                 .chain(degraded.iter().map(|(key, message)| {
                     json!({"component":key,"reason":"no_clear_anchor","error":message})
                 }))
@@ -1169,7 +1169,12 @@ fn prepare_one(
             let anchored: BTreeSet<&str> =
                 doc.anchors.iter().map(|anchor| anchor.component.as_str()).collect();
             let mut created = BTreeSet::new();
-            for (key, spec) in &doc.add_components {
+            // Fixed symbols first, so automatic placement avoids them.
+            let (fixed, floating): (Vec<_>, Vec<_>) = doc
+                .add_components
+                .iter()
+                .partition(|(_, spec)| spec.position.is_some());
+            for (key, spec) in fixed.into_iter().chain(floating) {
                 checkpoint(Stage::Plan)?;
                 let (id, change) =
                     add_component(tx, page, key, spec, anchored.contains(key.as_str()))?;

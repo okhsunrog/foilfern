@@ -16,9 +16,9 @@ page and redraws its wiring.
 
 For one local IC circuit, try `"auto_layout":true` with only the IC fixed.
 Omit other positions, rotations, anchors, blocks and wire groups. Shunts
-on shared IC rails target the IC. A link between two fixed nets needs
-explicit intent unless each end has one load and one IC pin.
-Use explicit anchors for switches and ambiguous chains.
+on shared IC rails target the IC. A part between two IC nets, such as a
+pull-up or a boot switch, hangs at the less populated signal pin and
+labels its rail end. Use explicit anchors to choose a different end.
 Headers and other parts without a support role keep labeled stubs, so a
 one-IC board with connectors needs only the IC position and each part's
 `connections`. A support part without room beside its pin falls back to

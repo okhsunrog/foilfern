@@ -3125,7 +3125,23 @@ includes the trials of every pass. Since API 89 an inferred single inline
 part without room along its pin first hangs across the wire, on the
 default side and then the other, before it falls back to labels. The
 diff reports the orientation used. Explicit anchors keep their requested
-orientation. Other inference errors, such as a
+orientation.
+
+API 90 no longer rejects common support topologies. A two-net part
+between two nets of the fixed part, such as an I2C pull-up or a boot
+switch, hangs at the pin of the net with fewer pins on the page (then
+fewer fixed pins, then name order); its other end keeps a labeled stub
+and stays out of that net's inferred wire group. A crystal with one load
+at each end is still drawn as a series part. Several pads of a support
+part on one net count as one connection, so a four-pin tactile switch is
+a shunt and the extra pads get labeled stubs. When two series parts
+would share a net, the first in key order keeps the series role and the
+later one is labeled with `reason` `shared_series_net`. A branch that
+reaches the fixed part only through labeled parts (for example CC
+resistors on a connector-only net) is labeled with `no_path`; a branch
+with no connection to any other part still rejects the document. New
+parts with a position are created before automatically placed ones, so
+automatic placement avoids the fixed symbol. Other inference errors, such as a
 branch with no path to the fixed part, still reject the document.
 
 Before scoring a newly wired candidate, the planner can slide overlapping
