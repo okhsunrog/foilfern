@@ -3,8 +3,6 @@
 //! bends, a nearby pad blocks the preferred way out, or the pad is rotated.
 //! No upstream counterpart.
 
-use std::collections::BTreeSet;
-
 use foilfern_core::types::Length;
 
 use super::{Core, Ep, P, Router, Run, core_of, escape_elbows, is_octilinear, merge_collinear};
@@ -63,20 +61,7 @@ impl Router<'_> {
     /// after each change so later refinements must clear the new copper.
     /// No more searches can consult the raster after this point.
     pub(super) fn straighten_launches(&mut self, stop: &dyn Fn() -> bool) {
-        let attached: BTreeSet<_> = self
-            .routes
-            .iter()
-            .flatten()
-            .flat_map(|r| [r.start, r.end])
-            .filter_map(|ep| match ep {
-                Ep::Route {
-                    route,
-                    layer: Some(_),
-                    ..
-                } => Some(route),
-                _ => None,
-            })
-            .collect();
+        let attached = self.trace_parents();
         for id in 0..self.routes.len() {
             if stop() {
                 return;
@@ -116,12 +101,7 @@ impl Router<'_> {
                 }
             }
             if changed {
-                for item in route.items.drain(..) {
-                    self.items.remove(item);
-                }
-                for item in self.route_items(id, route.net, &route.runs, &route.vias) {
-                    route.items.push(self.items.insert(item));
-                }
+                self.reindex_route(id, &mut route);
             }
             self.routes[id] = Some(route);
         }
@@ -192,7 +172,7 @@ impl Router<'_> {
     }
 }
 
-fn turns_back(a: P, b: P, c: P) -> bool {
+pub(super) fn turns_back(a: P, b: P, c: P) -> bool {
     i128::from(b.x - a.x) * i128::from(c.x - b.x) + i128::from(b.y - a.y) * i128::from(c.y - b.y)
         < 0
 }

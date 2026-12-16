@@ -1820,6 +1820,34 @@ impl<'p> Router<'p> {
         result
     }
 
+    /// Trace taps cannot move, including taps into a different run of a route.
+    fn trace_parents(&self) -> BTreeSet<RouteId> {
+        self.routes
+            .iter()
+            .flatten()
+            .flat_map(|r| [r.start, r.end])
+            .filter_map(|ep| match ep {
+                Ep::Route {
+                    route,
+                    layer: Some(_),
+                    ..
+                } => Some(route),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Final refinements run after raster search. Make each new outline
+    /// visible to the exact checker before the next change.
+    fn reindex_route(&mut self, id: RouteId, route: &mut RouteState) {
+        for item in route.items.drain(..) {
+            self.items.remove(item);
+        }
+        for item in self.route_items(id, route.net, &route.runs, &route.vias) {
+            route.items.push(self.items.insert(item));
+        }
+    }
+
     fn route_items(&self, id: RouteId, net: u32, runs: &[Run], vias: &[P]) -> Vec<Item> {
         let r = self.rules;
         let clearance = self.items.clearance(net);
