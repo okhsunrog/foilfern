@@ -1167,6 +1167,12 @@ undo group), `mutation_schema`.
 
 ### Assembly artwork review
 
+Board previews resolve pending plane fills and their air wires on a
+detached board. `render` can therefore show the same connections as
+`board_get` immediately after opening a project or editing copper,
+without changing the project revision. `planes_rebuild` also refreshes
+the affected air wires in the session.
+
 `board_assembly_review` (API 82) is read-only. Pass `board` and an optional
 `expected_revision`, or a retained routing `candidate` to replay on a
 detached snapshot. A candidate implies its own board. Stale, discarded or

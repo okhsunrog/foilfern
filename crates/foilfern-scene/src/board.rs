@@ -279,6 +279,11 @@ impl BoardScene {
         scheme: &ColorScheme,
     ) -> Result<Self> {
         let b = project.board(board).ok_or(Error::BoardNotFound(board))?;
+        Ok(Self::from_board(project, b, side, scheme))
+    }
+
+    fn from_board(project: &Project, b: &Board, side: BoardSide, scheme: &ColorScheme) -> Self {
+        let board = b.id();
         let copper_layers = b.copper_layers();
         let layers = paint_order(&copper_layers, side);
         let mut scene = Self {
@@ -309,7 +314,7 @@ impl BoardScene {
         units.extend(b.derived().air_wires().keys().map(|n| Unit::AirWires(*n)));
         scene.rebuild_units(project, b, units);
         scene.apply_layers_visibility(b);
-        Ok(scene)
+        scene
     }
 
     /// Use the same printable value layers for before/after previews and
@@ -321,8 +326,10 @@ impl BoardScene {
         side: BoardSide,
         show_values: Option<bool>,
     ) -> Result<(Self, Vec<Layer>)> {
-        let b = project.board(board).ok_or(Error::BoardNotFound(board))?;
-        let mut scene = Self::build(project, board, side, &ColorScheme::BOARD_DARK)?;
+        let b = project
+            .board_for_preview(board)
+            .map_err(|error| Error::BoardPreview(Box::new(error)))?;
+        let mut scene = Self::from_board(project, &b, side, &ColorScheme::BOARD_DARK);
         let mut shown = Vec::new();
         for layer in [Layer::TOP_VALUES, Layer::BOT_VALUES] {
             let visible = show_values.unwrap_or_else(|| {

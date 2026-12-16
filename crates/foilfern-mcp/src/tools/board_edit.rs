@@ -1852,6 +1852,8 @@ pub fn planes_rebuild(session: &mut Session, args: BoardArgs) -> ToolResult<Tool
     let fragments = open
         .editor
         .update_derived_data(|p| p.rebuild_planes(board, None))??;
+    open.editor
+        .update_derived_data(|p| p.rebuild_air_wires(board).map_err(ToolError::from))??;
     let p = open.project();
     let planes: Vec<Value> = fragments
         .iter()

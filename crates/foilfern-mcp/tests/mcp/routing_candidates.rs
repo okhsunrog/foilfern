@@ -1273,6 +1273,69 @@ fn plane_crossing_session(dir: &Path) -> (Session, Vec<Value>) {
 }
 
 #[test]
+fn board_render_uses_the_same_refill_and_air_wires_as_board_get() {
+    use foilfern_mcp::tools::{layout, output};
+    let temp = tempfile::tempdir().unwrap();
+    let (mut session, _) = plane_crossing_session(temp.path());
+    let snapshot = |s: &Session| {
+        let p = s.project().unwrap().project();
+        let state = p.boards()[0].derived();
+        (
+            p.revision(),
+            state.dirty_plane_layers().clone(),
+            state.dirty_air_wire_nets().clone(),
+            state.all_air_wires().count(),
+            s.project().unwrap().editor.undo_stack().index(),
+        )
+    };
+    let render = |s: &Session| {
+        output::render(s, args(json!({"target":"board","width":740,"height":480})))
+            .unwrap()
+            .images
+            .remove(0)
+    };
+    let unwarmed = snapshot(&session);
+    let board = layout::board_get(&session, Default::default())
+        .unwrap()
+        .result;
+    let expected = board["air_wires"].as_array().unwrap().len();
+    assert_eq!(expected, 1);
+    let before = render(&session);
+    assert_eq!(snapshot(&session), unwarmed);
+    board_edit::planes_rebuild(&mut session, Default::default()).unwrap();
+    let filled = snapshot(&session);
+    assert_eq!(filled.3, expected);
+    assert!(filled.2.is_empty());
+    assert_eq!(filled.4, unwarmed.4);
+    assert_eq!(before, render(&session));
+    assert_eq!(snapshot(&session), filled);
+    // A trace on B cuts the A pour. A stale preview would keep showing
+    // the old air wire even though the number of open nets stays one.
+    let vias = board["vias"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["net"] == "B")
+        .collect::<Vec<_>>();
+    board_edit::trace_add(
+        &mut session,
+        args(json!({"from":vias[0]["uuid"],"to":vias[1]["uuid"],
+        "width":0.2,"layer":"bottom"})),
+    )
+    .unwrap();
+    let pending = snapshot(&session);
+    let check = layout::board_get(&session, Default::default())
+        .unwrap()
+        .result;
+    assert_eq!(check["air_wires"][0]["net"], "A");
+    let changed = render(&session);
+    assert_eq!(snapshot(&session), pending);
+    assert_ne!(before, changed);
+    board_edit::planes_rebuild(&mut session, Default::default()).unwrap();
+    assert_eq!(changed, render(&session));
+}
+
+#[test]
 fn refill_repairs_only_selected_plane_nets_in_the_same_undo_step() {
     let temp = tempfile::tempdir().unwrap();
     let (mut session, _) = plane_crossing_session(temp.path());

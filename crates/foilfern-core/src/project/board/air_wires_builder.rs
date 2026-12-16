@@ -248,6 +248,42 @@ impl<'a> BoardAirWiresBuilder<'a> {
 }
 
 impl Project {
+    /// Resolve planes and their dependent air wires together for a read-only
+    /// view. Reuse an up-to-date board. Otherwise copy only the board,
+    /// leaving the source revision, pending work and change journal intact.
+    pub fn board_for_preview(
+        &self,
+        id: BoardId,
+    ) -> super::BoardExportResult<std::borrow::Cow<'_, Board>> {
+        let board = self.board(id).ok_or(Error::NotFound {
+            kind: EntityKind::Board,
+            uuid: id.0,
+        })?;
+        let fills_dirty =
+            !board.planes().is_empty() && !board.derived().dirty_plane_layers().is_empty();
+        if !fills_dirty && board.derived().dirty_air_wire_nets().is_empty() {
+            return Ok(std::borrow::Cow::Borrowed(board));
+        }
+        let mut current = board.clone();
+        if fills_dirty && let Some(job) = self.plane_job(id, None)? {
+            let fill = job.run();
+            fill.check()?;
+            current.derived.plane_fragments = fill.planes;
+            current.derived.dirty_plane_layers.clear();
+        }
+        let builder = BoardAirWiresBuilder::new(&current, self.library(), self.circuit());
+        current.derived.air_wires = builder
+            .nets
+            .keys()
+            .filter_map(|&net| {
+                let wires = builder.build_air_wires(net);
+                (!wires.is_empty()).then_some((Some(net), wires))
+            })
+            .collect();
+        current.derived.dirty_air_wire_nets.clear();
+        Ok(std::borrow::Cow::Owned(current))
+    }
+
     /// Rebuilds the air wires of the nets scheduled for rebuild on a board
     /// (upstream `Board::triggerAirWiresRebuild()`); journals
     /// [`BoardChange::AirWires`] only for nets whose anchor/position data changed.

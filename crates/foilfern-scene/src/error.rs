@@ -12,6 +12,9 @@ pub enum Error {
     /// The project has no board with this ID.
     #[error("board {} does not exist", .0.0)]
     BoardNotFound(BoardId),
+    /// A preview could not rebuild the latest board copper.
+    #[error(transparent)]
+    BoardPreview(Box<foilfern_core::project::board::BoardExportError>),
     /// A model item could not be resolved (e.g. a missing library element).
     #[error(transparent)]
     Project(Box<foilfern_core::project::Error>),
