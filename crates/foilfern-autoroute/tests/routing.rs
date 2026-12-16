@@ -855,6 +855,48 @@ fn constrained_pad_escape_routes_before_a_shorter_crossing() {
 }
 
 #[test]
+fn pads_aligned_with_the_corridor_can_launch_from_either_side() {
+    for blocked in [false, true] {
+        let mut p = RoutingProblem::new(
+            rect_outline(7., 26.),
+            vec![Layer::TOP_COPPER],
+            RoutingRules::default(),
+        );
+        let nets = [net(1), net(2)];
+        for (i, n) in nets.into_iter().enumerate() {
+            let a = smd(&mut p, n, 3.6, 2. + i as f64 * 1.5, 0.5, 0.5);
+            let b = smd(&mut p, n, 3.6, 22. + i as f64 * 1.5, 0.5, 0.5);
+            p.pad_terminals.extend([a, b]);
+            p.connect(a, b);
+        }
+        let x = if blocked { 1.4 } else { 5.8 };
+        p.add_obstacle(Obstacle::keepout(
+            Shape::rect(pt(x, 5.), mm(2.8), mm(10.)),
+            LayerScope::All,
+        ));
+        p.add_obstacle(Obstacle::keepout(
+            Shape::rect(pt(7.2 - x, 21.), mm(2.8), mm(10.)),
+            LayerScope::All,
+        ));
+        p.pair_preferences.push(foilfern_autoroute::PairPreference {
+            nets,
+            gap: pos(0.25),
+        });
+        let r = route(&p).unwrap();
+        assert_clean(&p, &r);
+        assert!(r.is_complete(), "{r:?}");
+        assert_eq!(r.paired.len(), 1, "{r:?}");
+        let pair = &r.paired[0];
+        assert!(pair.trunk_nm > 14_000_000, "{pair:?}");
+        assert!(
+            pair.lengths_nm[0].abs_diff(pair.lengths_nm[1]) < 10_000,
+            "{pair:?}"
+        );
+        assert_eq!(r.vias().count(), 0);
+    }
+}
+
+#[test]
 fn staggered_pair_crosses_in_projection_only_on_opposite_layers() {
     for flip in [false, true] {
         let mut p = RoutingProblem::new(
