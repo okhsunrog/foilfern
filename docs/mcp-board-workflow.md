@@ -70,6 +70,10 @@ The check also reports KiCad connection-width warnings after refill.
 For tracks below `min_connection`, `narrow_copper` counts those entirely
 inside same-net pads separately. The polygon check uses outer trace
 bounds and inner pad bounds. A partial overlap counts as exposed.
+`wide_net_lengths` groups centerline lengths by actual width on nets
+whose assigned class prefers wider traces than Default. It skips competing
+width preferences and counts reduced segments completely inside pads
+separately. These lengths do not account for current through pours.
 
 All modes keep the board outline, supported keepouts, mask and paste
 polygons, layer count, thickness and supported rules. Standard through-hole

@@ -144,13 +144,36 @@ def verify(cli, path):
     return left, issues
 
 
-def narrow_copper(path):
-    """Distinguish a real neck from a native link entirely over pad copper."""
+def inside_pad_copper(trace, pads):
+    layer = trace.GetLayer()
+    area = pcb.SHAPE_POLY_SET()
+    # Subtract inscribed pad polygons from circumscribed track copper.
+    # Ambiguous edges must not be interpreted as fully covered.
+    trace.TransformShapeToPolygon(area, layer, 0, 500, pcb.ERROR_OUTSIDE)
+    require(not area.IsEmpty(), "Empty trace polygon in width check")
+    for pad in pads.get(trace.GetNetCode(), []):
+        if not pad.IsOnLayer(layer):
+            continue
+        body = pcb.SHAPE_POLY_SET()
+        pad.TransformShapeToPolygon(body, layer, 0, 500, pcb.ERROR_INSIDE)
+        area.BooleanSubtract(body)
+        if area.IsEmpty():
+            break
+    return area.IsEmpty()
+
+
+def width_report(path):
+    """Use KiCad's assigned classes and the saved trace cross sections."""
     pro = json.loads(path.with_suffix(".kicad_pro").read_text())
     rules = pro.get("board", {}).get("design_settings", {}).get("rules", {})
     minimum = rules.get("min_connection")
-    if not minimum or minimum <= 0:
-        return None
+    limit = pcb.FromMM(minimum) if minimum and minimum > 0 else 0
+    widths = {
+        item["name"]: pcb.FromMM(item["track_width"])
+        for item in (pro.get("net_settings", {}).get("classes") or [])
+        if item.get("name") and item.get("track_width")
+    }
+    default = widths.get("Default")
     board = pcb.LoadBoard(str(path))
     pads = {}
     for footprint in board.GetFootprints():
@@ -159,33 +182,58 @@ def narrow_copper(path):
                 pads.setdefault(pad.GetNetCode(), []).append(pad)
     covered = 0
     exposed = Counter()
+    by_net = {}
     for trace in board.GetTracks():
-        if isinstance(trace, pcb.PCB_VIA) or trace.GetWidth() >= pcb.FromMM(minimum):
+        if isinstance(trace, pcb.PCB_VIA):
             continue
-        layer = trace.GetLayer()
-        area = pcb.SHAPE_POLY_SET()
-        # Subtract inscribed pad polygons from circumscribed track copper.
-        # Ambiguous edges must not be interpreted as fully covered.
-        trace.TransformShapeToPolygon(area, layer, 0, 500, pcb.ERROR_OUTSIDE)
-        require(not area.IsEmpty(), "Empty trace polygon in width check")
-        for pad in pads.get(trace.GetNetCode(), []):
-            if not pad.IsOnLayer(layer):
-                continue
-            body = pcb.SHAPE_POLY_SET()
-            pad.TransformShapeToPolygon(body, layer, 0, 500, pcb.ERROR_INSIDE)
-            area.BooleanSubtract(body)
-            if area.IsEmpty():
-                break
-        if area.IsEmpty():
-            covered += 1
-        else:
-            exposed[trace.GetNetname()] += 1
-    return {
-        "threshold_mm": minimum,
-        "tracks_inside_pads": covered,
-        "tracks_outside_pads": sum(exposed.values()),
-        "affected_nets": dict(sorted(exposed.items())),
-    }
+        net = trace.GetNetname()
+        width = trace.GetWidth()
+        # KiCad inherited classes are comma-separated. Do not select
+        # between competing explicit track-width preferences.
+        assigned = trace.GetNetClassName().split(",")
+        choices = {
+            widths[key] for key in assigned if key != "Default" and key in widths
+        }
+        nominal = min(choices) if len(choices) == 1 else 0
+        wide = default is not None and nominal > default
+        if width >= limit and not wide:
+            continue
+        inside = (width < limit or width < nominal) and inside_pad_copper(trace, pads)
+        if width < limit:
+            if inside:
+                covered += 1
+            else:
+                exposed[net] += 1
+        if wide:
+            row = by_net.setdefault(
+                net,
+                {
+                    "nominal_mm": pcb.ToMM(nominal),
+                    "length_by_width_mm": Counter(),
+                    "contained_mm": 0.0,
+                },
+            )
+            length = trace.GetLength() / 1e6
+            if inside:
+                row["contained_mm"] += length
+            else:
+                row["length_by_width_mm"][str(pcb.ToMM(width))] += length
+    for row in by_net.values():
+        row["length_by_width_mm"] = {
+            w: round(total, 3) for w, total in sorted(row["length_by_width_mm"].items())
+        }
+        row["contained_mm"] = round(row["contained_mm"], 3)
+    narrow = (
+        {
+            "threshold_mm": minimum,
+            "tracks_inside_pads": covered,
+            "tracks_outside_pads": sum(exposed.values()),
+            "affected_nets": dict(sorted(exposed.items())),
+        }
+        if limit
+        else None
+    )
+    return {"narrow_copper": narrow, "wide_net_lengths": dict(sorted(by_net.items()))}
 
 
 def counters(signatures):
@@ -427,7 +475,7 @@ def freerouting(exe, cli, placed, baseline):
         "binary": str(exe),
         "routing_s": round(duration, 2),
         "connection_width_warnings": width_warnings,
-        "narrow_copper": narrow_copper(result),
+        **width_report(result),
         "unconnected_after": left,
         "new_errors": counters(errors - baseline),
         "resolved_errors": counters(baseline - errors),
@@ -916,7 +964,7 @@ def main():
         input_vias=measure(placed)[0],
         placement_width_warnings=input_warnings,
         connection_width_warnings=warnings,
-        narrow_copper=narrow_copper(target),
+        **width_report(target),
         unconnected_before=start,
         unconnected_after=left,
         vias=vias,
