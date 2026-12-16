@@ -1064,6 +1064,12 @@ Rendering only; no file is affected.
 - Whole-board negotiated routing resolves equal-distance air-wire ties
   by anchor geometry so fresh imports can reuse a routing decision. The displayed
   air wires and DRC still follow upstream registration order.
+- KiCad board and per-via tenting use the native via exposure setting.
+  Explicitly covered drills can raise the board threshold for an automatic
+  mask opening. A through via with asymmetric tenting gets openings on
+  both faces and an import warning. A board-wide mask expansion and
+  uniform paste reduction map to constant native clearance rules.
+  Review negative mask or positive or proportional paste adjustments.
 - KiCad board keepouts with `tracks not_allowed`, `vias not_allowed` and
   `pads allowed` keep those separate restrictions. The native zone
   still carries `no_copper`. Foilfern checks the exact zone snapshot in

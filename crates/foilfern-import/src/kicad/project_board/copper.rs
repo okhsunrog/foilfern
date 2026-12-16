@@ -9,7 +9,7 @@ use foilfern_core::project::board::{
     BoardNetSegment, BoardNetSegmentSplitter, BoardPhysicalGeometry,
 };
 use foilfern_core::project::{BoardId, NetSignalId, Project};
-use foilfern_core::types::{Layer, Length, MaskConfig, Point, PositiveLength, Uuid};
+use foilfern_core::types::{Layer, Length, Point, PositiveLength, Uuid};
 use foilfern_core::utils::message_logger::MessageLogger;
 use foilfern_core::utils::transform::Transform;
 mod contacts;
@@ -121,6 +121,8 @@ impl BoardSource {
                 }
             }
         }
+        let masks = super::surface::ViaMasks::new(self)?;
+        let mut asymmetric = false;
         let mut vias = vec![];
         for node in self.root.children_named("via") {
             let net = net_of(node)?;
@@ -143,6 +145,7 @@ impl BoardSource {
             {
                 continue;
             }
+            let (exposure, mixed) = masks.exposure(node, start, end)?;
             let via = Via::new(
                 Uuid::new_random(),
                 start,
@@ -150,12 +153,12 @@ impl BoardSource {
                 position,
                 drill,
                 Some(size),
-                MaskConfig::Automatic,
+                exposure,
             )?;
             if thermal && let Some(n) = net {
                 arrays.record(n, position, size)?;
             }
-            vias.push((net, via, size));
+            vias.push((net, via, size, mixed));
         }
         let keep = arrays.retained();
         if thermal {
@@ -164,11 +167,12 @@ impl BoardSource {
                 keep.len()
             ));
         }
-        for (net, via, size) in vias {
+        for (net, via, size, mixed) in vias {
             let position = via.position();
             if thermal && !net.is_some_and(|id| keep.contains(&(id, position))) {
                 continue;
             }
+            asymmetric |= mixed;
             for &layer in &layers {
                 if (via.start_layer().copper_number()..=via.end_layer().copper_number())
                     .contains(&layer.copper_number())
@@ -187,6 +191,9 @@ impl BoardSource {
                 }
             }
             copper.networks.entry(net).or_default().add_via(via, false);
+        }
+        if asymmetric {
+            log.warning("KiCad specifies different tenting on the two faces of a through via. The native via exposes both faces.");
         }
         let mut runs = Vec::new();
         let mut sites: BTreeMap<Key, BTreeSet<Point>> = BTreeMap::new();

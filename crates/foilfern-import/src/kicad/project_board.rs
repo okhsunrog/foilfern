@@ -32,6 +32,7 @@ mod copper;
 mod copper_text;
 mod legacy;
 mod standalone;
+mod surface;
 
 pub(super) type PadNets = BTreeMap<(String, String), String>;
 
@@ -217,6 +218,7 @@ impl BoardSource {
             settings.design_rules.set_pad_inner_auto_annular_ring(false);
         }
         self.apply_rules(&mut settings, log)?;
+        self.apply_surface_rules(&mut settings, log)?;
         board.set_settings(settings);
         let prefs = self.routing_preferences(project)?;
         if prefs != foilfern_core::project::board::RoutingPreferences::default() {

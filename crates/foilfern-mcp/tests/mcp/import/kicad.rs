@@ -1894,6 +1894,70 @@ fn a_plane_may_reach_only_the_edge_of_a_via() {
 }
 
 #[test]
+fn board_and_via_tenting_and_aperture_offsets_survive_reopening() {
+    use foilfern_core::project::board::ViaView;
+    use foilfern_core::types::Length;
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("masks.kicad_pcb");
+    let closed = "(tenting (front yes) (back yes))";
+    let open = "(tenting (front no) (back no))";
+    for (name, default, local, expected) in [
+        ("board", closed, "", None),
+        ("local", open, closed, None),
+        ("uncovered", closed, open, Some(800_000)),
+        ("inherit", closed, "(tenting (front yes) (back none))", None),
+        ("older", "(tenting front back)", "", None),
+        ("plot", "(pcbplotparams (viasonmask false))", "", None),
+        ("both_open", "(tenting none)", "", Some(800_000)),
+        ("asymmetric", "(tenting front)", "", Some(800_000)),
+    ] {
+        let source = PCB
+            .replace(
+                "(gr_rect",
+                &format!("(setup (pad_to_mask_clearance 0) {default}) (gr_rect"),
+            )
+            .replace("(via (at 25 10)", &format!("(via (at 25 10) {local}"));
+        fs::write(&pcb, source).unwrap();
+        let (mut session, path) = create(dir.path(), name, json!({"kicad_board":pcb})).unwrap();
+        reopen(&mut session, path);
+        let p = session.project().unwrap().project();
+        let b = &p.boards()[0];
+        let rules = b.design_rules();
+        for r in [rules.stop_mask_clearance(), rules.solder_paste_clearance()] {
+            assert_eq!(r.calc_value(Length::new(1_000_000)).to_nm(), 0);
+        }
+        let mut count = 0;
+        for seg in b.net_segments().values() {
+            for v in seg.vias().values() {
+                count += 1;
+                let view = ViaView::new(v, b, seg.net(), p.circuit()).unwrap();
+                for face in [
+                    view.stop_mask_diameter_top(),
+                    view.stop_mask_diameter_bottom(),
+                ] {
+                    assert_eq!(face.map(|l| l.to_nm()), expected, "{name}");
+                }
+            }
+        }
+        assert_eq!(count, 1);
+    }
+    fs::write(
+        &pcb,
+        PCB.replace(
+            "(gr_rect",
+            "(setup (pad_to_mask_clearance 0.045) (pad_to_paste_clearance -0.02)) (gr_rect",
+        ),
+    )
+    .unwrap();
+    let (mut session, path) = create(dir.path(), "nonzero", json!({"kicad_board":pcb})).unwrap();
+    reopen(&mut session, path);
+    let r = session.project().unwrap().project().boards()[0].design_rules();
+    let size = Length::new(1_000_000);
+    assert_eq!(r.stop_mask_clearance().calc_value(size).to_nm(), 45_000);
+    assert_eq!(r.solder_paste_clearance().calc_value(size).to_nm(), 20_000);
+}
+
+#[test]
 fn via_preferences_reopen_as_native_rules_without_weakening_board_minima() {
     use foilfern_core::geometry::Via;
     let dir = tempfile::tempdir().unwrap();
