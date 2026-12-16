@@ -115,7 +115,7 @@ def verify(cli, path):
             "drc",
             "--format",
             "json",
-            "--severity-error",
+            "--all-track-errors",
             "--refill-zones",
             "-o",
             report,
@@ -129,7 +129,57 @@ def verify(cli, path):
         for issue in data["violations"]
         if issue["severity"] == "error" and not issue.get("excluded")
     )
-    return len(data["unconnected_items"]), signatures
+    width_warnings = sum(
+        item["type"] == "connection_width"
+        and item["severity"] == "warning"
+        and not item.get("excluded")
+        for item in data["violations"]
+    )
+    return len(data["unconnected_items"]), signatures, width_warnings
+
+
+def narrow_copper(path):
+    """Distinguish a real neck from a native link entirely over pad copper."""
+    pro = json.loads(path.with_suffix(".kicad_pro").read_text())
+    rules = pro.get("board", {}).get("design_settings", {}).get("rules", {})
+    minimum = rules.get("min_connection")
+    if not minimum or minimum <= 0:
+        return None
+    board = pcb.LoadBoard(str(path))
+    pads = {}
+    for footprint in board.GetFootprints():
+        for pad in footprint.Pads():
+            if pad.GetNetCode() > 0:
+                pads.setdefault(pad.GetNetCode(), []).append(pad)
+    covered = 0
+    exposed = Counter()
+    for trace in board.GetTracks():
+        if isinstance(trace, pcb.PCB_VIA) or trace.GetWidth() >= pcb.FromMM(minimum):
+            continue
+        layer = trace.GetLayer()
+        area = pcb.SHAPE_POLY_SET()
+        # Subtract inscribed pad polygons from circumscribed track copper.
+        # Ambiguous edges must not be interpreted as fully covered.
+        trace.TransformShapeToPolygon(area, layer, 0, 500, pcb.ERROR_OUTSIDE)
+        require(not area.IsEmpty(), "Empty trace polygon in width check")
+        for pad in pads.get(trace.GetNetCode(), []):
+            if not pad.IsOnLayer(layer):
+                continue
+            body = pcb.SHAPE_POLY_SET()
+            pad.TransformShapeToPolygon(body, layer, 0, 500, pcb.ERROR_INSIDE)
+            area.BooleanSubtract(body)
+            if area.IsEmpty():
+                break
+        if area.IsEmpty():
+            covered += 1
+        else:
+            exposed[trace.GetNetname()] += 1
+    return {
+        "threshold_mm": minimum,
+        "tracks_inside_pads": covered,
+        "tracks_outside_pads": sum(exposed.values()),
+        "affected_nets": dict(sorted(exposed.items())),
+    }
 
 
 def counters(signatures):
@@ -362,11 +412,13 @@ def freerouting(exe, cli, placed, baseline):
     result = root / "external.kicad_pcb"
     pcb.SaveBoard(str(result), replayed)
     copy_rules(placed, result)
-    left, errors = verify(cli, result)
+    left, errors, width_warnings = verify(cli, result)
     vias, length = measure(result)
     return {
         "binary": str(exe),
         "routing_s": round(duration, 2),
+        "connection_width_warnings": width_warnings,
+        "narrow_copper": narrow_copper(result),
         "unconnected_after": left,
         "new_errors": counters(errors - baseline),
         "resolved_errors": counters(baseline - errors),
@@ -784,16 +836,19 @@ def main():
         thermal=flags.reroute_thermal,
         **geometry,
     )
-    start, before = verify(cli, placed)
+    start, before, input_warnings = verify(cli, placed)
     target = root / "routed.kicad_pcb"
     vias, length = replay(placed, target, saved, thermal_ids=thermal_ids, **geometry)
-    left, after = verify(cli, target)
+    left, after, warnings = verify(cli, target)
     report.update(
         kicad=version,
         retained_pours=geometry["retain_pours"],
         retained_pad_vias=flags.keep_pad_vias,
         retained_thermal_vias=sorted(thermal_ids),
         input_vias=measure(placed)[0],
+        placement_width_warnings=input_warnings,
+        connection_width_warnings=warnings,
+        narrow_copper=narrow_copper(target),
         unconnected_before=start,
         unconnected_after=left,
         vias=vias,
