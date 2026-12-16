@@ -23,6 +23,8 @@ use crate::result::{
 use crate::search::{DirFactors, NEUTRAL, Query, STEP, Search, SearchFailure, TURN_45};
 
 mod aperture;
+mod taps;
+pub use taps::{FilledRegion, PlaneTap, TapLead, plane_taps};
 mod directed;
 mod local_via;
 mod minimize;

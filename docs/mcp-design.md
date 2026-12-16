@@ -1765,7 +1765,12 @@ do not accept extra passes.
 
 An explicit net list authorizes additions to those nets only. With no
 list, a whole-board `routing_compare.automatic` can use the refill budget
-to restore plane nets that its own candidate disconnected. For manually
+to restore plane nets that its own candidate disconnected. On multilayer
+boards it can connect disconnected groups to surviving filled regions
+with through vias and short leads. The search recomputes islands from
+the current fill for that pass. A new refill and whole-board validation
+check the proposed connections. `refill.trials[].plane_taps` counts these
+vias within the trial's via total and is omitted for zero. For manually
 scoped routing, explicitly include a previously connected plane net to
 authorize repairs. Other follow-ups with no net list operate only on nets
 already open in the original snapshot. Additional runs keep layer,

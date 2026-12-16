@@ -59,6 +59,8 @@ pub use reference::{
     ReturnGap, ReturnPathPreference, ReturnPathReview, ReturnPathSummary, ReturnTransition,
 };
 mod rules;
+mod taps;
+pub(crate) use taps::reconnect_planes;
 
 /// Safety margin added to all clearances of the routing problem (10 µm).
 pub const CLEARANCE_MARGIN: Length = Length::new(10_000);

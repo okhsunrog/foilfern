@@ -34,8 +34,15 @@ pub struct RefillTrial {
     pub after: RoutingCheckSummary,
     pub traces: usize,
     pub vias: usize,
+    /// Included in vias. The original request never grants new rip-up permissions.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub plane_taps: usize,
     pub effort: RoutingEffort,
     pub retained: bool,
+}
+
+fn is_zero(v: &usize) -> bool {
+    *v == 0
 }
 
 impl RoutingJob {
@@ -140,6 +147,17 @@ impl RoutingSource {
                 resolve_board(editor.project(), Some(board))?,
             )?;
             let prior_index = editor.undo_stack().index();
+            // The plane is only a target for this trial. Its contacts
+            // are never copied into the permanent routing graph. A fresh
+            // fill and normal continuation still decide whether to retain it.
+            let (leads, taps) = if automatic && selected.is_none() {
+                crate::commands::reconnect_planes(editor, board, &nets, request)?
+            } else {
+                (0, 0)
+            };
+            if taps != 0 {
+                rebuild_connectivity(editor, board)?;
+            }
             let result = editor.execute(Autoroute {
                 nets: Some(nets.iter().copied().map(NetRef::Id).collect()),
                 ..request.clone()
@@ -164,14 +182,17 @@ impl RoutingSource {
                 before: current.checks.clone(),
                 after: after.checks.clone(),
                 nets,
-                traces: result.traces,
-                vias: result.vias,
+                traces: result.traces + leads,
+                vias: result.vias + taps,
+                plane_taps: taps,
                 effort: result.effort,
                 retained,
             });
             if !retained {
                 if changed {
-                    editor.undo()?;
+                    for _ in prior_index..editor.undo_stack().index() {
+                        editor.undo()?;
+                    }
                     rebuild_connectivity(editor, board)?;
                 }
                 break;

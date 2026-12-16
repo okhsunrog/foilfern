@@ -202,7 +202,14 @@ impl Router<'_> {
             .is_ok()
     }
 
-    fn local_via_lead(&self, a: P, b: P, layer: usize, net: u32, h: i64) -> Option<Option<P>> {
+    pub(super) fn local_via_lead(
+        &self,
+        a: P,
+        b: P,
+        layer: usize,
+        net: u32,
+        h: i64,
+    ) -> Option<Option<P>> {
         if !self.within_region(a, h) || !self.within_region(b, h) {
             return None;
         }

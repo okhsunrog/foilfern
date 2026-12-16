@@ -87,7 +87,7 @@ pub use result::{
     PairedRoute, Progress, Route, RoutingResult, RoutingStats, Segment, Unrouted, UnroutedReason,
     Via,
 };
-pub use router::coarsened_grid_pitch;
+pub use router::{FilledRegion, PlaneTap, TapLead, coarsened_grid_pitch, plane_taps};
 pub use router::{
     LocalViaBridge, LocalViaSite, find_escape_vias, find_local_via, find_spaced_escape_vias,
 };

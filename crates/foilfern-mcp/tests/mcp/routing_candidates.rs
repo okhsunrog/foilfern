@@ -1329,6 +1329,50 @@ fn refill_repairs_only_selected_plane_nets_in_the_same_undo_step() {
 }
 
 #[test]
+fn automatic_refill_can_bridge_a_cut_plane_to_a_surviving_inner_region() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut session, _) = plane_crossing_session(temp.path());
+    board_edit::plane_add(
+        &mut session,
+        args(json!({
+            "net":"A","layer":"inner1","connect_style":"solid","outline":[
+                {"x":6.0,"y":6.0},{"x":13.6,"y":6.0},{"x":13.6,"y":13.0},{"x":6.0,"y":13.0}]
+        })),
+    )
+    .unwrap();
+    let original = board_value(&session);
+    // B cuts the bottom pour. The right via of A sits outside its
+    // inner pour. A tap into both pours can restore the missing link.
+    let result = automatic_comparison(
+        &mut session,
+        json!({"options":{
+        "layers":["bottom","inner1"],"layer_cost_percent":{"inner1":400},
+        "grid_pitch":0.1,"trace_width":0.2,"refill_passes":1
+    },"automatic":{"max_trials":1}}),
+    );
+    assert!(result["recommended"].is_string(), "{result}");
+    let id = json!({"candidate":result["recommended"]});
+    let view = routing::routing_preview(&session, args(id.clone()))
+        .unwrap()
+        .result;
+    let trial = &view["refill"]["trials"][0];
+    assert_eq!(trial["plane_taps"], 1, "{view}");
+    assert_eq!(trial["retained"], true);
+    assert_eq!(view["validation"]["after"]["unrouted"], 0);
+    assert_eq!(view["validation"]["new_error_count"], 0);
+    assert_eq!(board_value(&session), original);
+    routing::routing_apply(&mut session, args(id)).unwrap();
+    assert_eq!(
+        board_edit::unrouted(&session, Default::default())
+            .unwrap()
+            .result["air_wires"],
+        json!([])
+    );
+    write::undo_redo(&mut session, Default::default(), false).unwrap();
+    assert_eq!(board_value(&session), original);
+}
+
+#[test]
 fn refill_stops_on_no_progress_and_keeps_unreachable_pads_unconnected() {
     let temp = tempfile::tempdir().unwrap();
     let mut session = board_session(temp.path());
