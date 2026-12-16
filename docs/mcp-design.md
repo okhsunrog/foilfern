@@ -1695,7 +1695,9 @@ Omit `reference_layers` for all pours on the reference net, or pass
 a list such as `["inner1"]`. Explicit `signal_nets` overrides the
 critical and paired set. Search discourages void crossings and cuts
 under earlier signals. Automatic comparison with a second trial available
-tries an otherwise identical unguided control. Set `guide:true` to
+tries an otherwise identical unguided control. When gaps remain, four
+slots allow a matched fallback. A fifth slot lets a short-first retry
+on the initial grid precede that fallback. Set `guide:true` to
 guide every trial or `guide:false` to measure only.
 
 The comparison entries and attempts report `return_path`. Preview
@@ -1709,7 +1711,8 @@ length. A trace with no such layer contributes its whole length to both
 `penalty_nm` adds one contact radius (default 1.5 mm) to uncovered
 length per signal via without a shared adjacent reference layer or
 nearby reference through contact. It breaks ties after connectivity,
-preferences and warnings, before via count. No contacts are inserted.
+preferences and warnings. For equal penalties shorter selected signals
+win before via count. No contacts are inserted.
 These geometric indicators cannot establish the electrical return current.
 
 `constrained_first` with negotiation starts each search from the end

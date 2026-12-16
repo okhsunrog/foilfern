@@ -164,7 +164,9 @@ impl ComparisonEntry {
             self.after.unrouted,
             self.unmet_preferences(),
             self.new_warnings,
-            self.return_path.as_ref().map(|r| r.penalty_nm),
+            self.return_path
+                .as_ref()
+                .map(|r| (r.penalty_nm, r.total_nm)),
             self.vias,
         )
     }

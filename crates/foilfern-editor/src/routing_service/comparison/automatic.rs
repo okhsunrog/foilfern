@@ -633,11 +633,7 @@ impl Search {
                 extend_requests(requests, routing.grid_pitch, &self.inner_planes);
             }
             if reference_control {
-                let mut baseline = request.as_ref().clone();
-                if let Some(target) = &mut baseline.return_path {
-                    target.guide = Some(false);
-                }
-                requests.insert(count, baseline);
+                reference_trials(requests, selected_unrouted, self.options.max_trials);
             }
             // If ordinary and regional routing both left opens, try a
             // different assignment of the pad exits before making the grid
@@ -713,6 +709,38 @@ impl Search {
     }
 }
 
+/// Keep a matched control for both the original and the first fallback.
+/// When the first search stalls, changing connection order on the original
+/// grid can free a critical corridor without paying for longer detours on
+/// the finer grid. Leave room for both fallback searches.
+fn reference_trials(requests: &mut Vec<Autoroute>, remaining: usize, budget: usize) {
+    let control = |mut request: Autoroute| {
+        if let Some(target) = &mut request.return_path {
+            target.guide = Some(false);
+        }
+        request
+    };
+    if remaining != 0
+        && budget >= 4
+        && let Some(fallback) = requests.get(1)
+    {
+        requests.insert(2, control(fallback.clone()));
+        if budget >= 5 {
+            let alternative = Autoroute {
+                order: Some(RoutingOrder::ShortestFirst),
+                ..requests[0].clone()
+            };
+            if let Some(index) = requests.iter().position(|r| *r == alternative)
+                && index > 2
+            {
+                let retry = requests.remove(index);
+                requests.insert(1, retry);
+            }
+        }
+    }
+    requests.insert(1, control(requests[0].clone()));
+}
+
 /// Derive a finer pitch from the actual board-sized grid, including its memory
 /// guard. Reducing both axes to 3/4 stays well inside the explicit state limit.
 /// Changing the via/bend *cost* never resizes copper or changes a clearance.
@@ -779,6 +807,45 @@ fn extend_requests(requests: &mut Vec<Autoroute>, pitch: i64, inner: &BTreeSet<L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refilled_control_keeps_the_first_fallback_and_explicit_costs() {
+        use foilfern_core::types::Uuid;
+        let seed = Autoroute {
+            order: Some(RoutingOrder::ConstrainedFirst),
+            via_cost: Some(Length::new(1_200_000)),
+            return_path: Some(Box::new(crate::commands::ReturnPathPreference {
+                reference_net: NetSignalId(Uuid::new_random()),
+                reference_layers: [Layer::BOT_COPPER].into(),
+                signal_nets: [NetSignalId(Uuid::new_random())].into(),
+                contact_radius: PositiveLength::new(Length::new(1_000_000)).unwrap(),
+                full_width: true,
+                guide: None,
+            })),
+            ..Default::default()
+        };
+        for budget in 3..=5 {
+            let mut queue = vec![seed.clone()];
+            extend_requests(&mut queue, 100_000, &BTreeSet::new());
+            let fallback = queue[1].clone();
+            reference_trials(&mut queue, 1, budget);
+            let mut expected = seed.clone();
+            expected.return_path.as_mut().unwrap().guide = Some(false);
+            assert_eq!(queue[1], expected);
+            if budget == 5 {
+                assert_eq!(queue[2].order, Some(RoutingOrder::ShortestFirst));
+                assert_eq!(queue[2].grid_pitch, seed.grid_pitch);
+            }
+            let at = if budget == 5 { 3 } else { 2 };
+            assert_eq!(queue[at], fallback);
+            if budget >= 4 {
+                let mut control = fallback;
+                control.return_path.as_mut().unwrap().guide = Some(false);
+                assert_eq!(queue[at + 1], control);
+            }
+            assert!(queue.iter().all(|trial| trial.via_cost == seed.via_cost));
+        }
+    }
 
     #[test]
     fn only_a_single_open_triggers_the_discounted_constraint_retry() {
