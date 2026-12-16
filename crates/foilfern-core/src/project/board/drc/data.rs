@@ -303,6 +303,8 @@ pub struct DrcZone {
     pub uuid: Uuid,
     /// Layers of a board zone (empty for device zones).
     pub board_layers: BTreeSet<Layer>,
+    /// Original board rule allows pads independently of tracks and vias.
+    pub pads_allowed: bool,
     /// Layers of a footprint zone (empty for board zones).
     pub footprint_layers: ZoneLayers,
     /// Rules.
@@ -567,6 +569,7 @@ impl<'a> Extractor<'a> {
                 stop_mask_offset: h.stop_mask_offset(self.rules),
             })
             .collect();
+        let pad_rules = crate::project::board::ZonePadPermissions::read(self.project, self.board)?;
         let zones = self
             .board
             .zones()
@@ -574,6 +577,7 @@ impl<'a> Extractor<'a> {
             .map(|z| DrcZone {
                 uuid: z.uuid(),
                 board_layers: z.layers().clone(),
+                pads_allowed: pad_rules.permits_pads(z),
                 footprint_layers: ZoneLayers::empty(),
                 rules: z.rules(),
                 outline: z.outline().clone(),
@@ -880,6 +884,7 @@ impl<'a> Extractor<'a> {
             .map(|z| DrcZone {
                 uuid: z.uuid(),
                 board_layers: BTreeSet::new(),
+                pads_allowed: false,
                 footprint_layers: z.layers(),
                 rules: z.rules(),
                 outline: z.outline().clone(),

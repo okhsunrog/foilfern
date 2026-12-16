@@ -2002,7 +2002,9 @@ impl Checker<'_> {
             // Check pads.
             for pad in dev.pads.values() {
                 let object = ZoneObject::FootprintPad(dev, pad);
-                if let Some(locations) = intersects_pad(pad, &no_copper_layers)? {
+                if !z.pads_allowed
+                    && let Some(locations) = intersects_pad(pad, &no_copper_layers)?
+                {
                     messages.push(DrcMessage::copper_in_keepout_zone(
                         z, zd, &object, locations,
                     ));
@@ -2101,7 +2103,9 @@ impl Checker<'_> {
             // Check pads.
             for pad in ns.pads.values() {
                 let object = ZoneObject::Pad(ns, pad);
-                if let Some(locations) = intersects_pad(pad, &no_copper_layers)? {
+                if !z.pads_allowed
+                    && let Some(locations) = intersects_pad(pad, &no_copper_layers)?
+                {
                     messages.push(DrcMessage::copper_in_keepout_zone(
                         z, zd, &object, locations,
                     ));

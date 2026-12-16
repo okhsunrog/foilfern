@@ -7,6 +7,51 @@ use crate::geometry::{Path, ZoneRules, property};
 use crate::serialization::{self, DeserializeObject, HasUuid, List, SExpression, SerializeObject};
 use crate::types::{self, Layer, Uuid};
 
+/// Imported keepouts can forbid tracks and vias but explicitly allow
+/// pads. LibrePCB stores the stricter no-copper rule. Match the complete
+/// imported zone so a replacement or edit never inherits this distinction.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct ZonePadPermissions(std::collections::BTreeMap<Uuid, BoardZoneData>);
+
+impl ZonePadPermissions {
+    pub fn asset_path(board: &super::Board) -> String {
+        format!(
+            "boards/{}/zone-pad-permissions.json",
+            board.directory_name()
+        )
+    }
+
+    pub fn read(
+        project: &crate::project::Project,
+        board: &super::Board,
+    ) -> crate::project::error::Result<Self> {
+        use crate::fileio::FileSystem;
+        if board.zones().is_empty() {
+            return Ok(Self::default());
+        }
+        let Some(data) = project
+            .directory()
+            .read_if_exists(&Self::asset_path(board))?
+        else {
+            return Ok(Self::default());
+        };
+        Ok(serde_json::from_slice(&data)?)
+    }
+
+    pub fn allow_pads(&mut self, zone: &BoardZoneData) {
+        self.0.insert(zone.uuid(), zone.clone());
+    }
+
+    pub fn permits_pads(&self, zone: &BoardZoneData) -> bool {
+        self.0.get(&zone.uuid()) == Some(zone)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// A keepout zone of a board.
 ///
 /// Invariant: all layers are copper layers.

@@ -70,7 +70,10 @@ net, copper diameter and drill, and records the KiCad UUIDs.
 All modes keep the board outline, supported keepouts, mask and paste
 polygons, layer count, thickness and supported rules. Standard through-hole
 pads retain the full copper land on inner layers. Inspect custom padstacks
-and unused-layer removal separately. Back-side footprints
+and unused-layer removal separately. KiCad board keepouts that explicitly
+allow pads and prohibit both tracks and vias keep that distinction in
+Foilfern. After a zone edit the broader native copper prohibition applies.
+LibrePCB always sees that broader prohibition. Back-side footprints
 can include custom pad primitives, trapezoids and chamfered rectangles.
 Mixed rounded and chamfered corners retain both shapes. A sibling
 `.kicad_pro` supplies rules and exact net-class assignments. Older files

@@ -103,7 +103,7 @@ pub use specctra_export::{
 pub use stroke_text_data::BoardStrokeTextData;
 pub use trace_path::{PathTrace, TracePath, centerline_length_mm};
 pub use via::ViaView;
-pub use zone_data::BoardZoneData;
+pub use zone_data::{BoardZoneData, ZonePadPermissions};
 
 pub(crate) use board::{FootprintPadKey, PadUse};
 pub(crate) use device::ResolvedDevice;

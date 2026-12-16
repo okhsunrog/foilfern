@@ -766,6 +766,8 @@ impl BoardSource {
         board: BoardId,
         log: &MessageLogger<'_>,
     ) -> Result<()> {
+        use foilfern_core::project::board::ZonePadPermissions;
+        let mut pad_rules = ZonePadPermissions::default();
         let mut mixed_relief = false;
         for node in self.root.children_named("zone") {
             if let Some(layer) = aperture_layer(node) {
@@ -822,6 +824,14 @@ impl BoardSource {
                         outline,
                         false,
                     )?;
+                    if prohibited("tracks/@0")
+                        && prohibited("vias/@0")
+                        && keepout
+                            .child("pads/@0")
+                            .is_some_and(|p| p.value() == Ok("allowed"))
+                    {
+                        pad_rules.allow_pads(&zone);
+                    }
                     project.add_board_item(board, BoardItem::Zone(zone))?;
                 }
                 continue;
@@ -872,6 +882,13 @@ impl BoardSource {
                     project.add_board_plane(board, plane)?;
                 }
             }
+        }
+        if !pad_rules.is_empty() {
+            let model = project.board(board).ok_or(Error::Logic("missing board"))?;
+            let data = serde_json::to_vec(&pad_rules)
+                .map_err(|e| invalid(format!("Cannot encode board keepout permissions: {e}")))?;
+            project.replace_asset(&ZonePadPermissions::asset_path(model), Some(&data))?;
+            log.info("The imported track/via keepout allows pads. LibrePCB applies its broader copper restriction.");
         }
         if mixed_relief {
             log.warning("KiCad THT-only thermal relief was mapped to solid plane connections.");

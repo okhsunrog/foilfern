@@ -1064,6 +1064,12 @@ Rendering only; no file is affected.
 - Whole-board negotiated routing resolves equal-distance air-wire ties
   by anchor geometry so fresh imports can reuse a routing decision. The displayed
   air wires and DRC still follow upstream registration order.
+- KiCad board keepouts with `tracks not_allowed`, `vias not_allowed` and
+  `pads allowed` keep those separate restrictions. The native zone
+  still carries `no_copper`. Foilfern checks the exact zone snapshot in
+  `boards/<name>/zone-pad-permissions.json` before applying the source
+  pad rule. Editing or replacing the zone invalidates the snapshot.
+  LibrePCB ignores the asset and can flag pads in those zones.
 - Opt-in KiCad `reroute_thermal` retains existing through-via arrays
   enclosed in individual same-net surface lands. It drops isolated and
   partly enclosed vias. Array membership is a geometric heuristic.

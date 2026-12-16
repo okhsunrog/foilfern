@@ -1930,6 +1930,48 @@ fn via_preferences_reopen_as_native_rules_without_weakening_board_minima() {
 }
 
 #[test]
+fn board_keepout_can_allow_pads_while_still_rejecting_vias_and_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let pcb = dir.path().join("keepouts.kicad_pcb");
+    let source = r#"(kicad_pcb (version 20260206)
+        (general (thickness 1.6))
+        (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+        (gr_rect (start 0 0) (end 18 12) (layer "Edge.Cuts"))
+        (zone (layers "F.Cu" "B.Cu")
+          (keepout (tracks not_allowed)(vias not_allowed)(pads allowed)(copperpour not_allowed)(footprints allowed))
+          (polygon (pts (xy 2 2) (xy 12 2) (xy 12 10) (xy 2 10))))
+        (footprint "Test:J" (layer "F.Cu") (at 4 5) (attr smd)
+          (property "Reference" "J1" (at 0 3 0) (layer "F.SilkS") (effects (font (size 1 1))))
+          (pad "1" smd rect (at 0 0) (size 1 1.5) (layers "F.Cu" "F.Mask") (net "GND")))
+        (via (at 8 7) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "GND"))
+        (segment (start 8 7) (end 15 7) (width 0.25) (layer "F.Cu") (net "GND")))"#;
+    for (name, rule, expected) in [("yes", "allowed", 2), ("no", "not_allowed", 3)] {
+        fs::write(
+            &pcb,
+            source.replace("(pads allowed)", &format!("(pads {rule})")),
+        )
+        .unwrap();
+        let (mut session, path) = create(dir.path(), name, json!({"kicad_board":pcb})).unwrap();
+        reopen(&mut session, path);
+        let result = output::drc_run(&mut session, Default::default())
+            .unwrap()
+            .result;
+        let reports: Vec<_> = result["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["kind"] == "CopperInKeepoutZone")
+            .map(|v| v["message"].to_string())
+            .collect();
+        assert_eq!(reports.len(), expected, "{reports:?}");
+        assert_eq!(
+            reports.iter().any(|m| m.contains("J1:1")),
+            rule == "not_allowed"
+        );
+    }
+}
+
+#[test]
 fn board_rules_and_mechanical_keepouts_survive_a_standalone_import() {
     let dir = tempfile::tempdir().unwrap();
     let pcb = dir.path().join("input.kicad_pcb");
