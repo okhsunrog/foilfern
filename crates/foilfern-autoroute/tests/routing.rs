@@ -883,10 +883,12 @@ fn blocked_path_is_reported_as_unrouted() {
     assert_eq!(r.unrouted[0].reason, UnroutedReason::NoPath);
     assert_eq!(r.unrouted[0].soft_reason, Some(UnroutedReason::NoPath));
     assert!(r.unrouted[0].frontier.iter().any(|step| {
-        step.blocker
-            == Some(foilfern_autoroute::FrontierBlocker::Existing(
-                foilfern_autoroute::AccessBlocker::Obstacle(0),
-            ))
+        step.clearance_shift
+            .is_some_and(|v| v.x != Length::ZERO && v.y == Length::ZERO)
+            && step.blocker
+                == Some(foilfern_autoroute::FrontierBlocker::Existing(
+                    foilfern_autoroute::AccessBlocker::Obstacle(0),
+                ))
     }));
     assert_eq!(r.routes.len(), 1);
     assert_eq!(r.routes[0].net, b);

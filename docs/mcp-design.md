@@ -2077,6 +2077,11 @@ builtin includes up to eight `route_failures` with original anchors,
 reasons and at most eight exact-checked grid samples per failure. Rejected
 poses carry this evidence in the comparison and need no candidate UUID.
 
+Shifts of one blocker are reported only on exact static hits. Each
+`clearance_shift_nm` is a short translation of that obstacle (including the
+grid margin) that would clear that single sampled step. Other obstacles and
+connections remain unchecked. A movement needs a separate placement trial.
+
 Pass the returned UUID as `search` to `routing_placement_status`.
 It reports the stage, current poses, planned and completed trial counts,
 elapsed budget and final stop reason. Set `cancel: true` on status to

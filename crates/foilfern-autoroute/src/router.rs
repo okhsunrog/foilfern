@@ -1780,8 +1780,41 @@ impl<'p> Router<'p> {
                 via: step.via,
                 generated: step.generated,
                 blocker,
+                clearance_shift: None,
             });
         }
+    }
+
+    // Only spend time finding local moves for samples on final failures.
+    fn final_frontier(&self, net: u32, samples: &[FrontierSample]) -> Vec<FrontierSample> {
+        use crate::AccessBlocker;
+        let mut result = samples.to_vec();
+        for entry in &mut result {
+            let Some(FrontierBlocker::Existing(object)) = entry.blocker else {
+                continue;
+            };
+            let index = self.edge_count
+                + match object {
+                    AccessBlocker::BoardEdge => continue,
+                    AccessBlocker::Obstacle(i) => i,
+                    AccessBlocker::Hole(i) => self.problem.obstacles.len() + i,
+                    AccessBlocker::Terminal(t) => {
+                        self.problem.obstacles.len() + self.problem.holes.len() + t.0
+                    }
+                };
+            let site = entry.via && entry.from == entry.to;
+            entry.clearance_shift = self
+                .items
+                .clearance_shift(
+                    index,
+                    net,
+                    [entry.from.into(), entry.to.into()],
+                    (!site).then(|| self.width_of(net).to_nm() / 2),
+                    self.grid,
+                )
+                .map(P::to_point);
+        }
+        result
     }
 
     fn route_items(&self, id: RouteId, net: u32, runs: &[Run], vias: &[P]) -> Vec<Item> {
@@ -2321,7 +2354,11 @@ impl<'p> Router<'p> {
                     None => UnroutedReason::NotRouted,
                 },
                 soft_reason: failures[i].soft,
-                frontier: failures[i].frontier.clone(),
+                frontier: if cancelled {
+                    failures[i].frontier.clone()
+                } else {
+                    self.final_frontier(w.net, &failures[i].frontier)
+                },
             })
             .collect();
         let paired = self

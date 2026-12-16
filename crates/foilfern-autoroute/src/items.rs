@@ -24,6 +24,7 @@ use rstar::{AABB, RTree, RTreeObject};
 use crate::geometry::{Core, P};
 
 mod diagonal;
+mod translation;
 
 /// Identifier of a committed route.
 pub(crate) type RouteId = usize;

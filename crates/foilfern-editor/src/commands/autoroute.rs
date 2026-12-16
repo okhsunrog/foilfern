@@ -965,6 +965,9 @@ pub struct RoutingSearchSample {
     /// True when the occupancy was from a route generated in this run.
     pub generated: bool,
     pub blocker: Option<RoutingSearchBlocker>,
+    /// Offset of the obstacle that clears this sample alone, in nanometers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance_shift_nm: Option<Point>,
 }
 
 impl RoutingObject {
@@ -1077,6 +1080,7 @@ impl ExtractedProblem {
             to: sample.to,
             via: sample.via,
             generated: sample.generated,
+            clearance_shift_nm: sample.clearance_shift,
             blocker,
         }
     }

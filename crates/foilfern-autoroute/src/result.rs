@@ -120,6 +120,9 @@ pub struct FrontierSample {
     pub generated: bool,
     /// None when the conservative grid rejection has no exact hit.
     pub blocker: Option<FrontierBlocker>,
+    /// A local translation of this fixed blocker which clears this edge.
+    /// No assumption that the blocker is movable or the whole path opens.
+    pub clearance_shift: Option<Point>,
 }
 
 /// A connection which could not be routed.
