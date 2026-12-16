@@ -6258,7 +6258,10 @@ async fn stdio_block_packs_new_notes_and_no_connect_markers_once() {
     assert!(message.contains("does not fit"), "{message}");
     assert!(message.starts_with('R'), "{message}");
     assert!(message.contains("mm with its fields"), "{message}");
-    assert!(message.contains("page note \"Occupied annotation\""), "{message}");
+    assert!(
+        message.contains("page note \"Occupied annotation\""),
+        "{message}"
+    );
     client.cancel().await.unwrap();
 }
 
