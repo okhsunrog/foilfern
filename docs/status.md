@@ -359,11 +359,12 @@ non-connectivity counters and per-net regression gates retain their scope. See
   pairs together. CM4 needed the analytical fallback (2/20 pairs) to retain
   closure. The initial paired search left 18 opens on that board.
 
-- With the original pours retained and up to five automatic trials, KiCad
-  verified full connectivity on the PMOD I3C sensor at `4fa9e9e` (one gap
-  on `d845572`). ECP5 retained five GND gaps on both builds. RP2040 Minimal
-  went from three gaps to one, with a new thermal relief error at C15.
-  These are separate inputs from the placement-only controls.
+- [Retaining the original pours](mcp-routing-reliability.md#retained-kicad-pours)
+  with API 87, release `ba4878f` closed ECP5, RP2040 Minimal and the
+  PMOD I3C sensor without new KiCad errors. At `3233283` the first two
+  boards had five and one gaps. The RP2040 retry also recovered the
+  second thermal spoke on C15. Its two same-priority +3V3 zones still
+  intersect on the unmodified benchmark input.
 
 - STM32F405 automatic comparison with USB priorities on the fixed 33-device
   placement, including the 25 ground vias. Foilfern and LibrePCB 2.1.1

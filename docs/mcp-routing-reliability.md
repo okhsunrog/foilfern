@@ -712,12 +712,52 @@ near the source with exact object hits when available. The original
 soft-search outcome remains separate. The number of fallback runs appears
 as `routing.effort.detour_searches`. Both search passes poll cancellation.
 
+### Retained KiCad pours
+
+The comparison used release builds of `target/release/foilfern-mcp` at
+`3233283` and `ba4878f` on the same boards and rules. Both runs used
+`--reroute-thermal` and `{"automatic":{}}`. The three inputs had no
+qualifying via arrays. KiCad 10.0.8 refilled the zones on replay. The
+initial gap counts are from the placement with all tracks and vias removed.
+
+| Input | Initial gaps | Prior result | Current result | Vias | Trace mm | Trials |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ECP5 BGA381 FT2232 | 98 | 5 | 0 | 133 | 1295.129 | 2 |
+| RP2040 Minimal r2 | 88 | 1 | 0 | 33 | 1130.760 | 3 |
+| PMOD I3C sensor | 181 | 0 | 0 | 75 | 775.884 | 3 |
+
+Inputs are `ecp5-bga381-ft2232`, `rp2040-minimal` and `pmod-i3c-sensor`
+from the [benchmark manifests](https://github.com/Koppar-AI/autorouter-bench/tree/ac4b16dadfe6750e19af892acbb10242c1d2c8e9/boards).
+Use the reference PCB and sibling project rules. These results differ
+from tests that remove all pours.
+
+ECP5 had a 0.5 mm ground class and a 1.0 mm automatic escape limit.
+The J3 lands are 1.9 mm long. Row geometry raised the inferred limit
+to 1.337 mm. Five 1.2 mm leads at 0.375 mm reach the inner plane on
+pins 2, 5, 8, 11 and 17. A second trial reduced the via count from
+137 to 133 and cleared the dangling via warning at R20.
+
+On RP2040 the longest-first retry kept the 0.1 mm grid. GPIO7 runs
+20.686 mm on top from U3.9 to J3.18. Sliding a straight segment of GPIO29
+by 0.61 mm restored a second spoke on C15.1 without lengthening the route. The only
+KiCad error on the saved board is the source overlap of two equal-priority
++3V3 pours. Neither priorities nor manufacturing rules changed.
+
+Both results survived apply, undo, redo and reopen with matching routes.
+Independent KiCad and Foilfern fabrication plots passed the connectivity
+and drill-contact comparison for 78 and 51 named nets respectively.
+The [replay commands](mcp-board-workflow.md#verify-a-kicad-placement-independently)
+also check the source-specific thermal rules in KiCad. With a one-trial
+budget on the RP2040 placement imported with `reroute`, the thermal
+review reported the lost spoke at C15 and withheld its recommendation.
+
 ### Short pad escapes on a wide net
 
 Pass `neck_down: {"width":0.2,"max_length":1.0}` to a reviewed builtin
 trial to allow a short reduced-width escape from a pad to a grid point
-that accepts the full trace width. Both values are in mm. An escape is
+that accepts the full trace width. Both values are in mm. The initial grid lead is
 straight or has one 45° bend. Its length is also bounded by 24 grid pitches.
+Direct plane taps check the requested limit against the full lead to the via.
 The exact checks apply the width of each segment. A cost penalty favors
 ordinary escapes, and the main A* search uses the full width.
 

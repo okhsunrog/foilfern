@@ -1545,12 +1545,12 @@ An inferred pair is a preference. Confirm the saved geometry in
 On an unwired two-layer board, a failed first trial can trigger a
 longest-first retry at the original pitch with negotiated displacement.
 This requires a board-sized pour and a different net on the other face,
-either in a second broad pour or feeding verified thermal contacts. It uses the existing trial
-budget. The attempt records `negotiated` and the effective pitch and costs.
+either in a second broad pour or feeding verified thermal contacts. It
+uses the existing trial budget. The attempt records `negotiated` and the
+effective pitch and costs.
 
 With an enabled KiCad `min_resolved_spokes` of two to four, adaptive
-two-layer trials
-can also report `thermal_relief`. The check samples the actual filled
+two-layer trials can report `thermal_relief`. The check samples the filled
 copper in four directions across the thermal gap of rectangular SMD lands.
 It compares previously supported lands without explicit tracks, excluding
 ambiguous plane membership. `initially_at_risk` and `unresolved` count
@@ -1579,8 +1579,8 @@ claim a connection through a bridge that no longer exists.
 vias or planes. `routing_prepare` enables negotiation on such a board for
 a whole-board request with no order override or with `regional`,
 `joint_escapes` or `deferred_repair`.
-Automatic comparison enables
-it on bare boards and can infer it on dense multilayer placements.
+Automatic comparison enables negotiation on bare boards. It may also
+select it on dense multilayer placements or for the two-layer retry above.
 Use `negotiated: false` to opt out. Explicit comparison
 trials and routing subsets keep the earlier manual default. A negotiated
 search charges 3 mm per via by default. An explicit `via_cost`, including

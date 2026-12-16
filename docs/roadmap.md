@@ -177,11 +177,12 @@ Keep point-to-point repairs exact and count connectivity after reopening.
 
 ### Independent board controls
 
-- [ ] Use the retained-zone controls to recover the five GND gaps on ECP5
-  and the last GPIO on RP2040 Minimal. Reject trials that leave the C15
-  thermal relief with fewer spokes than the KiCad zone requires. Keep these
-  results separate from the placement-only controls.
-
+- [x] Recover the five ECP5 ground connections and the last RP2040 GPIO
+  with the original pours. The [saved replays](mcp-routing-reliability.md#retained-kicad-pours)
+  match KiCad after refill. C15 has two spokes and no new thermal errors.
+- [ ] Extend the thermal review beyond untraced rectangular SMD lands.
+  Check manual spokes, local overrides and isolated islands against KiCad
+  before using those cases for automatic recommendations.
 - [x] Freeze the charger-tested policy before reading the new routing
   geometry. [Cheap FOCer 2](benchmarks/cheap-focer-2/README.md) closed
   378/395 with zero new errors, warnings or drill-to-land overlaps. The
