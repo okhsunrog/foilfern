@@ -7134,11 +7134,15 @@ async fn stdio_auto_layout_labels_an_inferred_wire_group_it_cannot_draw() {
         json!({"designator":name,"library_component":device["component"]["uuid"],
             "device":device["uuid"],"value":"x","connections":connections})
     };
-    // Pins 1 and 3 of the fixed part share X around pin 2 and its shunt.
+    // Pins 1 and 3 of the fixed part share X around pin 2 and its bank of
+    // two shunts; the shunt R1 on X makes it a routed group rather than
+    // two labels.
     let mut fixed = part(&demo, "U1", json!({"1":"X","2":"Y","3":"X"}));
     fixed["position"] = json!({"x":101.6,"y":101.6});
     let document = json!({"version":1,"schematic":"Main","auto_layout":true,
-        "add_components":{"u":fixed,"c":part(&cap,"C1",json!({"1":"Y","2":"GND"}))}});
+        "add_components":{"u":fixed,"c":part(&cap,"C1",json!({"1":"Y","2":"GND"})),
+            "d":part(&cap,"C2",json!({"1":"Y","2":"GND"})),
+            "r":part(&cap,"R1",json!({"1":"X","2":"GND"}))}});
     let reply = call(&client, "design_preview", document).await;
     assert_ne!(reply.is_error, Some(true), "{:?}", reply.content);
     let envelope = reply.structured_content.unwrap();
@@ -7164,6 +7168,185 @@ async fn stdio_auto_layout_labels_an_inferred_wire_group_it_cannot_draw() {
         .iter()
         .map(|s| s["pins"].as_array().unwrap().len())
         .sum();
-    assert_eq!(pins, 2, "{x}");
+    assert_eq!(pins, 3, "{x}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_auto_layout_hangs_a_ground_shunt_below_the_lowest_pin_of_its_net() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--workspace").arg(tmp.path().join("ws"));
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call_ok(&client, "server_info", json!({})).await;
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    call_ok(&client, "library_rescan", json!({})).await;
+    call_ok(
+        &client,
+        "project_create",
+        json!({"name":"Regulator","create_board":false}),
+    )
+    .await;
+    let find = |query: &'static str| {
+        let client = &client;
+        async move {
+            call_ok(
+                client,
+                "library_search",
+                json!({"query":query,"kind":"device"}),
+            )
+            .await["elements"][0]
+                .clone()
+        }
+    };
+    let (demo, cap) = (find("Demo Device").await, find("C-0805").await);
+    let part = |device: &Value, name: &str, connections: Value| {
+        json!({"designator":name,"library_component":device["component"]["uuid"],
+            "device":device["uuid"],"value":"x","connections":connections})
+    };
+    // Like VIN, GND and EN of a regulator: one net on the top and bottom
+    // pins of an edge, GND between them, and a GND shunt on that net.
+    let mut fixed = part(&demo, "U1", json!({"1":"VIN","2":"GND","3":"VIN"}));
+    fixed["position"] = json!({"x":101.6,"y":101.6});
+    let document = json!({"version":1,"schematic":"Main","auto_layout":true,
+        "add_components":{"u":fixed,"c":part(&cap,"C1",json!({"1":"VIN","2":"GND"}))}});
+    let preview = call_ok(&client, "design_preview", document).await;
+    assert_eq!(preview["auto_layout"]["labeled"], json!([]), "{preview}");
+    assert_eq!(preview["auto_layout"]["unwired_nets"], json!([]));
+    let anchor = preview["diff"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["field"] == "anchor_position")
+        .unwrap()
+        .clone();
+    assert_eq!(anchor["target"], "u.3", "{anchor}");
+    let vin = preview["connectivity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|net| net["net"] == "VIN")
+        .unwrap()
+        .clone();
+    assert_eq!(vin["drawn"], "continuous", "{vin}");
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":preview["preview"]}),
+    )
+    .await;
+    let sheet = call_ok(&client, "schematic_get", json!({})).await;
+    let pin_y = |name: &str| {
+        sheet["symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|s| s["pins"].as_array().unwrap())
+            .find(|p| p["pin"] == name)
+            .unwrap()["position"]["y"]
+            .as_f64()
+            .unwrap()
+    };
+    // The GND end of the shunt points down.
+    assert!(pin_y("C1.2") < pin_y("C1.1"));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_auto_layout_steps_ground_shunts_at_neighbouring_pins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--workspace").arg(tmp.path().join("ws"));
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call_ok(&client, "server_info", json!({})).await;
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    call_ok(&client, "library_rescan", json!({})).await;
+    call_ok(
+        &client,
+        "project_create",
+        json!({"name":"Pulldowns","create_board":false}),
+    )
+    .await;
+    let find = |query: &'static str| {
+        let client = &client;
+        async move {
+            call_ok(
+                client,
+                "library_search",
+                json!({"query":query,"kind":"device"}),
+            )
+            .await["elements"][0]
+                .clone()
+        }
+    };
+    let (demo, cap) = (find("Demo Device").await, find("C-0805").await);
+    let part = |device: &Value, name: &str, connections: Value| {
+        json!({"designator":name,"library_component":device["component"]["uuid"],
+            "device":device["uuid"],"value":"x","connections":connections})
+    };
+    // Like CC1 and CC2 pull-downs: one GND shunt at each of three
+    // neighbouring pins, in document order from the top pin.
+    let mut fixed = part(&demo, "U1", json!({"1":"A","2":"B","3":"C"}));
+    fixed["position"] = json!({"x":101.6,"y":101.6});
+    let document = json!({"version":1,"schematic":"Main","auto_layout":true,
+        "add_components":{"u":fixed,
+            "a":part(&cap,"C1",json!({"1":"A","2":"GND"})),
+            "b":part(&cap,"C2",json!({"1":"B","2":"GND"})),
+            "c":part(&cap,"C3",json!({"1":"C","2":"GND"}))}});
+    let preview = call_ok(&client, "design_preview", document).await;
+    assert_eq!(preview["auto_layout"]["labeled"], json!([]), "{preview}");
+    assert_eq!(preview["auto_layout"]["unwired_nets"], json!([]));
+    let anchors: Vec<_> = preview["diff"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["field"] == "anchor_position")
+        .cloned()
+        .collect();
+    // The bottom pin goes first, nearest the IC; each next part stands
+    // beyond the previous one.
+    let order: Vec<_> = anchors.iter().map(|a| a["target"].clone()).collect();
+    assert_eq!(order, ["u.3", "u.2", "u.1"], "{anchors:?}");
+    assert!(anchors.iter().all(|a| a["orientation"] == "across"));
+    let distances: Vec<_> = anchors
+        .iter()
+        .map(|a| a["distance_mm"].as_f64().unwrap())
+        .collect();
+    assert!(distances.windows(2).all(|w| w[0] < w[1]), "{distances:?}");
+    for net in ["A", "B", "C"] {
+        let drawn = preview["connectivity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["net"] == net)
+            .unwrap()["drawn"]
+            .clone();
+        assert_eq!(drawn, "continuous", "{net}");
+    }
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":preview["preview"]}),
+    )
+    .await;
+    let sheet = call_ok(&client, "schematic_get", json!({})).await;
+    let pin_y = |name: &str| {
+        sheet["symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|s| s["pins"].as_array().unwrap())
+            .find(|p| p["pin"] == name)
+            .unwrap()["position"]["y"]
+            .as_f64()
+            .unwrap()
+    };
+    for c in ["C1", "C2", "C3"] {
+        assert!(pin_y(&format!("{c}.2")) < pin_y(&format!("{c}.1")), "{c}");
+    }
     client.cancel().await.unwrap();
 }

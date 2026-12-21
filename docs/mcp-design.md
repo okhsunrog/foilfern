@@ -3223,6 +3223,28 @@ own stubs, a `no_clear_anchor` fallback to the free space nearest the pin
 its anchor targeted, the others to the first free row position. Other inference errors, such as a
 branch with no path to the fixed part, still reject the document.
 
+Since API 91 the planner infers a wire group only when it includes a pin
+of a support part. Pins of the fixed part alone, such as DP1 and DP2 of a
+USB-C receptacle around a pin of another net, keep labeled stubs. A loop
+between them would read as if it joined the pins in between. An
+inferred shunt to GND hangs below a horizontal pin. When every part
+anchored at a target is such a shunt, and its net also has the bottom pin
+of that symbol edge (EN below VIN of a regulator), the shunts move to that
+pin. Hanging down then leaves the other pins of the net free for their
+wire. A support part whose inferred group reaches other pins of the same
+edge stays beyond the labeled stubs of the pins in between, so the group's
+wire runs outside them. An inferred inline shunt at a pin at most two grid
+steps from another single inferred shunt on the same edge (CC1 and CC2
+pull-downs, NRST and BOOT0) would touch that part's fields. Such a run of
+pins becomes a staircase: every part in it hangs across on one side, down
+from horizontal pins and right from vertical ones, the other side in the
+reflected plan. The pin nearest that side goes first. Each next part
+starts two grid steps beyond the previous one, so it stands outside the
+earlier parts and its wire does not cross them. Neighbouring across shunts
+without an inline one keep hanging apart. A new part without an
+anchor that shares a net other than GND with a pin of the fixed part
+moves to the free space nearest the first such pin rather than to a row.
+
 Before scoring a newly wired candidate, the planner can slide overlapping
 net labels along lines of the same segment. It limits this repair to newly
 drawn segments, keeps wire geometry fixed, and reports the segment and label

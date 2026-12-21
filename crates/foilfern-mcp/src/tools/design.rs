@@ -919,6 +919,102 @@ fn place_near_pin(
     Ok(())
 }
 
+/// Distance from `target` along its outward direction that clears the
+/// wiring of other-net pins on the same symbol edge lying between `target`
+/// and the other pins of `group` there, plus two grid steps for the group
+/// wire. `None` if the group has no other pin on that edge or nothing lies
+/// in between.
+fn stub_channel(
+    p: &Project,
+    page: SchematicId,
+    target: &PlacedPinRef,
+    group: &[ComponentSignalRef],
+    grid: Length,
+) -> ToolResult<Option<Length>> {
+    let sheet = p
+        .schematic(page)
+        .ok_or_else(|| ToolError::not_found("Schematic not found."))?;
+    let pins = sheet.symbols()[&target.symbol].pins(p.view())?;
+    let Some(own) = pins.iter().find(|view| view.uuid() == target.pin) else {
+        return Ok(None);
+    };
+    let rotation = own.rotation().mapped_to_0_360deg();
+    let outward = (rotation + Angle::DEG180).mapped_to_0_360deg();
+    let (dx, dy): (i64, i64) = if outward == Angle::DEG0 {
+        (1, 0)
+    } else if outward == Angle::DEG90 {
+        (0, 1)
+    } else if outward == Angle::DEG180 {
+        (-1, 0)
+    } else if outward == Angle::DEG270 {
+        (0, -1)
+    } else {
+        return Ok(None);
+    };
+    let origin = own.position();
+    let along = |point: Point| {
+        if dx != 0 {
+            point.y.to_nm()
+        } else {
+            point.x.to_nm()
+        }
+    };
+    let across = |point: Point| {
+        if dx != 0 {
+            point.x.to_nm()
+        } else {
+            point.y.to_nm()
+        }
+    };
+    let edge: Vec<_> = pins
+        .iter()
+        .filter(|view| {
+            view.rotation().mapped_to_0_360deg() == rotation
+                && across(view.position()) == across(origin)
+        })
+        .collect();
+    let others: Vec<i64> = edge
+        .iter()
+        .filter(|view| view.uuid() != target.pin && group.contains(&view.signal()))
+        .map(|view| along(view.position()))
+        .collect();
+    if others.is_empty() {
+        return Ok(None);
+    }
+    let start = along(origin);
+    let (lo, hi) = others
+        .iter()
+        .fold((start, start), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    let between: BTreeSet<Uuid> = edge
+        .iter()
+        .filter(|view| {
+            let at = along(view.position());
+            lo < at && at < hi && !group.contains(&view.signal())
+        })
+        .map(|view| view.uuid())
+        .collect();
+    let mut reach = 0i64;
+    for segment in sheet.net_segments().values() {
+        if !segment
+            .connected_pins()
+            .iter()
+            .any(|(symbol, pin)| *symbol == target.symbol && between.contains(pin))
+        {
+            continue;
+        }
+        let points = segment
+            .junctions()
+            .values()
+            .map(|junction| junction.position())
+            .chain(segment.labels().values().map(|label| label.position()));
+        for point in points {
+            let delta = point - origin;
+            reach = reach.max(delta.x.to_nm() * dx + delta.y.to_nm() * dy);
+        }
+    }
+    Ok((reach > 0).then(|| Length::new(reach) + grid * 2))
+}
+
 /// A point just outside the placed pin `target` (key.pin), if it resolves.
 fn near_pin_point(
     p: &Project,
@@ -1641,12 +1737,30 @@ fn prepare_one(
                 &mut reviewed,
                 &mut added,
             )?;
+            // Without a failed anchor, a floating part goes beside the first
+            // pin of the fixed part that shares one of its signal nets.
+            let fixed_part = doc
+                .add_components
+                .iter()
+                .find(|(_, spec)| spec.position.is_some());
             for key in &floating {
                 let Some(&id) = bindings.get(key) else {
                     continue;
                 };
-                match doc.near_pins.get(*key) {
-                    Some(target) => place_near_pin(tx, page, &bindings, id, target)?,
+                let shared = || -> Option<String> {
+                    let (root, spec) = fixed_part?;
+                    let nets: BTreeSet<&String> = doc.add_components[*key]
+                        .connections
+                        .values()
+                        .filter(|net| *net != "GND")
+                        .collect();
+                    spec.connections
+                        .iter()
+                        .find(|(_, net)| nets.contains(net))
+                        .map(|(pad, _)| format!("{root}.{pad}"))
+                };
+                match doc.near_pins.get(*key).cloned().or_else(shared) {
+                    Some(target) => place_near_pin(tx, page, &bindings, id, &target)?,
                     None => place_near_pin(tx, page, &bindings, id, "")?,
                 }
             }
@@ -2537,6 +2651,9 @@ fn place_anchors<'a>(
     reviewed: &mut BTreeSet<ComponentInstanceId>,
     added: &mut Vec<serde_json::Value>,
 ) -> ToolResult<()> {
+    let lowered =
+        auto_layout::lower_ground_targets(tx.project(), page, bindings, components, anchors)?;
+    let anchors = lowered.as_slice();
     // Validate every anchor, then group them by target in document order.
     let mut seen = BTreeSet::new();
     let mut groups: Vec<(&str, Vec<&PinAnchor>)> = Vec::new();
@@ -2616,7 +2733,23 @@ fn place_anchors<'a>(
     }
     let rows = auto_layout::support_rows(tx.project(), page, bindings, anchors, flip)?;
     let balanced = auto_layout::across_sides(tx.project(), page, bindings, anchors)?;
+    let stairs = auto_layout::stairs(tx.project(), page, bindings, anchors, flip)?;
     groups.sort_by_key(|(target, _)| rows.get(target).map(|r| r.0));
+    // Steps of a staircase take the slots of their flight in rank order.
+    let mut flights = BTreeMap::<usize, Vec<usize>>::new();
+    for (index, (target, _)) in groups.iter().enumerate() {
+        if let Some(stair) = stairs.get(target) {
+            flights.entry(stair.flight).or_default().push(index);
+        }
+    }
+    for slots in flights.values() {
+        let mut steps: Vec<_> = slots.iter().map(|&i| groups[i].clone()).collect();
+        steps.sort_by_key(|(target, _)| stairs[target].rank);
+        for (&slot, step) in slots.iter().zip(steps) {
+            groups[slot] = step;
+        }
+    }
+    let mut reach = BTreeMap::<usize, Length>::new();
     let mut groups = groups.into_iter();
     while let Some((target_ref, members)) = groups.next() {
         let saved = pending.clone();
@@ -2653,7 +2786,11 @@ fn place_anchors<'a>(
                 )));
             }
             let several = members.len() > 1;
+            let stair = stairs.get(target_ref).copied();
             let style = |anchor: &PinAnchor, several: bool| {
+                if stair.is_some() {
+                    return AnchorStyle::Across;
+                }
                 anchor.orientation.unwrap_or(if several {
                     AnchorStyle::Across
                 } else {
@@ -2694,10 +2831,15 @@ fn place_anchors<'a>(
                 .first()
                 .map(|side| side.direction())
                 .unwrap_or(if horizontal { (0, -1) } else { (1, 0) });
+            // The default reflection hangs GND shunts below a horizontal pin;
+            // the reflected plan is the fallback when that layout is blocked.
             let side = if flip { (-side.0, -side.1) } else { side };
             // Neighbouring inferred banks on one edge hang apart in both
             // reflections; the choice depends on geometry, not the flip.
             let mut side = balanced.get(target_ref).copied().unwrap_or(side);
+            if let Some(stair) = stair {
+                side = stair.side;
+            }
             let net_of = |signal: ComponentSignalRef| {
                 p.circuit()
                     .component_instance(signal.component)
@@ -2769,6 +2911,17 @@ fn place_anchors<'a>(
             {
                 clearance = clearance.map(|v| v + grid * 2);
             }
+            // The group still has to reach other pins of this edge (EN to
+            // VIN of a regulator). Its wire runs outside the stubs of the
+            // pins in between, so the part stays beyond them.
+            if branch
+                && let Some(group) = automatic_groups.clone().find(|group| {
+                    group.pins.contains(&target.signal) && group.pins.contains(&owns[0].signal)
+                })
+                && let Some(channel) = stub_channel(p, page, &target, &group.pins, grid)?
+            {
+                clearance = Some(clearance.map_or(channel, |c| c.max(channel)));
+            }
             let mut placed_group = BTreeSet::new();
             let mut previous: Option<Length> = None;
             let mut points = Vec::new();
@@ -2777,6 +2930,11 @@ fn place_anchors<'a>(
                 let distance = match previous {
                     None => clearance.map_or(requested, |room| requested.max(room)),
                     Some(last) => requested.max(last + grid),
+                };
+                // A step starts beyond the previous one and its fields.
+                let distance = match stair.and_then(|stair| reach.get(&stair.flight)) {
+                    Some(&last) => distance.max(last + grid * 2),
+                    None => distance,
                 };
                 let mut distance = distance;
                 let orientation = match style(anchor, several) {
@@ -2838,6 +2996,9 @@ fn place_anchors<'a>(
                 })?;
                 placed_group.insert(own.symbol);
                 previous = Some(placed.distance);
+                if let Some(stair) = stair {
+                    reach.insert(stair.flight, placed.distance);
+                }
                 reviewed.insert(own.signal.component);
                 points.push((placed.target, placed.pin));
                 let mut change = json!({"field":"anchor_position","component":anchor.component,

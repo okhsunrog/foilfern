@@ -352,7 +352,13 @@ pub(super) fn infer(
             .collect();
         // Direct connections and banks are drawn by the anchors themselves.
         // Feedback and branches on series parts need a single routed group.
+        // Pins of the fixed part alone (DP1 and DP2 of a USB-C receptacle,
+        // around a pin of another net) keep labels: a loop between them
+        // reads as if it joined the pins in between.
+        let root_prefix = format!("{root}.");
+        let support = pins.iter().any(|pin| !pin.starts_with(&root_prefix));
         if net != "GND"
+            && support
             && pins.len() > 1
             && (multiple && root_pins.contains_key(net) && pins.len() == 2
                 || root_counts.get(net).is_some_and(|count| *count > 1)
@@ -426,6 +432,102 @@ pub(super) fn infer(
         )
         .collect();
     Ok((plans, labeled))
+}
+
+/// Whether an inferred anchor places a shunt to GND: its part has a GND
+/// connection besides the facing pin.
+pub(super) fn grounded(
+    anchor: &PinAnchor,
+    components: &BTreeMap<String, super::NewComponent>,
+) -> bool {
+    anchor.flexible
+        && components.get(&anchor.component).is_some_and(|part| {
+            part.connections
+                .get(&anchor.pin)
+                .is_some_and(|net| net != "GND")
+                && part.connections.values().any(|net| net == "GND")
+        })
+}
+
+/// GND shunts hang below a horizontal pin. When the net has several pins
+/// on that edge of the fixed part and the lowest is the bottom pin of the
+/// edge (EN below VIN of a regulator), move the inferred shunts there,
+/// where hanging down leaves the other pins free for their wire. Targets
+/// with other anchors stay.
+pub(super) fn lower_ground_targets(
+    p: &super::Project,
+    page: super::SchematicId,
+    bindings: &BTreeMap<&str, super::ComponentInstanceId>,
+    components: &BTreeMap<String, super::NewComponent>,
+    anchors: &[PinAnchor],
+) -> ToolResult<Vec<PinAnchor>> {
+    use super::Angle;
+    let mut out = anchors.to_vec();
+    let sheet = p
+        .schematic(page)
+        .ok_or_else(|| ToolError::not_found("Schematic not found."))?;
+    let pin_of = |reference: &str| -> ToolResult<Option<(super::SymbolId, Angle, super::Length, super::Length)>> {
+        let Ok(pin) = super::placed_pin(p, page, bindings, reference) else {
+            return Ok(None);
+        };
+        Ok(sheet.symbols()[&pin.symbol]
+            .pins(p.view())?
+            .into_iter()
+            .find(|view| view.uuid() == pin.pin)
+            .map(|view| (pin.symbol, view.rotation().mapped_to_0_360deg(), view.position().x, view.position().y)))
+    };
+    let targets: BTreeSet<String> = anchors.iter().map(|a| a.target.clone()).collect();
+    for target in &targets {
+        let members: Vec<usize> = (0..anchors.len())
+            .filter(|&i| &anchors[i].target == target)
+            .collect();
+        if !members.iter().all(|&i| grounded(&anchors[i], components)) {
+            continue;
+        }
+        let Some((root, pad)) = target.split_once('.') else {
+            continue;
+        };
+        let Some(net) = components
+            .get(root)
+            .and_then(|part| part.connections.get(pad))
+        else {
+            continue;
+        };
+        let Some((symbol, angle, x, y)) = pin_of(target)? else {
+            continue;
+        };
+        if angle != Angle::DEG0 && angle != Angle::DEG180 {
+            continue;
+        }
+        let mut lowest = (y, target.clone());
+        for (other, other_net) in &components[root].connections {
+            let reference = format!("{root}.{other}");
+            if other_net != net || targets.contains(&reference) {
+                continue;
+            }
+            if let Some((s, a, ox, oy)) = pin_of(&reference)?
+                && s == symbol
+                && a == angle
+                && ox == x
+                && oy < lowest.0
+            {
+                lowest = (oy, reference);
+            }
+        }
+        // Only the bottom pin of the edge has free room below; a lower pin
+        // with neighbours beneath would push the shunt into their parts.
+        let bottom_of_edge = sheet.symbols()[&symbol]
+            .pins(p.view())?
+            .into_iter()
+            .filter(|view| view.rotation().mapped_to_0_360deg() == angle && view.position().x == x)
+            .all(|view| view.position().y >= lowest.0);
+        if lowest.1 != *target && bottom_of_edge {
+            for &i in &members {
+                out[i].target = lowest.1.clone();
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Hang inferred banks at neighbouring pins of one symbol edge away from
@@ -503,6 +605,110 @@ pub(super) fn across_sides<'a>(
         }
     }
     Ok(sides)
+}
+
+/// One step of a staircase of inferred shunts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stair {
+    /// Direction the parts hang from their wires.
+    pub side: (i64, i64),
+    /// Staircase of the step; steps of one staircase share an edge.
+    pub flight: usize,
+    /// Placement order within the staircase, from the pin nearest the side.
+    pub rank: usize,
+}
+
+/// An inline shunt at a pin at most two grid steps from another anchored
+/// pin collides with the fields of its neighbour. Single inferred shunts at
+/// such pins of one symbol edge, inline or across, hang across on one side
+/// instead (down for horizontal pins, right for vertical ones; the
+/// reflected plan uses the other side) when at least one of them is inline.
+/// The pin nearest that side goes first, and each next part steps outward
+/// beyond the previous one, so no wire crosses a part. Neighbouring across
+/// shunts alone keep hanging apart.
+pub(super) fn stairs<'a>(
+    p: &super::Project,
+    page: super::SchematicId,
+    bindings: &BTreeMap<&str, super::ComponentInstanceId>,
+    anchors: &'a [PinAnchor],
+    flip: bool,
+) -> ToolResult<BTreeMap<&'a str, Stair>> {
+    use super::Angle;
+    let mut targets = BTreeMap::<&str, Vec<&PinAnchor>>::new();
+    for a in anchors {
+        targets.entry(a.target.as_str()).or_default().push(a);
+    }
+    let sheet = p
+        .schematic(page)
+        .ok_or_else(|| ToolError::not_found("Schematic not found."))?;
+    let grid = sheet.grid_interval().to_nm();
+    // Edge (symbol, pin angle, offset across the edge) -> (along, target,
+    // inline).
+    let mut edges = BTreeMap::<_, Vec<(i64, &str, bool)>>::new();
+    for (target, members) in &targets {
+        let [a] = members.as_slice() else {
+            continue;
+        };
+        let inline = a.orientation == Some(AnchorStyle::Inline);
+        if !a.flexible || a.side.is_some() || !inline && a.orientation != Some(AnchorStyle::Across)
+        {
+            continue;
+        }
+        let Ok(pin) = super::placed_pin(p, page, bindings, target) else {
+            continue;
+        };
+        let Some(view) = sheet.symbols()[&pin.symbol]
+            .pins(p.view())?
+            .into_iter()
+            .find(|view| view.uuid() == pin.pin)
+        else {
+            continue;
+        };
+        let rotation = view.rotation().mapped_to_0_360deg();
+        let horizontal = rotation == Angle::DEG0 || rotation == Angle::DEG180;
+        let position = view.position();
+        let (along, across) = if horizontal {
+            (position.y.to_nm(), position.x.to_nm())
+        } else {
+            (position.x.to_nm(), position.y.to_nm())
+        };
+        edges
+            .entry((pin.symbol, rotation.to_micro_deg(), across))
+            .or_default()
+            .push((along, *target, inline));
+    }
+    let mut stairs = BTreeMap::new();
+    let mut flight = 0;
+    for ((_, angle, _), mut pins) in edges {
+        pins.sort_unstable();
+        let horizontal = angle % 180_000_000 == 0;
+        let side = match (horizontal, flip) {
+            (true, false) => (0, -1),
+            (true, true) => (0, 1),
+            (false, false) => (1, 0),
+            (false, true) => (-1, 0),
+        };
+        // Down and left start at the lowest coordinate along the edge.
+        if side.0 + side.1 > 0 {
+            pins.reverse();
+        }
+        let mut start = 0;
+        while start < pins.len() {
+            let mut end = start + 1;
+            while end < pins.len() && (pins[end].0 - pins[end - 1].0).abs() <= grid * 2 {
+                end += 1;
+            }
+            let steps = &pins[start..end];
+            if steps.len() > 1 && steps.iter().any(|step| step.2) {
+                for (rank, &(_, target, _)) in steps.iter().enumerate() {
+                    stairs.insert(target, Stair { side, flight, rank });
+                }
+                flight += 1;
+            }
+            start = end;
+        }
+    }
+    Ok(stairs)
 }
 
 /// Sort direct shunts by physical pin order, independently of document
@@ -729,6 +935,21 @@ mod tests {
                 .all(|a| a.component != "load")
         );
         assert!(retry.add_nets.iter().any(|net| net == "GND"));
+    }
+
+    #[test]
+    fn pins_of_the_fixed_part_alone_keep_labels() {
+        // Two receptacle pins share DP around another net, no support part.
+        let mut doc = topology(
+            serde_json::json!({"1":"DP","2":"DM","3":"DP","4":"VCC"}),
+            serde_json::json!({"1":"VCC","2":"OUT"}),
+        );
+        let _plans = infer(&mut doc, &BTreeSet::new()).unwrap();
+        assert!(
+            doc.wire_groups.iter().all(|g| g.net != "DP"),
+            "{:?}",
+            doc.wire_groups
+        );
     }
 
     #[test]
