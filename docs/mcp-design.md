@@ -1196,6 +1196,17 @@ findings identify both objects. Graphic width and silkscreen clearance
 findings identify the affected polygon, circle or stroke text. Footprint
 graphics include `device_uuid` to identify the placed instance.
 
+Since API 91 every `drc_run` and `erc_run` message carries `approval`, the
+native approval node as one line of text (the form LibrePCB stores). Pass
+1-64 of these strings to `drc_approve` (optional `board`) or `erc_approve`
+to approve reviewed findings, or with `approved:false` to remove the
+approval, in one undo step. The check runs again first; each string must
+match a current message (whitespace is not significant), otherwise nothing
+changes. Repeating a request is a no-op. Approvals are saved with the board
+or project, LibrePCB reads them, and approvals of messages that later
+disappear are dropped by the next check. Approve only findings that were
+reviewed, such as silkscreen widths inside a library footprint.
+
 Escape hatch: `mutation_apply` (core `Mutation` JSON, full validation, one
 undo group), `mutation_schema`.
 

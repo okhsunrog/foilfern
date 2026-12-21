@@ -5144,3 +5144,92 @@ fn automatic_via_cleanup_competes_with_the_checked_original() {
     }
     assert_eq!(board_value(&session), before);
 }
+
+#[test]
+fn drc_messages_are_approved_by_their_approval_text_and_saved() {
+    use foilfern_mcp::tools::output;
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let drc = |session: &mut Session| output::drc_run(session, Default::default()).unwrap().result;
+    let before = drc(&mut session);
+    let errors = before["errors"].as_u64().unwrap();
+    assert!(errors > 0, "{before}");
+    let message = &before["messages"][0];
+    let approval = message["approval"].as_str().unwrap().to_owned();
+    assert!(approval.starts_with("(approved "), "{approval}");
+    // Unknown text is refused without edits.
+    let revision = session.project().unwrap().project().revision();
+    let refused = output::drc_approve(
+        &mut session,
+        args(json!({"approvals":["(approved nothing)"]})),
+    );
+    assert!(refused.is_err());
+    assert_eq!(session.project().unwrap().project().revision(), revision);
+    // Whitespace does not matter; one undo step approves.
+    let spaced = approval.replace(' ', "\n  ");
+    let approved = output::drc_approve(&mut session, args(json!({"approvals":[spaced]})))
+        .unwrap()
+        .result;
+    assert_eq!(approved["changed"], 1, "{approved}");
+    assert_eq!(approved["approved"], 1);
+    let after = drc(&mut session);
+    let severity = message["severity"].as_str().unwrap();
+    let count = |report: &Value| report[format!("{severity}s")].as_u64().unwrap();
+    assert_eq!(count(&after) + 1, count(&before), "{after}");
+    assert_eq!(after["approved"], 1);
+    // Repeating is a no-op; undo removes the approval.
+    let again = output::drc_approve(&mut session, args(json!({"approvals":[approval.clone()]})))
+        .unwrap()
+        .result;
+    assert_eq!(again["changed"], 0);
+    write::undo_redo(&mut session, Default::default(), false).unwrap();
+    assert_eq!(drc(&mut session)["approved"], 0);
+    write::undo_redo(&mut session, Default::default(), true).unwrap();
+    // The approval is saved with the board.
+    let path = session.project().unwrap().file_path();
+    project::project_save(&mut session, Default::default()).unwrap();
+    project::project_close(&mut session, Default::default()).unwrap();
+    project::project_open(&mut session, args(json!({"path":path}))).unwrap();
+    assert_eq!(drc(&mut session)["approved"], 1);
+    // And can be removed again.
+    let removed = output::drc_approve(
+        &mut session,
+        args(json!({"approvals":[approval],"approved":false})),
+    )
+    .unwrap()
+    .result;
+    assert_eq!(removed["changed"], 1);
+    assert_eq!(drc(&mut session)["approved"], 0);
+}
+
+#[test]
+fn erc_messages_are_approved_by_their_approval_text() {
+    use foilfern_mcp::tools::output;
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    // A net with a single pin produces an ERC finding.
+    schematic_edit::component_add(
+        &mut session,
+        args(json!({"part":"R-0805","designator":"R9","value":"1k"})),
+    )
+    .unwrap();
+    schematic_edit::connect(&mut session, args(json!({"net":"LONELY","pins":["R9.1"]}))).unwrap();
+    let erc = |session: &mut Session| output::erc_run(session, Default::default()).unwrap().result;
+    let before = erc(&mut session);
+    let Some(message) = before["messages"].as_array().unwrap().first().cloned() else {
+        panic!("no ERC message to approve: {before}");
+    };
+    let approval = message["approval"].as_str().unwrap().to_owned();
+    let approved = output::erc_approve(&mut session, args(json!({"approvals":[approval.clone()]})))
+        .unwrap()
+        .result;
+    assert_eq!(approved["changed"], 1, "{approved}");
+    assert_eq!(erc(&mut session)["approved"], 1);
+    assert!(
+        output::erc_approve(
+            &mut session,
+            args(json!({"approvals":[approval],"board":"default"}))
+        )
+        .is_err()
+    );
+}

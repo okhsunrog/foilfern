@@ -1585,6 +1585,31 @@ impl FoilfernMcp {
     }
 
     #[tool(
+        description = "Approve (or with approved:false unapprove) current DRC messages of a \
+                       board, as LibrePCB's message list does: pass their messages[].approval \
+                       strings from drc_run. One undo step; approvals are saved in the board \
+                       and read by LibrePCB. Approve only findings you have reviewed."
+    )]
+    async fn drc_approve(
+        &self,
+        Parameters(args): Parameters<output::ApproveArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| output::drc_approve(s, args)).await
+    }
+
+    #[tool(
+        description = "Approve (or with approved:false unapprove) current ERC messages: pass \
+                       their messages[].approval strings from erc_run. One undo step; saved \
+                       with the project and read by LibrePCB."
+    )]
+    async fn erc_approve(
+        &self,
+        Parameters(args): Parameters<output::ApproveArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| output::erc_approve(s, args)).await
+    }
+
+    #[tool(
         description = "Export Gerber and Excellon fabrication files of a board (planes are \
                        rebuilt first)."
     )]

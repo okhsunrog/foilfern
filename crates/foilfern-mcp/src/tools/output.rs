@@ -207,6 +207,20 @@ fn severity_str(s: Severity) -> &'static str {
     }
 }
 
+/// The native approval node of a check message as one line of text.
+/// `drc_approve` and `erc_approve` accept it back; whitespace is not
+/// significant when matching.
+pub(crate) fn approval_text(approval: &foilfern_core::serialization::SExpression) -> String {
+    approval
+        .to_string_with_mode(Default::default())
+        .map(|text| normalize_approval(&text))
+        .unwrap_or_default()
+}
+
+fn normalize_approval(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub(super) fn erc_message_json(p: &Project, message: &ErcMessage) -> Value {
     let msg = message.message();
     let title = message.diagnostic_title(p);
@@ -218,6 +232,7 @@ pub(super) fn erc_message_json(p: &Project, message: &ErcMessage) -> Value {
         "kind": format!("{:?}", message.kind()),
         "schematic": message.schematic().and_then(|id| p.schematic(id)).map(|s| s.name().as_str()),
         "approved": p.erc_approvals().contains(message.approval()),
+        "approval": approval_text(message.approval()),
         "locations": msg.locations().iter().map(views::path).collect::<Vec<_>>(),
     });
     if title != msg.message() {
@@ -936,6 +951,170 @@ pub struct DrcArgs {
     pub include_approved: bool,
 }
 
+/// Arguments of `drc_approve` and `erc_approve`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveArgs {
+    /// Board name, index or UUID (drc_approve only; default: first board).
+    #[serde(default)]
+    pub board: Option<String>,
+    /// 1-64 `approval` strings from the messages of drc_run or erc_run.
+    pub approvals: Vec<String>,
+    /// true to approve (default), false to remove the approval.
+    #[serde(default)]
+    pub approved: Option<bool>,
+    /// Revision the request was prepared against.
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+}
+
+/// Resolves requested approval strings against current messages.
+/// Every string must match exactly one current message.
+fn resolve_approvals<'a, M>(
+    requested: &[String],
+    messages: &'a [M],
+    approval: impl for<'b> Fn(&'b M) -> &'b foilfern_core::serialization::SExpression,
+) -> ToolResult<Vec<&'a M>> {
+    if !(1..=64).contains(&requested.len()) {
+        return Err(ToolError::invalid("Supply 1 to 64 approval strings."));
+    }
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    for text in requested {
+        let wanted = normalize_approval(text);
+        match messages
+            .iter()
+            .find(|m| approval_text(approval(m)) == wanted)
+        {
+            Some(message) => found.push(message),
+            None => missing.push(text.clone()),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(ToolError::invalid(format!(
+            "{} approval string(s) match no current message; run the check again and copy messages[].approval: {}",
+            missing.len(),
+            missing.join(" | ")
+        )));
+    }
+    Ok(found)
+}
+
+/// `drc_approve`: approve or unapprove current DRC messages, as the
+/// upstream message list does, in one undo step.
+pub fn drc_approve(session: &mut Session, args: ApproveArgs) -> ToolResult<ToolOutput> {
+    let open = session.project_mut()?;
+    super::write::check_revision(open.project(), args.expected_revision)?;
+    let (_, board, _) = resolve::board(open.project(), args.board.as_deref())?;
+    let result = open
+        .editor
+        .update_derived_data(|p| p.run_drc(board, None, false, &|_| {}))?
+        .map_err(|e| ToolError::internal(format!("The DRC could not run: {e}")))?;
+    open.editor.update_drc_approvals(board, &result)?;
+    let approved = args.approved.unwrap_or(true);
+    let selected = resolve_approvals(&args.approvals, &result.messages, |m| m.approval())?;
+    let current = open
+        .project()
+        .board(board)
+        .map(|b| b.drc_approvals().clone())
+        .unwrap_or_default();
+    let mutations: Vec<_> = selected
+        .iter()
+        .filter(|m| current.contains(m.approval()) != approved)
+        .map(|m| {
+            foilfern_core::project::Mutation::Board(
+                foilfern_core::project::BoardMutation::SetDrcApproval {
+                    board,
+                    approval: m.approval().clone(),
+                    approved,
+                },
+            )
+        })
+        .collect();
+    let changed = mutations.len();
+    if changed > 0 {
+        open.editor.apply_mutations(
+            if approved {
+                "Approve DRC messages"
+            } else {
+                "Remove DRC message approvals"
+            },
+            mutations,
+        )?;
+    }
+    let p = open.project();
+    let approvals = p
+        .board(board)
+        .map(|b| b.drc_approvals().clone())
+        .unwrap_or_default();
+    let (mut errors, mut warnings, mut hints, mut total_approved) = (0, 0, 0, 0);
+    for m in &result.messages {
+        if approvals.contains(m.approval()) {
+            total_approved += 1;
+            continue;
+        }
+        match m.message().severity() {
+            Severity::Error => errors += 1,
+            Severity::Warning => warnings += 1,
+            Severity::Hint => hints += 1,
+        }
+    }
+    let rows: Vec<_> = selected
+        .iter()
+        .map(|m| {
+            json!({"severity":severity_str(m.message().severity()),"message":m.message().message(),
+                "kind":format!("{:?}", m.kind()),"approved":approvals.contains(m.approval()),
+                "approval":approval_text(m.approval())})
+        })
+        .collect();
+    ToolOutput::new(
+        format!(
+            "{} DRC message(s) {}; {changed} changed. Remaining: {errors} error(s), {warnings} warning(s), {hints} hint(s), {total_approved} approved. Save the project to keep it.",
+            selected.len(),
+            if approved { "approved" } else { "unapproved" }
+        ),
+        json!({"board":board,"changed":changed,"messages":rows,"errors":errors,
+            "warnings":warnings,"hints":hints,"approved":total_approved,
+            "revision":p.revision()}),
+    )
+}
+
+/// `erc_approve`: approve or unapprove current ERC messages in one undo step.
+pub fn erc_approve(session: &mut Session, args: ApproveArgs) -> ToolResult<ToolOutput> {
+    if args.board.is_some() {
+        return Err(ToolError::invalid("erc_approve takes no board."));
+    }
+    let open = session.project_mut()?;
+    super::write::check_revision(open.project(), args.expected_revision)?;
+    let messages = run_erc(open.project());
+    open.editor.update_erc_approvals(&messages)?;
+    let approved = args.approved.unwrap_or(true);
+    let selected = resolve_approvals(&args.approvals, &messages, |m| m.approval())?;
+    let mutations: Vec<_> = selected
+        .iter()
+        .filter(|m| open.project().erc_approvals().contains(m.approval()) != approved)
+        .map(|m| foilfern_core::project::Mutation::SetErcApproval {
+            approval: m.approval().clone(),
+            approved,
+        })
+        .collect();
+    let changed = mutations.len();
+    if changed > 0 {
+        open.editor.apply_mutations(
+            if approved {
+                "Approve ERC messages"
+            } else {
+                "Remove ERC message approvals"
+            },
+            mutations,
+        )?;
+    }
+    let mut out = erc_report(open.project(), &messages, false)?;
+    out.result["changed"] = json!(changed);
+    out.result["revision"] = json!(open.project().revision());
+    Ok(out)
+}
+
 /// `drc_run`.
 pub fn drc_run(session: &mut Session, args: DrcArgs) -> ToolResult<ToolOutput> {
     let open = session.project_mut()?;
@@ -976,6 +1155,7 @@ pub fn drc_run(session: &mut Session, args: DrcArgs) -> ToolResult<ToolOutput> {
             "description": msg.description(),
             "kind": format!("{:?}", m.kind()),
             "approved": is_approved,
+            "approval": approval_text(m.approval()),
             "objects": drc_objects(m),
             "locations": msg.locations().iter().map(views::path).collect::<Vec<_>>(),
         }));
