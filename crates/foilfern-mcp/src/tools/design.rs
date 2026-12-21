@@ -1766,10 +1766,17 @@ fn prepare_one(
             }
             // Clear all managed old routes before routing from the final block
             // positions. Their stretched geometry must not obstruct one another.
+            // An anchor placed across a target pin may already have removed
+            // that pin's stub, which the group listed before anchoring.
             if block_moved {
+                let remaining = tx.project().schematic(page)
+                    .ok_or_else(|| ToolError::not_found("Schematic not found."))?
+                    .net_segments().keys().copied().collect::<BTreeSet<_>>();
                 let segments: BTreeSet<_> = wire_edits.iter()
                     .filter(|(_, _, _, follows_block)| *follows_block)
-                    .flat_map(|(_, _, segments, _)| segments.iter().copied()).collect();
+                    .flat_map(|(_, _, segments, _)| segments.iter().copied())
+                    .filter(|segment| remaining.contains(segment))
+                    .collect();
                 for segment in segments {
                     tx.apply(Mutation::Schematic(SchematicMutation::RemoveNetSegment(NetSegmentRef {
                         schematic: page, segment,

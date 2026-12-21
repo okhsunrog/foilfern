@@ -7472,3 +7472,75 @@ async fn stdio_device_place_keeps_legend_on_the_board_after_a_rotation() {
     assert!(same.get("legend_refit").is_none(), "{same:#}");
     client.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn stdio_block_groups_survive_an_anchor_that_replaced_their_target_stub() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--workspace").arg(tmp.path().join("ws"));
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call_ok(&client, "server_info", json!({})).await;
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    call_ok(&client, "library_rescan", json!({})).await;
+    call_ok(
+        &client,
+        "project_create",
+        json!({"name":"Stub","create_board":false}),
+    )
+    .await;
+    let find = |query: &'static str| {
+        let client = &client;
+        async move {
+            call_ok(
+                client,
+                "library_search",
+                json!({"query":query,"kind":"device"}),
+            )
+            .await["elements"][0]
+                .clone()
+        }
+    };
+    let (demo, cap, res) = (
+        find("Demo Device").await,
+        find("C-0805").await,
+        find("R-0805").await,
+    );
+    let part = |device: &Value, name: &str, connections: Value| {
+        json!({"designator":name,"library_component":device["component"]["uuid"],
+            "device":device["uuid"],"value":"x","connections":connections})
+    };
+    let mut fixed = part(&demo, "U1", json!({"1":"P"}));
+    fixed["position"] = json!({"x":50.8,"y":101.6});
+    // C1 hangs across U1.1 without its own wire, so placing it replaces
+    // the stub of U1.1, which the P group had listed to redraw after the
+    // block moved (the regulator VOUT of a run-4 power block).
+    let document = json!({"version":1,"schematic":"Main",
+        "add_components":{"u":fixed,
+            "c":part(&cap,"C1",json!({"1":"P","2":"GND"})),
+            "r":part(&res,"R1",json!({"1":"P","2":"X"})),
+            "d":part(&res,"R2",json!({"1":"X","2":"GND"}))},
+        "anchors":[{"component":"c","pin":"1","target":"u.1","orientation":"across","wire":false}],
+        "block":{"members":["r","d"],"min":{"x":76.2,"y":63.5},"max":{"x":101.6,"y":101.6},
+            "direction":"column","gap":1.27},
+        "wire_groups":[{"net":"P","pins":["u.1","c.1","r.1"]},{"net":"X","pins":["r.2","d.1"]}]});
+    let preview = call_ok(&client, "design_preview", document).await;
+    let anchored = preview["diff"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["field"] == "anchor_position")
+        .unwrap()
+        .clone();
+    assert!(anchored["removed_target_stub"].is_string(), "{anchored}");
+    let p = preview["connectivity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|net| net["net"] == "P")
+        .unwrap()
+        .clone();
+    assert_eq!(p["drawn"], "continuous", "{p}");
+    client.cancel().await.unwrap();
+}
