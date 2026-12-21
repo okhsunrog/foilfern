@@ -23,7 +23,10 @@ Headers and other parts without a support role keep labeled stubs, so a
 one-IC board with connectors needs only the IC position and each part's
 `connections`. A support part without room beside its pin falls back to
 labels with a warning. Check `auto_layout.labeled` and move it by hand if
-it belongs next to the IC.
+it belongs next to the IC. To give a connector its own support parts (CC
+resistors on a USB-C receptacle beside its ESD array), give the connector
+a position too: each positioned part anchors the parts it reaches first,
+and nets between positioned parts keep labels.
 
 ## Keep the reviewed layout between CLI calls
 

@@ -1,5 +1,5 @@
-//! Infer local schematic connections around one fixed symbol, then compare
-//! detached layouts using the same measurements as schematic review.
+//! Infer local schematic connections around each fixed symbol, then
+//! compare detached layouts using the same measurements as schematic review.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -97,12 +97,18 @@ fn reversals(n: usize) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// Candidate plans and the parts drawn with labels, with the reason.
+pub(super) type Inferred = (Vec<Plan>, Vec<(String, Labeled)>);
+
 /// Also returns the parts drawn with labels. `labeled` names support
 /// parts that failed placement in an earlier inference.
-pub(super) fn infer(
-    doc: &mut DesignDocument,
-    labeled: &BTreeSet<String>,
-) -> ToolResult<(impl Iterator<Item = Plan> + use<>, Vec<(String, Labeled)>)> {
+///
+/// Several positioned parts (an ESD array beside a USB-C receptacle) are
+/// each the fixed part of their own support circuit: every other part
+/// belongs to the fixed part it reaches first through nets other than GND,
+/// and the circuits are inferred separately. Nets between fixed parts keep
+/// labels.
+pub(super) fn infer(doc: &mut DesignDocument, labeled: &BTreeSet<String>) -> ToolResult<Inferred> {
     if doc.schematic.is_none()
         || doc.board_layout.is_some()
         || doc.block.is_some()
@@ -114,21 +120,149 @@ pub(super) fn infer(
         ));
     }
     let parts = &doc.add_components;
-    let mut fixed = parts.iter().filter(|(_, part)| part.position.is_some());
-    let Some((root, ic)) = fixed.next().filter(|_| parts.len() >= 2) else {
+    let roots: Vec<String> = parts
+        .iter()
+        .filter(|(_, part)| part.position.is_some())
+        .map(|(key, _)| key.clone())
+        .collect();
+    if roots.is_empty() || parts.len() < 2 {
+        return Err(ToolError::invalid(
+            "auto_layout needs at least one fixed symbol (with a position) and one support part in add_components.",
+        ));
+    }
+    if parts
+        .values()
+        .any(|part| part.assign_only || (part.position.is_none() && part.rotation.is_some()))
+    {
+        return Err(ToolError::invalid(
+            "For auto_layout give a rotation only to fixed symbols (with a position) and omit assign_only.",
+        ));
+    }
+    if roots.len() == 1 {
+        let (plans, labeled) = infer_one(doc, labeled)?;
+        return Ok((plans.collect(), labeled));
+    }
+    // Every other part joins the fixed part it reaches first.
+    let signals = |key: &str| -> BTreeSet<&str> {
+        parts[key]
+            .connections
+            .values()
+            .map(String::as_str)
+            .filter(|net| *net != "GND")
+            .collect()
+    };
+    let mut owner: BTreeMap<String, usize> = roots
+        .iter()
+        .enumerate()
+        .map(|(index, key)| (key.clone(), index))
+        .collect();
+    let mut frontier = roots.clone();
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for key in &frontier {
+            let nets = signals(key);
+            let reached: Vec<String> = parts
+                .keys()
+                .filter(|other| !owner.contains_key(*other))
+                .filter(|other| !signals(other).is_disjoint(&nets))
+                .cloned()
+                .collect();
+            for other in reached {
+                owner.insert(other.clone(), owner[key]);
+                next.push(other);
+            }
+        }
+        frontier = next;
+    }
+    // Parts without any path keep the first fixed part, which reports them.
+    let mut circuits = vec![Vec::new(); roots.len()];
+    for key in parts.keys() {
+        circuits[owner.get(key).copied().unwrap_or(0)].push(key.clone());
+    }
+    let mut pool = std::mem::take(&mut doc.add_components);
+    let mut per_root = Vec::new();
+    let mut all_labeled = Vec::new();
+    for keys in circuits.into_iter().filter(|keys| keys.len() > 1) {
+        doc.add_components = keys
+            .iter()
+            .filter_map(|key| pool.remove(key).map(|part| (key.clone(), part)))
+            .collect();
+        let inferred =
+            infer_one(doc, labeled).map(|(plans, labeled)| (plans.collect::<Vec<_>>(), labeled));
+        pool.append(&mut doc.add_components);
+        let (plans, labeled) = match inferred {
+            Ok(inferred) => inferred,
+            Err(error) => {
+                doc.add_components = pool;
+                return Err(error);
+            }
+        };
+        per_root.push(plans);
+        all_labeled.extend(labeled);
+    }
+    doc.add_components = pool;
+    Ok((combine(per_root), all_labeled))
+}
+
+/// Joins the plans of separate circuits by index, keeping each reflection
+/// together. A circuit with fewer choices repeats its last one.
+fn combine(per_root: Vec<Vec<Plan>>) -> Vec<Plan> {
+    let mut plans = Vec::new();
+    let count = per_root
+        .iter()
+        .map(|plans| plans.iter().filter(|plan| !plan.flip).count())
+        .max()
+        .unwrap_or(0);
+    for index in 0..count {
+        let mut pair = Vec::new();
+        for flip in [false, true] {
+            let mut anchors = Vec::new();
+            let mut any = false;
+            for plans in &per_root {
+                let same: Vec<&Plan> = plans.iter().filter(|plan| plan.flip == flip).collect();
+                any |= !same.is_empty();
+                // Without a reflected plan, the circuit has nothing to reflect.
+                let chosen = same
+                    .get(index.min(same.len().saturating_sub(1)))
+                    .copied()
+                    .or_else(|| {
+                        let unreflected: Vec<&Plan> =
+                            plans.iter().filter(|plan| !plan.flip).collect();
+                        unreflected
+                            .get(index.min(unreflected.len().saturating_sub(1)))
+                            .copied()
+                    });
+                if let Some(plan) = chosen {
+                    anchors.extend(plan.anchors.iter().cloned());
+                }
+            }
+            if any {
+                pair.push(Plan {
+                    anchors,
+                    flip,
+                    finish_pair: false,
+                });
+            }
+        }
+        if let Some(last) = pair.last_mut() {
+            last.finish_pair = true;
+        }
+        plans.extend(pair);
+    }
+    plans
+}
+
+/// The support circuit of the one positioned part in `doc`.
+fn infer_one(
+    doc: &mut DesignDocument,
+    labeled: &BTreeSet<String>,
+) -> ToolResult<(impl Iterator<Item = Plan> + use<>, Vec<(String, Labeled)>)> {
+    let parts = &doc.add_components;
+    let Some((root, ic)) = parts.iter().find(|(_, part)| part.position.is_some()) else {
         return Err(ToolError::invalid(
             "auto_layout needs one fixed symbol and at least one support part in add_components.",
         ));
     };
-    if fixed.next().is_some()
-        || parts
-            .values()
-            .any(|part| part.assign_only || (part.position.is_none() && part.rotation.is_some()))
-    {
-        return Err(ToolError::invalid(
-            "For auto_layout give only the fixed symbol a position or rotation and omit assign_only.",
-        ));
-    }
 
     // A series part spans two local nets. Shunt parts have one local net
     // and optionally GND. Never guess a rail from a designator or value.
@@ -792,7 +926,12 @@ mod tests {
             serde_json::json!({"1":"VCC","2":"VCC"}),
             serde_json::json!({"1":"VCC","2":"OUT"}),
         );
-        let p = infer(&mut doc, &BTreeSet::new()).unwrap().0.next().unwrap();
+        let p = infer(&mut doc, &BTreeSet::new())
+            .unwrap()
+            .0
+            .into_iter()
+            .next()
+            .unwrap();
         assert!(
             p.anchors
                 .iter()
@@ -819,7 +958,8 @@ mod tests {
             serde_json::json!({"1":"VCC","2":"BOOT","3":"VCC"}),
             serde_json::json!({"1":"VCC","2":"BOOT"}),
         );
-        let (mut plans, labeled) = infer(&mut doc, &BTreeSet::new()).unwrap();
+        let (plans, labeled) = infer(&mut doc, &BTreeSet::new()).unwrap();
+        let mut plans = plans.into_iter();
         assert!(labeled.is_empty());
         let plan = plans.next().unwrap();
         let link = plan.anchors.iter().find(|a| a.component == "link").unwrap();
@@ -836,7 +976,8 @@ mod tests {
             serde_json::json!({"1":"VCC","2":"RST"}),
             serde_json::json!({"1":"RST","2":"RST","3":"GND","4":"GND"}),
         );
-        let (mut plans, labeled) = infer(&mut doc, &BTreeSet::new()).unwrap();
+        let (plans, labeled) = infer(&mut doc, &BTreeSet::new()).unwrap();
+        let mut plans = plans.into_iter();
         assert!(labeled.is_empty());
         let plan = plans.next().unwrap();
         assert!(
@@ -878,7 +1019,12 @@ mod tests {
             }))
             .unwrap(),
         );
-        let plan = infer(&mut doc, &BTreeSet::new()).unwrap().0.next().unwrap();
+        let plan = infer(&mut doc, &BTreeSet::new())
+            .unwrap()
+            .0
+            .into_iter()
+            .next()
+            .unwrap();
         assert_eq!(plan.anchors.len(), 3);
         assert!(
             plan.anchors
@@ -902,7 +1048,8 @@ mod tests {
             }))
             .unwrap(),
         );
-        let (mut plans, labeled) = infer(&mut doc, &BTreeSet::new()).unwrap();
+        let (plans, labeled) = infer(&mut doc, &BTreeSet::new()).unwrap();
+        let mut plans = plans.into_iter();
         assert_eq!(labeled, [("header".to_owned(), Labeled::NoSupportRole)]);
         let plan = plans.next().unwrap();
         assert!(plan.anchors.iter().all(|a| a.component != "header"));
@@ -925,7 +1072,8 @@ mod tests {
             serde_json::json!({"1":"VCC","2":"OUT"}),
         );
         let labeled = BTreeSet::from(["load".to_owned()]);
-        let (mut plans, _) = infer(&mut retry, &labeled).unwrap();
+        let (plans, _) = infer(&mut retry, &labeled).unwrap();
+        let mut plans = plans.into_iter();
         assert!(
             plans
                 .next()
@@ -935,6 +1083,37 @@ mod tests {
                 .all(|a| a.component != "load")
         );
         assert!(retry.add_nets.iter().any(|net| net == "GND"));
+    }
+
+    #[test]
+    fn each_fixed_part_anchors_its_own_support_parts() {
+        let mut doc: DesignDocument = serde_json::from_value(serde_json::json!({
+            "version":1,"schematic":"Main","auto_layout":true,
+            "add_components":{
+                "jack":{"designator":"J1","value":"usb","position":{"x":10,"y":50},
+                    "connections":{"1":"CC1","2":"DP","3":"GND"}},
+                "esd":{"designator":"U2","value":"esd","position":{"x":60,"y":50},
+                    "connections":{"1":"DP","2":"GND","3":"VBUS"}},
+                "pull":{"designator":"R1","value":"5k1","connections":{"1":"CC1","2":"GND"}},
+                "cap":{"designator":"C1","value":"100n","connections":{"1":"VBUS","2":"GND"}}
+            }
+        }))
+        .unwrap();
+        let (plans, labeled) = infer(&mut doc, &BTreeSet::new()).unwrap();
+        assert!(labeled.is_empty(), "{labeled:?}");
+        let targets: BTreeMap<_, _> = plans[0]
+            .anchors
+            .iter()
+            .map(|a| (a.component.as_str(), a.target.as_str()))
+            .collect();
+        assert_eq!(
+            targets,
+            BTreeMap::from([("cap", "esd.3"), ("pull", "jack.1")])
+        );
+        // DP joins only the fixed parts and keeps labels.
+        assert!(doc.wire_groups.iter().all(|g| g.net != "DP"));
+        // Every part is still created.
+        assert_eq!(doc.add_components.len(), 4);
     }
 
     #[test]

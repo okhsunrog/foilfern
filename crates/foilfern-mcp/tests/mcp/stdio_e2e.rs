@@ -7715,3 +7715,78 @@ async fn stdio_wire_group_blocked_by_a_later_group_stub_is_drawn_after_it() {
     assert_eq!(groups, ["A", "B"]);
     client.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn stdio_auto_layout_anchors_support_parts_at_each_fixed_part() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--workspace").arg(tmp.path().join("ws"));
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call_ok(&client, "server_info", json!({})).await;
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    call_ok(&client, "library_rescan", json!({})).await;
+    call_ok(
+        &client,
+        "project_create",
+        json!({"name":"Two roots","create_board":false}),
+    )
+    .await;
+    let find = |query: &'static str| {
+        let client = &client;
+        async move {
+            call_ok(
+                client,
+                "library_search",
+                json!({"query":query,"kind":"device"}),
+            )
+            .await["elements"][0]
+                .clone()
+        }
+    };
+    let (demo, cap) = (find("Demo Device").await, find("C-0805").await);
+    let part = |device: &Value, name: &str, connections: Value| {
+        json!({"designator":name,"library_component":device["component"]["uuid"],
+            "device":device["uuid"],"value":"x","connections":connections})
+    };
+    // Like a USB-C receptacle and its ESD array: both have a position, they
+    // share LINK, and each has its own support part.
+    let mut jack = part(&demo, "J1", json!({"1":"CC","2":"LINK"}));
+    jack["position"] = json!({"x":101.6,"y":101.6});
+    let mut esd = part(&demo, "U2", json!({"1":"VBUS","2":"LINK"}));
+    esd["position"] = json!({"x":177.8,"y":101.6});
+    let document = json!({"version":1,"schematic":"Main","auto_layout":true,
+        "add_components":{"j":jack,"u":esd,
+            "r":part(&cap,"R1",json!({"1":"CC","2":"GND"})),
+            "c":part(&cap,"C1",json!({"1":"VBUS","2":"GND"}))}});
+    let preview = call_ok(&client, "design_preview", document).await;
+    assert_eq!(preview["auto_layout"]["labeled"], json!([]), "{preview}");
+    let targets: std::collections::BTreeMap<String, String> = preview["diff"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["field"] == "anchor_position")
+        .map(|d| {
+            (
+                d["component"].as_str().unwrap().to_owned(),
+                d["target"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        std::collections::BTreeMap::from([("c".into(), "u.1".into()), ("r".into(), "j.1".into())])
+    );
+    for net in ["CC", "VBUS"] {
+        let drawn = preview["connectivity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["net"] == net)
+            .unwrap()["drawn"]
+            .clone();
+        assert_eq!(drawn, "continuous", "{net}");
+    }
+    client.cancel().await.unwrap();
+}

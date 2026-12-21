@@ -3284,6 +3284,15 @@ own stubs, a `no_clear_anchor` fallback to the free space nearest the pin
 its anchor targeted, the others to the first free row position. Other inference errors, such as a
 branch with no path to the fixed part, still reject the document.
 
+Since API 93 `auto_layout` accepts several positioned components. Each is
+the fixed part of its own support circuit: every other part belongs to the
+positioned part it reaches first through nets other than GND (in key order
+on a tie), and each circuit is inferred as before. Their candidate plans
+are combined by index, each reflection together. Nets that join positioned
+parts keep labels. Only positioned parts may have a rotation. A USB-C
+receptacle and its ESD array can then both be placed, with the CC
+resistors anchored at the receptacle instead of labeled with `no_path`.
+
 Since API 91 the planner infers a wire group only when it includes a pin
 of a support part. Pins of the fixed part alone, such as DP1 and DP2 of a
 USB-C receptacle around a pin of another net, keep labeled stubs. A loop

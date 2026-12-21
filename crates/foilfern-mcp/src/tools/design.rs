@@ -1738,26 +1738,26 @@ fn prepare_one(
                 &mut added,
             )?;
             // Without a failed anchor, a floating part goes beside the first
-            // pin of the fixed part that shares one of its signal nets.
-            let fixed_part = doc
-                .add_components
-                .iter()
-                .find(|(_, spec)| spec.position.is_some());
+            // pin of a fixed part that shares one of its signal nets.
             for key in &floating {
                 let Some(&id) = bindings.get(key) else {
                     continue;
                 };
                 let shared = || -> Option<String> {
-                    let (root, spec) = fixed_part?;
                     let nets: BTreeSet<&String> = doc.add_components[*key]
                         .connections
                         .values()
                         .filter(|net| *net != "GND")
                         .collect();
-                    spec.connections
+                    doc.add_components
                         .iter()
-                        .find(|(_, net)| nets.contains(net))
-                        .map(|(pad, _)| format!("{root}.{pad}"))
+                        .filter(|(_, spec)| spec.position.is_some())
+                        .find_map(|(root, spec)| {
+                            spec.connections
+                                .iter()
+                                .find(|(_, net)| nets.contains(net))
+                                .map(|(pad, _)| format!("{root}.{pad}"))
+                        })
                 };
                 match doc.near_pins.get(*key).cloned().or_else(shared) {
                     Some(target) => place_near_pin(tx, page, &bindings, id, &target)?,
