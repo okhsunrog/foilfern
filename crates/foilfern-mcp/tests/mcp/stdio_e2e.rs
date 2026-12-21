@@ -6694,6 +6694,11 @@ async fn stdio_design_preview_warns_about_off_grid_pins() {
     let shifted = preview(1.27).await;
     assert_eq!(shifted["result"]["off_grid_pins"][0]["component"], "R1");
     assert_eq!(shifted["result"]["off_grid_pins"][0]["pins"], 2);
+    // Both pins share the offset, so one move puts the part on the grid.
+    assert_eq!(
+        shifted["result"]["off_grid_pins"][0]["move_mm"],
+        json!({"x":-1.27,"y":0.0})
+    );
     assert!(shifted["warnings"].as_array().unwrap().iter().any(|w| {
         w.as_str()
             .unwrap()

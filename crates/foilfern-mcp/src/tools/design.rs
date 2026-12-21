@@ -1991,7 +1991,7 @@ fn prepare_one(
         }
         output.result["off_grid_pins"] = json!(off_grid);
         output = output.warn(format!(
-            "{} reviewed component(s) have pins off the {} mm page grid: {listed}. Wires and labels attached to those pins cannot stay on the grid; place symbols so their pins land on it.",
+            "{} reviewed component(s) have pins off the {} mm page grid: {listed}. Wires and labels attached to those pins cannot stay on the grid; place symbols so their pins land on it. off_grid_pins[].move_mm, when present, is the shift that puts every pin of that component on the grid.",
             names.len(),
             schematic.grid_interval().get().to_mm(),
         ));
@@ -3188,18 +3188,42 @@ fn off_grid_pins(
     reviewed: &BTreeSet<ComponentInstanceId>,
 ) -> ToolResult<Vec<serde_json::Value>> {
     let grid = schematic.grid_interval();
-    let mut counts: BTreeMap<ComponentInstanceId, usize> = BTreeMap::new();
+    let step = grid.to_nm();
+    // Off-grid pin count and, when every pin of every symbol of the
+    // component shares one offset, the move that puts them on the grid.
+    let mut counts: BTreeMap<ComponentInstanceId, (usize, Option<Point>)> = BTreeMap::new();
     for symbol in schematic.symbols().values() {
         if !reviewed.contains(&symbol.component()) {
             continue;
         }
-        let off = symbol
-            .pins(project.view())?
+        let pins = symbol.pins(project.view())?;
+        let off = pins
             .iter()
             .filter(|pin| !pin.position().is_on_grid(grid))
             .count();
-        if off > 0 {
-            *counts.entry(symbol.component()).or_default() += off;
+        if off == 0 {
+            continue;
+        }
+        // The smaller of the two moves along each axis.
+        let correction = |v: Length| {
+            let r = v.to_nm().rem_euclid(step);
+            Length::new(if r * 2 > step { step - r } else { -r })
+        };
+        let moves: BTreeSet<_> = pins
+            .iter()
+            .map(|pin| {
+                let p = pin.position();
+                (correction(p.x).to_nm(), correction(p.y).to_nm())
+            })
+            .collect();
+        let shift = match moves.iter().collect::<Vec<_>>().as_slice() {
+            [(x, y)] => Some(Point::new(Length::new(*x), Length::new(*y))),
+            _ => None,
+        };
+        let entry = counts.entry(symbol.component()).or_insert((0, shift));
+        entry.0 += off;
+        if entry.1 != shift {
+            entry.1 = None;
         }
     }
     let mut entries: Vec<_> = counts
@@ -3209,7 +3233,13 @@ fn off_grid_pins(
     entries.sort_by(|a, b| natural_designator_order(&a.0, &b.0));
     Ok(entries
         .into_iter()
-        .map(|(component, pins)| json!({"component": component, "pins": pins}))
+        .map(|(component, (pins, shift))| {
+            let mut entry = json!({"component": component, "pins": pins});
+            if let Some(shift) = shift {
+                entry["move_mm"] = json!({"x": shift.x.to_mm(), "y": shift.y.to_mm()});
+            }
+            entry
+        })
         .collect())
 }
 

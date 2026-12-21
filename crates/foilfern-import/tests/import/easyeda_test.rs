@@ -574,3 +574,42 @@ fn multi_unit_symbols_share_one_pin_map_and_reject_ambiguous_units() {
     raw["subparts"][1]["dataStr"]["BBox"] = Value::Null;
     assert!(easyeda::convert(&raw, "C123", &hash).is_err());
 }
+
+#[test]
+fn pins_half_a_grid_step_off_the_source_origin_land_on_the_grid() {
+    let mut raw = source();
+    // A body centered on the origin puts both pins 1.27 mm off the grid.
+    raw["dataStr"]["shape"] = json!([
+        "P~show~0~1~85~105~180~pin1~0^^85~105^^M85,105h5~#000^^1~90~105~0~A~start",
+        "P~show~0~2~115~105~0~pin2~0^^115~105^^M115,105h-5~#000^^1~110~105~0~B~start",
+        "R~90~100~0~0~20~10~#000~0.5~0~none~box"
+    ]);
+    let hash = "c".repeat(64);
+    let part = easyeda::convert(&raw, "C123", &hash).unwrap();
+    let on_grid = |nm: i64| nm % 2_540_000 == 0;
+    let pins: Vec<_> = part.symbol.pins().iter().map(|p| p.position()).collect();
+    assert_eq!(pins.len(), 2);
+    assert!(
+        pins.iter()
+            .all(|p| on_grid(p.x.to_nm()) && on_grid(p.y.to_nm())),
+        "{pins:?}"
+    );
+    // The drawing keeps its geometry: the pins stay 30 units apart.
+    assert_eq!((pins[0].x.to_nm() - pins[1].x.to_nm()).abs(), 7_620_000);
+    assert!(
+        !part
+            .warnings
+            .iter()
+            .any(|w| w.contains("off the 2.54 mm grid"))
+    );
+    // Pins that disagree keep the source origin and are reported.
+    let mixed = easyeda::convert(&source(), "C123", &hash).unwrap();
+    assert!(
+        mixed
+            .warnings
+            .iter()
+            .any(|w| w.contains("1 source pin(s) stay off the 2.54 mm grid")),
+        "{:?}",
+        mixed.warnings
+    );
+}

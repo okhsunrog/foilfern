@@ -256,12 +256,79 @@ fn comment_label(
     )))
 }
 
+/// Source units per 2.54 mm schematic grid step.
+const GRID_UNITS: f64 = 10.0;
+
+// The source origin is often the center of the body, so every pin of a
+// connector or IC can sit half a grid step off. Move the origin to the
+// pin position offset shared by most pins on each axis (no move on a
+// tie with the source), so placing the symbol on the page grid puts those
+// pins on it. Only the origin moves; the drawing keeps its geometry.
+fn grid_origin(primitives: &[&str], center: Point, off_grid: &mut usize) -> Result<Point, Error> {
+    let mut pins = Vec::new();
+    for shape in primitives.iter().filter(|shape| shape.starts_with("P~")) {
+        let settings: Vec<_> = shape
+            .split("^^")
+            .next()
+            .unwrap_or_default()
+            .split('~')
+            .collect();
+        pins.push((n(&settings, 4)? - center.x, n(&settings, 5)? - center.y));
+    }
+    // Residues in micro-units, so float noise does not split a group.
+    let residue = |value: f64| libm::round(value.rem_euclid(GRID_UNITS) * 1e6) as i64 % 10_000_000;
+    let shift = |axis: &dyn Fn(&(f64, f64)) -> f64| {
+        let mut counts = std::collections::BTreeMap::<i64, usize>::new();
+        for pin in &pins {
+            *counts.entry(residue(axis(pin))).or_default() += 1;
+        }
+        let best = counts.values().copied().max().unwrap_or(0);
+        if counts.get(&0) == Some(&best) {
+            return 0;
+        }
+        counts
+            .into_iter()
+            .find(|&(_, count)| count == best)
+            .map_or(0, |(r, _)| r)
+    };
+    let (rx, ry) = (shift(&|pin| pin.0), shift(&|pin| pin.1));
+    *off_grid += pins
+        .iter()
+        .filter(|pin| residue(pin.0) != rx || residue(pin.1) != ry)
+        .count();
+    // The smaller of the two moves that align the pins.
+    let offset = |r: i64| {
+        let r = r as f64 / 1e6;
+        if r > GRID_UNITS / 2.0 {
+            r - GRID_UNITS
+        } else {
+            r
+        }
+    };
+    Ok(Point::new(center.x + offset(rx), center.y + offset(ry)))
+}
+
 // The root often repeats the first unit verbatim. Keep it once and
 // place each distinct drawing on the same origin grid, one below the
 // previous body. Pin numbers remain global across the entire package.
 fn symbol_shapes<'a>(
     raw: &'a Value,
     warnings: &mut Vec<String>,
+) -> Result<Vec<(&'a str, Point)>, Error> {
+    let mut off_grid = 0;
+    let arranged = arrange_units(raw, warnings, &mut off_grid)?;
+    if off_grid > 0 {
+        warnings.push(format!(
+            "{off_grid} source pin(s) stay off the 2.54 mm grid of the other pins; wires to them cannot stay on the schematic grid."
+        ));
+    }
+    Ok(arranged)
+}
+
+fn arrange_units<'a>(
+    raw: &'a Value,
+    warnings: &mut Vec<String>,
+    off_grid: &mut usize,
 ) -> Result<Vec<(&'a str, Point)>, Error> {
     let main = &raw["dataStr"];
     let parts = match &raw["subparts"] {
@@ -270,8 +337,9 @@ fn symbol_shapes<'a>(
         _ => return Err(Error::Source("Invalid source symbol units.".into())),
     };
     if parts.is_empty() {
-        let center = origin(main)?;
-        return Ok(shapes(main)?
+        let primitives = shapes(main)?;
+        let center = grid_origin(&primitives, origin(main)?, off_grid)?;
+        return Ok(primitives
             .into_iter()
             .map(|shape| (shape, center))
             .collect());
@@ -291,7 +359,6 @@ fn symbol_shapes<'a>(
         ));
     }
     for drawing in drawings {
-        let mut center = origin(drawing)?;
         let primitives = shapes(drawing)?;
         if arranged.len() + primitives.len() > MAX_POINTS
             || !primitives.iter().any(|p| p.starts_with("P~"))
@@ -300,6 +367,8 @@ fn symbol_shapes<'a>(
                 "Incomplete or excessive multi-unit symbol.".into(),
             ));
         }
+        // Units move by whole grid steps below, so their pins stay aligned.
+        let mut center = grid_origin(&primitives, origin(drawing)?, off_grid)?;
         let bounds = |key: &str| {
             let field = &drawing["BBox"][key];
             if let Some(value) = field.as_str() {

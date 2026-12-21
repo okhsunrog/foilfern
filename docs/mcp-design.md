@@ -975,7 +975,12 @@ Separate paste polygons remain active. Multi-unit symbols with individual
 bounds and disjoint pin numbers become a single drawing with vertically
 separated bodies. An identical copy of the root drawing in the unit list
 is used once. Duplicate pin numbers, invalid contours and missing package
-mappings stop conversion.
+mappings stop conversion. The source origin is often the center of the
+body, which leaves every pin of a connector or IC half a grid step off. The
+importer moves the origin of each unit to the pin offset shared by most
+pins on each axis, keeping the source origin on a tie. Placed on the page
+grid, the symbol then has those pins on it; the drawing itself is not
+changed. Pins that still disagree raise a warning with their count.
 
 EasyEDA Standard imports preserve visible single-line `T~L` comments as symbol
 graphics. A hidden pin name remains in the electrical data and raises a
@@ -3084,7 +3089,9 @@ library directory) and `reason`. Any skipped directory makes the outcome
 Element directories without the element marker file are still only logged.
 `design_preview` lists reviewed components whose placed pins are off the page
 grid in `off_grid_pins` (`component`, `pins`) with a warning. It does not snap
-them: explicit wire paths refer to absolute pin positions.
+them: explicit wire paths refer to absolute pin positions. Since API 91 an
+entry also carries `move_mm` (`x`, `y`) when every pin of the component
+shares one offset: moving the part by it puts all its pins on the grid.
 
 ### Pin anchors
 

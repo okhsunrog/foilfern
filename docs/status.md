@@ -135,6 +135,16 @@ the next task merely because their last paragraph once said "next".
   and automatic two-layer routing fans the boxed ESD GND land out to the
   bottom pour, closing the board the agent had to fix by hand (16 vias
   instead of 23, DRC clean).
+- **Third autonomous run (2026-12-21, API 91):** the Tendril board again
+  passed LibrePCB 2.1.1 ERC and DRC (three reviewed approvals), and the
+  agent's friction led to: `drc_approve` and `erc_approve`, which approve
+  messages by the `approval` text that `drc_run` and `erc_run` now report;
+  GND shunts in `auto_layout` that hang below the bottom pin of their net
+  (the LDO enable capacitor) and step outward at neighbouring pins instead
+  of falling back to labels; labels instead of a loop between two pins of
+  the fixed part alone (USB-C DP1/DP2); EasyEDA symbols whose pins land on
+  the 2.54 mm grid (the USB-C receptacle, ESD array and JST header were
+  all half a step off); and a `move_mm` hint for parts from older imports.
 - **Native part reuse and design review (2026-12-13, API 77)** —
   [Reuse devices from an open project](mcp-design.md#reuse-devices-embedded-in-a-native-project)
   in an empty workspace, including shared dependencies and referenced STEP
