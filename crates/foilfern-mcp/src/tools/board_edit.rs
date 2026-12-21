@@ -578,6 +578,13 @@ pub fn device_place(session: &mut Session, args: DevicePlaceArgs) -> ToolResult<
     let existing = b
         .device(component)
         .map(|d| (d.lib_device(), d.lib_footprint()));
+    let pose = b.device(component).map(|d| {
+        (
+            d.position(),
+            d.rotation().mapped_to_0_360deg(),
+            d.mirrored(),
+        )
+    });
     let position = args.position.map(|x| x.to_point()).transpose()?;
     let rotation = args.rotation.map(angle).transpose()?;
     let mirrored = args.side.map(|s| s == Side::Bottom);
@@ -610,6 +617,13 @@ pub fn device_place(session: &mut Session, args: DevicePlaceArgs) -> ToolResult<
             })
     };
     let default_position = center();
+    // Texts of an existing device move with it; the move can leave one
+    // outside the board or on a pad, so those are nudged like new ones.
+    let moved = pose.is_some_and(|(at, turned, bottom)| {
+        position.is_some_and(|p| p != at)
+            || rotation.is_some_and(|r| r.mapped_to_0_360deg() != turned)
+            || mirrored.is_some_and(|m| m != bottom)
+    });
     let done = write(session, "device_place", args.expected_revision, |tx| {
         let guard = RoutingGuard::capture(tx.project(), board)?;
         match existing {
@@ -644,7 +658,7 @@ pub fn device_place(session: &mut Session, args: DevicePlaceArgs) -> ToolResult<
                 })?;
             }
         }
-        let legend = if existing.is_none() {
+        let legend = if existing.is_none() || moved {
             tx.run(
                 foilfern_editor::legend_placement::initial::PlaceInitialDeviceLegend {
                     board,
@@ -667,6 +681,8 @@ pub fn device_place(session: &mut Session, args: DevicePlaceArgs) -> ToolResult<
     result["courtyard_review"] = super::layout::courtyard_review(p, b, None);
     if existing.is_none() {
         result["initial_legend"] = initial_legend_json(p, &done.value)?;
+    } else if moved {
+        result["legend_refit"] = initial_legend_json(p, &done.value)?;
     }
     let output = done.output(
         open,
@@ -2168,13 +2184,17 @@ pub(crate) fn initial_legend_outcome(output: ToolOutput) -> ToolOutput {
     {
         output = output.warn(warning);
     }
-    if output.result["initial_legend"]["has_unresolved"] == true
+    if output.result["legend_refit"]["has_unresolved"] == true {
+        output.warn("A legend text of the moved device remains blocked or unverified at its new pose. See legend_refit checks and run DRC.").partial()
+    } else if output.result["initial_legend"]["has_unresolved"] == true
         || output.result["board_layout"]["initial_legend"]["has_unresolved"] == true
     {
-        output.warn("Some new-device legend text remains blocked or unverified. See initial_legend checks and run DRC.").partial()
+        output.warn("Some legend text of a new or moved device remains blocked or unverified. See initial_legend checks and run DRC.").partial()
     } else if output.result["initial_legend"]["has_unverified"] == true
         || output.result["board_layout"]["initial_legend"]["has_unverified"] == true
     {
+        // A move repeats the device's own coverage gap; the placement
+        // already warned about it, so legend_refit stays quiet here.
         output.warn("Known legend clearance checks passed, but courtyard coverage is incomplete. See initial_legend; this is not a full board DRC result.")
     } else {
         output

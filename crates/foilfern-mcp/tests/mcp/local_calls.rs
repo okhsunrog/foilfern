@@ -507,6 +507,123 @@ fn routing_patch_applies_the_selected_copper_in_a_new_process() {
     assert!(!std::path::Path::new(&none).exists());
 }
 
+const PAIR_PCB: &str = r#"(kicad_pcb (version 20260206)
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_rect (start 0 0) (end 30 20) (layer "Edge.Cuts"))
+      (footprint "Test:Port" (layer "F.Cu") (at 15 10) (attr smd)
+        (property "Reference" "J1" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "1" smd rect (at -5 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "DATA"))
+        (pad "2" smd rect (at 5 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "DATA"))))"#;
+
+#[test]
+fn batch_patch_keeps_a_routing_candidate_for_a_later_batch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name).to_str().unwrap().to_owned();
+    let (pcb, project, patch) = (path("pair.kicad_pcb"), path("board"), path("route.ffpatch"));
+    std::fs::write(&pcb, PAIR_PCB).unwrap();
+    let file = |name: &str| tmp.path().join(name);
+    let setup = batch(
+        &file("setup.json"),
+        json!([
+            {"tool":"project_create","arguments":{"directory":project,"name":"Route","create_board":false,"kicad_board":pcb}},
+            {"tool":"project_save"}
+        ]),
+        &[],
+    );
+    assert!(setup.status.success());
+    let lives_only = |row: &Value| {
+        row["response"]["structuredContent"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("lives only in this process"))
+    };
+    // Without --patch the candidate dies with the process, and says so.
+    let lost = batch(
+        &file("lost.json"),
+        json!([{"tool":"routing_compare","arguments":{"automatic":{}}}]),
+        &["--project", &project],
+    );
+    assert!(lost.status.success());
+    assert!(lives_only(&records(&lost)[0]));
+    // Applied in the same batch, the warning does not apply.
+    let same = batch(
+        &file("same.json"),
+        json!([
+            {"tool":"routing_compare","arguments":{"automatic":{}}},
+            {"tool":"routing_discard","arguments":{"candidate":{"$ref":"0#/structuredContent/result/recommended"}}}
+        ]),
+        &["--project", &project],
+    );
+    assert!(!lives_only(&records(&same)[0]));
+    // A batch without a call to store or replay is refused before any call.
+    let none = batch(
+        &file("none.json"),
+        json!([{"tool":"board_get"}]),
+        &["--project", &project, "--patch", &patch],
+    );
+    assert!(!none.status.success());
+    assert!(records(&none).is_empty());
+    assert!(String::from_utf8_lossy(&none.stderr).contains("has none"));
+    // Earlier calls may save the project; the last routing call is stored.
+    let stored = batch(
+        &file("store.json"),
+        json!([
+            {"tool":"project_save"},
+            {"tool":"board_get"},
+            {"tool":"routing_compare","arguments":{"automatic":{}}}
+        ]),
+        &["--project", &project, "--patch", &patch],
+    );
+    assert!(
+        stored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stored.stderr)
+    );
+    let rows = records(&stored);
+    let result = &rows[2]["response"]["structuredContent"]["result"];
+    assert_eq!(result["patch_path"], patch);
+    assert!(!lives_only(&rows[2]));
+    // Replay needs exactly one apply call with {}.
+    let twice = batch(
+        &file("twice.json"),
+        json!([{"tool":"routing_apply"},{"tool":"routing_apply"}]),
+        &["--project", &project, "--patch", &patch, "--save"],
+    );
+    assert!(!twice.status.success());
+    assert!(records(&twice).is_empty());
+    let applied = batch(
+        &file("apply.json"),
+        json!([
+            {"tool":"unrouted"},
+            {"tool":"routing_apply"},
+            {"tool":"unrouted"}
+        ]),
+        &["--project", &project, "--patch", &patch, "--save"],
+    );
+    assert!(
+        applied.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&applied.stderr),
+        String::from_utf8_lossy(&applied.stdout)
+    );
+    let rows = records(&applied);
+    // Three calls and the final save.
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows[1]["response"]["structuredContent"]["result"]["validation"]["acceptable"],
+        true
+    );
+    assert_eq!(
+        rows[2]["response"]["structuredContent"]["result"]["count"],
+        0
+    );
+    let board = run(&["--project", &project, "call", "board_get"]);
+    let board = &records(&board)[0]["response"]["structuredContent"]["result"];
+    assert!(!board["traces"].as_array().unwrap().is_empty());
+}
+
 #[test]
 fn saved_patch_replays_reviewed_geometry_without_workspace_and_rejects_stale_input() {
     let dir = tempfile::tempdir().unwrap();
@@ -759,6 +876,7 @@ fn design_review_one_snapshot_for_ordered_pages_with_geometry_and_optional_image
     assert_eq!(main["geometry"], *result(2));
     assert_eq!(group["erc"], result(3)["erc"]);
     assert_eq!(group["erc"]["scope"], "project");
+    assert!(group["partial_reasons"].is_array());
     assert!(main.get("erc").is_none());
     assert_eq!(main["render"]["images"][0]["index"], 1);
     assert_eq!(response(4)["content"].as_array().unwrap().len(), 3);
@@ -767,7 +885,8 @@ fn design_review_one_snapshot_for_ordered_pages_with_geometry_and_optional_image
     let mut copy = main.clone();
     copy["render"]["images"][0]["index"] = json!(0);
     for (k, v) in result(3).as_object().unwrap() {
-        if k != "erc" && k != "unsaved_changes" {
+        // Review-level fields; pages carry layout_outcome instead.
+        if !["erc", "unsaved_changes", "partial_reasons"].contains(&k.as_str()) {
             assert_eq!(copy[k], *v, "Changed field {k}");
         }
     }

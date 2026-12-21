@@ -172,7 +172,10 @@ net and repairing every annotation. Use stable document keys throughout.
 - Start with `wire_groups` containing `net` and `pins`. Omit `paths` to let
   Foilfern draw the orthogonal connections and branch junctions. Reserve explicit
   paths for geometry that requires a particular route. Explicit path segments
-  must be orthogonal, nonzero and include every selected pin.
+  must be orthogonal, nonzero and include every selected pin. A vertex that
+  falls exactly on a pin of the group must be written as that pin's name,
+  not as coordinates (including `{"pin":…}` coordinates that resolve onto
+  another pin, such as a part anchored on the wire).
   Automatic groups need at least two pins and receive net labels automatically.
   The `label` position field requires explicit `paths`.
 - Pin references use document keys. If a component is declared under key
@@ -316,8 +319,10 @@ Read CLI output as JSON Lines. A successful `call … --save` emits the
 tool response followed by the `project_save` response.
 
 Each `call` or `batch` starts a fresh session. Use `--patch` above for human
-or visual review between calls. For unattended work you can also keep
-`design_preview` and `design_apply` in one batch using a result reference:
+or visual review between calls; `batch --patch FILE` stores the batch's
+last preview the same way, and `batch --patch FILE --save` replays it into
+the batch's `design_apply` call with `{}`. For unattended work you can also
+keep `design_preview` and `design_apply` in one batch using a result reference:
 
 ```json
 [

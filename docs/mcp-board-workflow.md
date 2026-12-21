@@ -1,7 +1,9 @@
 # Designing a board through MCP
 
-This guide is available from the server as `librepcb://guides/board-design`.
-Use `tools/list` for the exact schemas of the running version. The server
+This guide is available from the server as `librepcb://guides/board-design`
+and from the command line as `foilfern-mcp guide board`. Use `tools/list`
+(or `foilfern-mcp tools NAME`) for the exact schemas of the running
+version. Everything below works through the server alone. The server
 speaks millimeters and degrees, with the y axis pointing upwards. Each
 write tool is one undo group shared with the desktop application.
 
@@ -24,15 +26,12 @@ interfaces, component constraints, dimensions, layer count and fabrication
 rules. Ask for missing electrical requirements before making consequential
 choices. Derive pin functions and ratings from the part's datasheet;
 matching a library name is not evidence that the part fits the circuit.
+`server_info.host_tools.pdf_extraction` tells whether this host can turn
+downloaded datasheets into text for `docs_query` and `part_validate`; it
+needs Poppler (`pdftotext` and `pdftoppm`). Without it, say which pin facts
+were not checked against a datasheet.
 
-## Discover parts and build the schematic
-
-For new native schematics, read `foilfern://guides/schematic-design` and create
-functional groups with `design_preview`. Combine `add_components`, bounded
-`block.members` placement and local `wire_groups` in one document. Preview
-measures the fields, places the group and draws its local connections before
-returning the image and annotation findings. The `rc-lowpass` example shows
-this creation workflow.
+## Start from a KiCad design
 
 Use `project_create` with `kicad_schematic`, `kicad_board`, or both. Write
 to a fresh directory. Source files are read only.
@@ -62,10 +61,7 @@ patterns are part of the input. KiCad does not label their purpose.
 The importer requires two or more distinct through-via centers on the
 same net inside a single SMD land. The entire via annulus must fit.
 Inspect `board_get` and `board_assembly_review` before routing. This mode
-does not authorize new drilling in any land. To test it independently use
-`uv run scripts/check-kicad-routing.py PCB OUT --reroute-thermal`.
-The checker matches every retained via back to the original by position,
-net, copper diameter and drill, and records the KiCad UUIDs.
+does not authorize new drilling in any land.
 The report includes the selected trial and any automatic thermal relief
 review. Check `routing_warnings` for KiCad's dangling tracks, dangling
 vias and connection-width warnings after refill. These are separate
@@ -105,8 +101,15 @@ UUIDs, nets and verified physical contacts. A local connection leaves
 the circuit nets separate. A missing bridge keeps its copper blocked.
 Review warnings, `netlist`, `erc_run` and `drc_run` before routing. Buses,
 alternate schematic bodies and multiple outer board contours are unsupported.
-See the [Cheap FOCer 2 check](benchmarks/cheap-focer-2/README.md)
-for a complete input example.
+
+## Discover parts and build the schematic
+
+For new native schematics, read `foilfern://guides/schematic-design` and create
+functional groups with `design_preview`. Combine `add_components`, bounded
+`block.members` placement and local `wire_groups` in one document. Preview
+measures the fields, places the group and draws its local connections before
+returning the image and annotation findings. The `rc-lowpass` example shows
+this creation workflow.
 
 1. Use `library_list`, then `library_install` for missing official libraries
    (for example `{"libraries":["LibrePCB Base"]}`), or `library_rescan`
@@ -197,8 +200,8 @@ widths. An explicit value applies to all selected nets. A net class sets
 the default for future routing, so use `trace_update` or reroute selected
 connections to change existing copper. Check DRC after resizing.
 
-Before spending time on routing a dense grid, inspect
-[`pad_escape`](mcp-design.md#board-manufacturing-profile). For an enclosed
+Before spending time on routing a dense grid, inspect `pad_escape` in the
+`design_rules_get` result. For an enclosed
 round pad in a square array, `trace_blocked` rules out even a minimum-width
 trace at nominal dimensions. If `via_center_excluded` is also true, adding
 layers alone leaves both restrictions in place. Compare process options
@@ -219,8 +222,8 @@ custom `outline`, then rebuild planes.
 
 Plan one functional group at a time. Start with the mechanical constraints,
 then place the power paths, decoupling and sensitive signals. In
-[`design_preview`](mcp-design.md#declarative-board-placement), give each
-member of `board_layout.placements` a position or a `relative_to` pad anchor.
+`design_preview`, give each member of `board_layout.placements` a position
+or a `relative_to` pad anchor.
 Select the intended footprint and rotation. Lock mechanically fixed parts.
 Review DRC and changes to existing copper before `design_apply`. Use
 `device_place` for a single device. Check `board_get` and `render` before routing.
@@ -258,6 +261,11 @@ Add copper planes with `plane_add`, rebuild with `planes_rebuild`, and run
 vertices to change the extent of an existing pour. Inspect both board
 sides with `render`. Resolve errors and review
 warnings; a zero error count alone does not validate the physical design.
+A warning that stays after review, such as a silkscreen line narrower than
+the rule inside a library footprint, can be approved: pass the `approval`
+text of its `drc_run` message to `drc_approve` (`erc_approve` does the same
+for `erc_run`). Approvals are saved with the project, and DRC lists them
+separately.
 
 `plane_diagnose` runs the normal fill on a snapshot without editing the board.
 Pass a plane UUID from `board_get`. The report shows the count and area of
@@ -307,8 +315,7 @@ the resolved and new intervals per signal. A shorter gap can have a
 resolved interval alongside its remaining uncovered portion. Gap lists
 have separate `gap_offset` and `gap_limit` fields inside `reference`.
 Length totals cover the full lists. Keep using the candidate's DRC and
-connectivity checks when deciding whether to apply. See the
-[ground coverage and stitch workflow](routing-service-design.md#ground-reference-coverage-and-targeted-stitching).
+connectivity checks when deciding whether to apply.
 
 Use `trace_path_measure` to compare the explicit routed path between two
 same-net pads without collecting trace segments manually:
@@ -328,75 +335,6 @@ no explicit anchored trace path was found, including cases joined through a
 plane. It does not mean disconnected or zero length. Plane copper, unanchored
 copper overlaps and via barrels are excluded; continue using `unrouted`,
 reference coverage and DRC for connectivity and reference checks.
-
-## Save and deliver
-
-After the final edits, rerun ERC, DRC and `unrouted`. Export fabrication
-files with `export_fabrication`, plus `export_bom` and `export_pick_place`
-when needed. `jobs_list` and `jobs_run` run configured output jobs, including
-graphics and STEP. Check the returned files and warnings; an absent job is
-not a successful export.
-
-Call `project_save` explicitly. Check `history` for unsaved changes. The
-project uses upstream LibrePCB's native format; close it with `project_close`
-before opening it in a separate LibrePCB process, which takes the same
-directory lock. Report artifact paths, remaining messages, unrouted count,
-and which visual or upstream checks actually ran.
-
-## Recover from errors and concurrent edits
-
-Tools return `{outcome, revision, result, warnings}`; tool failures set
-`isError` and carry a stable `error.kind`. Treat `partial` and `failed`
-as incomplete work and inspect their evidence. A check which did not run
-cannot be treated as passing.
-
-Pass the most recently observed project `revision` as `expected_revision`
-on writes when working alongside the user. On `stale_revision`, re-read
-the affected entities and revise the operation before retrying. Do not
-blindly repeat a write after a lost connection: inspect current state first.
-Use `history`, `undo` and `redo` to recover whole tool steps. Prefer the
-intent tools over `mutation_apply`; use `mutation_schema` before the raw
-mutation escape hatch (its length fields use integer nanometers).
-
-## Verify a KiCad placement independently
-
-With KiCad 10's `pcbnew` available to Python and release `foilfern-mcp`,
-run `uv run scripts/check-kicad-routing.py board.kicad_pcb NEW_DIRECTORY`.
-The script pairs a disposable placement with its project rules, routes,
-reopens and replays the copper in KiCad. It compares DRC object IDs and
-reports new violations, opens, length and vias. By default this test
-removes copper pours and uses the Default class dimensions. Add
-`--retain-pours` to remove only tracks and vias, inherit net-class
-widths and check the new copper against the original refilled zones.
-Use `--reroute-thermal` to keep those pours and detect existing via arrays
-under SMD pads, with no pad selectors or routing request file.
-Use `--keep-pad-vias U1.33` to retain existing same-net through vias
-whose centers lie on that SMD pad. Repeat for other lands. This preserves
-the existing holes with no other tracks, uses native pad contacts and
-checks the retained net, position and dimensions on readback. The report
-separates input via count from total vias. For inferred and explicit pairs the script
-verifies reported lengths, skew, layer changes and overlaps after reopening. Use
-`--request FILE` to reproduce a specific comparison.
-Pass `--freerouting PATH` for the same placement. A Freerouting timeout
-retains the native results, reports `status: "timeout"` and exits with
-code 2. Times include different stages and depend on machine load.
-
-The [ESP-PD-Sink replay](benchmarks/esp-pd-sink/HANDOFF.md) includes
-a repeatable four-layer request. For a separate connectivity check run
-`uv run scripts/check-gerber.py PROJECT.lpp` against a release MCP binary.
-The check matches plated pad drills and straight slots as well as vias.
-It checks each barrel against every layer in its span. Drill contacts
-with surface openings are reported separately for vias. Curved slots
-and multi-segment drill paths are outside the supported input.
-
-For a KiCad round trip use
-`uv run scripts/check-gerber.py PROJECT.lpp --compare-kicad BOARD.kicad_pcb`.
-Provide the matching routed PCB with its project file and KiCad 10 CLI.
-The check exports a fresh KiCad plot set in a temporary directory, verifies
-its connectivity against the same pad sites, and compares individual
-drill contacts with mask and paste on both faces. Equal counts can hide
-different exposed vias. A difference fails this check. Passing does not
-imply identical plane fills, aperture outlines or impedance.
 
 ## Review builtin routing before applying it
 
@@ -465,7 +403,11 @@ router to restore. Failed repairs leave the previous copper intact. Check
 board-sized pours. Use `avoid_courtyards` to exclude the projected
 courtyards of selected components on all copper layers.
 
-Run comparison and apply within one batch. Always use the checked
+Candidates live in the server session. From the command line each
+`call` or `batch` is a new session, so run the comparison and the apply in
+one batch, or keep the recommended candidate with `--patch FILE` (on `call`
+or `batch`) and replay it later with `routing_apply` `{}` plus `--save`.
+A result that will be lost says so in its warnings. Always use the checked
 recommendation. A null reference stops the apply step.
 
 ### Boards with ground pours
@@ -567,8 +509,43 @@ Start with `{"candidate":"<uuid>","limit":3}` to see the summary, changes
 and first contacts. Review newly exposed drills and clipped marks. Use
 `board_assembly_review {}` for the live board. Inspect the mask side,
 opening and package reference at each location before moving parts.
-After saving, [check the manufacturing plots](gerber-check.md) separately.
+After exporting, open the Gerber and drill files in a viewer or the
+fabricator's preview before ordering.
 
 In `board_get`, each via includes `effective_drill` and `effective_size`
 in mm, using the same net-class and board rules as DRC. The `drill` and
 `size` fields show explicit overrides and are null in automatic mode.
+
+## Save and deliver
+
+After the final edits, rerun ERC, DRC and `unrouted`. Export fabrication
+files with `export_fabrication`, plus `export_bom` and `export_pick_place`
+when needed. `jobs_list` and `jobs_run` run configured output jobs, including
+graphics and STEP. Check the returned files and warnings; an absent job is
+not a successful export.
+
+Call `project_save` explicitly. Check `history` for unsaved changes. The
+project uses upstream LibrePCB's native format; close it with `project_close`
+before opening it in a separate LibrePCB process, which takes the same
+directory lock. Report artifact paths, remaining messages, unrouted count,
+and which visual or upstream checks actually ran.
+
+## Recover from errors and concurrent edits
+
+Tools return `{outcome, revision, result, warnings}`; tool failures set
+`isError` and carry a stable `error.kind`. Treat `partial` and `failed`
+as incomplete work and inspect their evidence. A check which did not run
+cannot be treated as passing. ERC is the common exception to read
+carefully: `erc_run` and `design_review.erc` report `clean: true` when no
+unapproved error or warning remains, and `partial_reason:
+"metadata_coverage"` when the outcome is partial only because the pin roles
+of imported parts were not verified against datasheets.
+`design_review.partial_reasons` names every cause of a partial review.
+
+Pass the most recently observed project `revision` as `expected_revision`
+on writes when working alongside the user. On `stale_revision`, re-read
+the affected entities and revise the operation before retrying. Do not
+blindly repeat a write after a lost connection: inspect current state first.
+Use `history`, `undo` and `redo` to recover whole tool steps. Prefer the
+intent tools over `mutation_apply`; use `mutation_schema` before the raw
+mutation escape hatch (its length fields use integer nanometers).

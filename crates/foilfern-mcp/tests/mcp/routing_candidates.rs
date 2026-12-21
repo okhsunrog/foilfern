@@ -5216,6 +5216,9 @@ fn erc_messages_are_approved_by_their_approval_text() {
     schematic_edit::connect(&mut session, args(json!({"net":"LONELY","pins":["R9.1"]}))).unwrap();
     let erc = |session: &mut Session| output::erc_run(session, Default::default()).unwrap().result;
     let before = erc(&mut session);
+    // clean counts unapproved errors and warnings; the open net is one.
+    assert_eq!(before["clean"], false, "{before}");
+    assert!(before.get("partial_reason").is_some());
     let Some(message) = before["messages"].as_array().unwrap().first().cloned() else {
         panic!("no ERC message to approve: {before}");
     };

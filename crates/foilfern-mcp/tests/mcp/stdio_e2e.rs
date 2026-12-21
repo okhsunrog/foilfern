@@ -957,7 +957,7 @@ async fn stdio_server_info_reports_embedded_build_identity() {
     cmd.current_dir(tmp.path()).env_remove("PATH");
     let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
     let info = call_ok(&client, "server_info", json!({})).await;
-    assert_eq!(info["api_capability_version"], 91);
+    assert_eq!(info["api_capability_version"], 92);
     let build = &info["build"];
     let commit = env!("FOILFERN_SOURCE_COMMIT");
     assert_eq!(
@@ -970,6 +970,46 @@ async fn stdio_server_info_reports_embedded_build_identity() {
     );
     assert_eq!(build["cargo_profile"], env!("FOILFERN_CARGO_PROFILE"));
     assert_eq!(build["cargo_opt_level"], env!("FOILFERN_CARGO_OPT_LEVEL"));
+    // Without a search path no datasheet extraction program is found.
+    let tools = &info["host_tools"];
+    assert_eq!(tools["pdf_extraction"]["available"], false, "{tools}");
+    assert!(tools["pdf_extraction"]["pdftotext"].is_null());
+    client.cancel().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stdio_server_info_reports_datasheet_extraction_programs() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for name in ["pdftotext", "pdftoppm"] {
+        let path = bin.join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.current_dir(tmp.path()).env("PATH", &bin);
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call(&client, "server_info", json!({}))
+        .await
+        .structured_content
+        .unwrap();
+    let extraction = &info["result"]["host_tools"]["pdf_extraction"];
+    assert_eq!(extraction["available"], true, "{info}");
+    assert_eq!(
+        extraction["pdftotext"],
+        bin.join("pdftotext").display().to_string()
+    );
+    assert!(
+        !info["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("Poppler")),
+        "{info}"
+    );
     client.cancel().await.unwrap();
 }
 
@@ -1442,6 +1482,8 @@ async fn stdio_end_to_end() {
     assert_eq!(mime_type.as_deref(), Some("text/markdown"));
     assert_eq!(guide.size, Some(text.len() as u64));
     assert!(text.contains("symbol_variant") && text.contains("expected_revision"));
+    // The embedded guide needs no repository checkout.
+    assert!(!text.contains("uv run") && !text.contains("](benchmarks/"));
     let example = resources
         .iter()
         .find(|resource| resource.uri == "librepcb://examples/esp32-c3-devboard")
@@ -2590,6 +2632,11 @@ async fn stdio_explicit_wire_paths_validate_and_replay() {
         (
             json!([["R4.2",{"x":-2,"y":r4["y"]}]]),
             "passes through symbol R4",
+        ),
+        // A coordinate on a pin of the group names that pin.
+        (
+            json!([["R4.2",{"x":{"pin":"R4.2"},"y":{"pin":"R4.2"}}]]),
+            "Vertex 2 of wire path 1 lies exactly on pin R4.2",
         ),
     ] {
         let mut invalid = document.clone();
@@ -7353,5 +7400,75 @@ async fn stdio_auto_layout_steps_ground_shunts_at_neighbouring_pins() {
     for c in ["C1", "C2", "C3"] {
         assert!(pin_y(&format!("{c}.2")) < pin_y(&format!("{c}.1")), "{c}");
     }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_device_place_keeps_legend_on_the_board_after_a_rotation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--workspace").arg(tmp.path().join("ws"));
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call_ok(&client, "server_info", json!({})).await;
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    call_ok(&client, "library_rescan", json!({})).await;
+    call_ok(
+        &client,
+        "project_create",
+        json!({"name":"Rotated legend","directory":tmp.path().join("p")}),
+    )
+    .await;
+    call_ok(
+        &client,
+        "board_set_outline",
+        json!({"width":30,"height":20}),
+    )
+    .await;
+    call_ok(
+        &client,
+        "component_add",
+        json!({"part":"C-0805","designator":"C1"}),
+    )
+    .await;
+    // Near the bottom edge, so a half turn swings the name below it.
+    call_ok(
+        &client,
+        "device_place",
+        json!({"component":"C1","position":{"x":15,"y":1.5}}),
+    )
+    .await;
+    let outside = |drc: &Value| drc["legend_outside_board"].as_array().map_or(0, Vec::len);
+    assert_eq!(outside(&call_ok(&client, "drc_run", json!({})).await), 0);
+    let rotated = call_ok(
+        &client,
+        "device_place",
+        json!({"component":"C1","rotation":180}),
+    )
+    .await;
+    let texts = rotated["legend_refit"]["texts"].as_array().unwrap();
+    assert!(
+        texts.iter().any(|t| t["status"] == "moved"
+            && t["checks_before"]["outside_board"] == true
+            && t["checks_after"]["outside_board"] == false),
+        "{rotated:#}"
+    );
+    assert_eq!(rotated["legend_refit"]["has_unresolved"], false);
+    let drc = call_ok(&client, "drc_run", json!({})).await;
+    assert_eq!(outside(&drc), 0, "{drc:#}");
+    // One undo step restores the device pose and its texts.
+    call_ok(&client, "undo", json!({})).await;
+    let board = call_ok(&client, "board_get", json!({})).await;
+    assert_eq!(board["devices"][0]["rotation"], 0.0, "{board:#}");
+    assert_eq!(outside(&call_ok(&client, "drc_run", json!({})).await), 0);
+    // A call that keeps the pose leaves the texts alone.
+    let same = call_ok(
+        &client,
+        "device_place",
+        json!({"component":"C1","position":{"x":15,"y":1.5}}),
+    )
+    .await;
+    assert!(same.get("legend_refit").is_none(), "{same:#}");
     client.cancel().await.unwrap();
 }

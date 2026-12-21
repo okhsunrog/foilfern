@@ -379,6 +379,10 @@ pub(super) fn erc_report(
             "warnings": warnings,
             "hints": hints,
             "approved": approved,
+            // No unapproved errors or warnings. The outcome can still be
+            // partial: see partial_reason.
+            "clean": errors == 0 && warnings == 0,
+            "partial_reason": has_gaps.then_some("metadata_coverage"),
             "messages": list,
         }),
     )?;

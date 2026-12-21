@@ -40,6 +40,11 @@ const SCHEMATIC_HELP: &str = r#"Schematic quick start (existing sheet and librar
   foilfern-mcp --project project call routing_compare @routes.json --patch board.ffpatch
   foilfern-mcp --project project call routing_apply --patch board.ffpatch --save
 
+  batch takes --patch too: without --save the batch's last design_preview,
+  routing_compare or routing_prepare writes the file; with --save it is
+  replayed into the batch's one design_apply or routing_apply call given {}.
+  Previews and candidates otherwise end with the process.
+
   Output is JSON Lines. Apply with --save prints TWO records (apply, save).
   Check both for response.isError. Review prints one record. Inspect its
   response.structuredContent.result for unsaved_changes, metrics, components,

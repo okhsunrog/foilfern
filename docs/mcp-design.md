@@ -200,8 +200,15 @@ and intentional PCB-only omissions are distinguished from missing models.
 
 Use `tools/list` for the tool inventory and request schemas.
 
+Since API 92 `server_info.host_tools` reports the local programs behind
+datasheet text: `pdf_extraction` (`available`, the `pdftotext` and
+`pdftoppm` paths found on `PATH`, the tools that use them and how to install
+Poppler) and `ocr` (`available`, `max_pages`, whether `MISTRAL_API_KEY` is
+set and the OCR program path). It only searches `PATH`; nothing runs. When
+neither is available, `server_info` warns that new datasheets cannot be read.
+
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `87`, including thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `92`, including thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -511,6 +518,17 @@ copper, including retained refill operations. The CLI repeats board checks
 on a snapshot before ordinary apply and never reruns pathfinding. Design
 and routing patches have distinct headers and are local CLI files only.
 
+Since API 92 `batch` takes `--patch FILE` as well. Without `--save` the last
+`design_preview`, `routing_compare` or `routing_prepare` of the batch writes
+the file, so earlier calls can edit and save the project first. With
+`--save` the file is replayed into the batch's one `design_apply` or
+`routing_apply` call whose arguments are `{}`, and later calls (for example
+`unrouted` and `drc_run`) see the applied result. A batch without such a
+call is refused before it runs. In either form the project must be saved
+when the patched call starts. A local call that produces a preview or
+routing candidate, with no later apply or discard in the same batch and no
+`--patch`, adds a warning that the result ends with the process.
+
 Patch calls require a clean, saved project. A fresh process has no useful
 prior revision number. Instead, compare project UUID and SHA-256 over
 length-prefixed relative paths and contents of the project file, format
@@ -662,6 +680,17 @@ in eight board-axis directions. At most 16 legend texts per new device are searc
 Checks use native stroke geometry, board/cutouts, configured mask clearance,
 other text and courtyard/outline geometry. Missing device outlines prevent an
 unqualified clear claim and automatic movement under uncertain courtyard coverage.
+
+Since API 92 a move, rotation or side change of an existing device, through
+`device_place` or `design_preview` `board_layout.placements`, runs the same
+search for that device's texts at the new pose. Texts are stored on the
+board and turn with the device, so a half turn near the edge used to leave
+the name outside the board. Clear and locked texts stay; only texts that
+the move left outside the board, on a mask opening, over a courtyard or on
+other text are nudged. `device_place` reports them in `legend_refit`, with
+the same fields as `initial_legend`; `board_layout` adds `board_legend` diff
+entries with `moved_device: true`. Devices with an explicit legend search
+keep it. A call that keeps the pose leaves the texts alone.
 
 `initial_legend` reports scope `legend_geometry`, `full_board_drc:false`, scoped
 text edits/bboxes, attempts, checks before/after and missing geometry references.
@@ -1186,6 +1215,11 @@ not a native ERC finding and cannot disappear through native approval cleanup.
 Since API 90 a second warning states the native counts, says the outcome is
 partial only because of coverage, and names the components with gaps, listing
 two-signal all-passive parts separately as usually harmless.
+Since API 92 `erc_run` and `design_review.erc` also report `clean` (no
+unapproved errors or warnings) and `partial_reason` (`metadata_coverage`
+or `null`), so automation can tell a clean structural ERC from a partial
+outcome. `design_review.partial_reasons` lists `layout_checks` and
+`erc_metadata_coverage` when they make the review partial.
 `design_preview.erc.coverage` reports before/after evidence and warns about gaps;
 this does not block a valid edit or claim extra electrical checks. Acquisition
 previews/import/addition responses also expose the evidence and its limitations.

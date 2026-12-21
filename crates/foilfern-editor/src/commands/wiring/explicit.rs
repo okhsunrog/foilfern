@@ -148,12 +148,31 @@ impl WirePathSpec {
         let mut used = BTreeSet::new();
         let mut paths = Vec::new();
         let limit = Length::new(10_000_000_000);
-        for path in self.paths {
+        // "C1.EN" for the pin at a point, for error messages.
+        let pin_at = |point: Point| {
+            pins.iter()
+                .find(|pin| pin.position == point)
+                .and_then(|pin| {
+                    let symbol = sheet.symbols().get(&pin.symbol)?;
+                    let view = symbol
+                        .pins(project.view())
+                        .ok()?
+                        .into_iter()
+                        .find(|view| view.uuid() == pin.pin)?;
+                    let component = project.circuit().component_instance(symbol.component())?;
+                    Some(format!(
+                        "{}.{}",
+                        component.name().as_str(),
+                        view.lib_signal().name().as_str()
+                    ))
+                })
+        };
+        for (path_index, path) in self.paths.into_iter().enumerate() {
             if path.len() < 2 {
                 return Err(invalid("Each wire path requires at least two vertices."));
             }
             let mut points = Vec::new();
-            for vertex in path {
+            for (vertex_index, vertex) in path.into_iter().enumerate() {
                 let point = match vertex {
                     WirePathPoint::Pin(index) => {
                         used.insert(index);
@@ -168,7 +187,10 @@ impl WirePathSpec {
                             .is_some_and(|a| matches!(a, NetLineAnchor::Pin { .. }))
                         {
                             return Err(invalid(format!(
-                                "Use the pin name at {}.",
+                                "Vertex {} of wire path {} lies exactly on pin {} at {}. Name that pin in the path instead of giving its coordinates: a coordinate on a pin would become a junction on top of it.",
+                                vertex_index + 1,
+                                path_index + 1,
+                                pin_at(point).unwrap_or_else(|| "of the group".into()),
                                 position(point)
                             )));
                         }

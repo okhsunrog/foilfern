@@ -65,7 +65,7 @@ pub(super) fn source(runner: &LocalRunner) -> Result<[u8; 32], String> {
         .ok_or("--patch needs an open project")?;
     let open = shared.lock();
     if open.has_unsaved_changes() {
-        return Err("Save the project before using --patch.".into());
+        return Err("Save the project before the call that uses --patch (in a batch, add project_save before it).".into());
     }
     fingerprint(open.project())
 }

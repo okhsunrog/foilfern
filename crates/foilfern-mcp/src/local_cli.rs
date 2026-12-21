@@ -47,7 +47,55 @@ pub enum Command {
         /// Write PNGs to a new directory by call and image index, returning result.png_paths.
         #[arg(long, value_name = "DIR")]
         png_dir: Option<String>,
+        /// Store the checked result of the batch's last design_preview, routing_compare or routing_prepare; with --save, replay it into its one design_apply or routing_apply call whose arguments are {}.
+        #[arg(long, value_name = "FILE")]
+        patch: Option<String>,
     },
+}
+
+/// Tools whose result lives only in the session, with the tool applying it.
+fn applied_by(tool: &str) -> Option<&'static str> {
+    match tool {
+        "design_preview" => Some("design_apply"),
+        "routing_compare"
+        | "routing_prepare"
+        | "routing_staged_prepare"
+        | "routing_copper_prepare"
+        | "routing_region_prepare"
+        | "routing_edit_prepare"
+        | "routing_via_prepare"
+        | "routing_placement_compare"
+        | "plane_stitch_prepare" => Some("routing_apply"),
+        _ => None,
+    }
+}
+
+const PATCHED: [&str; 3] = ["design_preview", "routing_compare", "routing_prepare"];
+
+/// The one call that stores (without --save) or replays (with --save) the
+/// patch of a batch.
+fn patch_call(calls: &[Call], save: bool) -> Result<usize, String> {
+    if save {
+        let targets: Vec<_> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, call)| {
+                matches!(call.tool.as_str(), "design_apply" | "routing_apply")
+                    && call.arguments.is_empty()
+            })
+            .map(|(index, _)| index)
+            .collect();
+        match targets.as_slice() {
+            [index] => Ok(*index),
+            [] => Err("--patch with --save replays the patch into a design_apply or routing_apply call with arguments {}; the batch has none.".into()),
+            _ => Err("--patch with --save needs exactly one design_apply or routing_apply call with arguments {}.".into()),
+        }
+    } else {
+        calls
+            .iter()
+            .rposition(|call| PATCHED.contains(&call.tool.as_str()))
+            .ok_or_else(|| "--patch without --save stores the last design_preview, routing_compare or routing_prepare of the batch; the batch has none.".into())
+    }
 }
 
 #[derive(Deserialize)]
@@ -207,22 +255,46 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
             }
             Some(path.clone())
         }
+        Command::Batch {
+            patch: Some(path), ..
+        } => Some(path.clone()),
         _ => None,
     };
+    let single = matches!(command, Command::Call { .. });
     let images = png::Output::from_command(&command)?;
     // Parse the entire batch before executing its first operation.
     let (calls, continue_on_error) = tokio::task::spawn_blocking(move || prepare(command))
         .await
         .map_err(|e| e.to_string())??;
     images.prepare(&calls)?;
+    let target = match &patch_file {
+        Some(_) if single => Some(0),
+        Some(_) => Some(patch_call(&calls, save)?),
+        None => None,
+    };
+    // Whether a later call of the batch applies or discards a session-only
+    // result.
+    let applied_later: Vec<bool> = (0..calls.len())
+        .map(|index| {
+            applied_by(&calls[index].tool).is_some_and(|apply| {
+                let discard = apply.replace("_apply", "_discard");
+                calls[index + 1..]
+                    .iter()
+                    .any(|later| later.tool == apply || later.tool == discard)
+            })
+        })
+        .collect();
     let runner = LocalRunner::new(server);
     let result = async {
-        let source = patch_file.as_ref().map(|_| patch::source(&runner)).transpose()?;
-        let patch = patch_file.as_deref().zip(source);
         let mut history = Vec::new();
         let mut success = true;
         for (index, call) in calls.into_iter().enumerate() {
             let mut arguments = Value::Object(call.arguments);
+            // The fingerprint of the saved project at the patched call.
+            let patch = match patch_file.as_deref() {
+                Some(path) if target == Some(index) => Some((path, patch::source(&runner)?)),
+                _ => None,
+            };
             if let Some((path, expected)) = patch && matches!(call.tool.as_str(),"design_apply"|"routing_apply") {
                 if arguments != json!({}) {
                     return Err("Omit apply arguments when loading --patch.".into());
@@ -273,6 +345,20 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
                         response["structuredContent"]["result"]["patch_path"] = json!(path);
                     }
                 }
+            }
+            // A session-only result ends with the process unless a later
+            // call applies it or the patch keeps it.
+            if response["isError"] != true
+                && patch.is_none()
+                && !applied_later[index]
+                && let Some(apply) = applied_by(&call.tool)
+                && let Some(warnings) = response["structuredContent"]["warnings"].as_array_mut()
+            {
+                warnings.push(json!(if PATCHED.contains(&call.tool.as_str()) {
+                    format!("This result lives only in this process and is discarded when it exits. Apply it with {apply} later in the same batch, or keep it with --patch FILE (call or batch) and replay that file into {apply} with --save.")
+                } else {
+                    format!("This result lives only in this process and is discarded when it exits. Apply it with {apply} later in the same batch.")
+                }));
             }
             emit(index, &call.tool, &response)?;
             let failed = response["isError"] == true || patch_missing;

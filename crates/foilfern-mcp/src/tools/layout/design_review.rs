@@ -170,6 +170,7 @@ fn project_erc(p: &Project) -> ToolResult<ToolOutput> {
     erc.result = json!({
         "scope":"project", "errors":report["errors"], "warnings":report["warnings"],
         "hints":report["hints"],"approved":report["approved"],
+        "clean":report["clean"],"partial_reason":report["partial_reason"],
         "has_metadata_gaps":report["coverage"]["has_metadata_gaps"],
         "omitted":report["messages"].as_array().map_or(0,Vec::len) - findings.len(),
         "messages":findings,
@@ -228,13 +229,20 @@ pub fn design_review(session: &Session, args: DesignReviewArgs) -> ToolResult<To
         let (index, sheet) = sheets[0];
         sheet_review(p, &args, index, sheet)?
     };
+    // Name what makes the review partial, so a clean ERC is not misread.
+    let mut reasons = Vec::new();
+    if review.outcome == Outcome::Partial {
+        reasons.push("layout_checks");
+    }
     let erc = project_erc(p)?;
     review.summary.push(' ');
     review.summary.push_str(&erc.summary);
     review.result["erc"] = erc.result;
     review.result["unsaved_changes"] = json!(open.has_unsaved_changes());
     if erc.outcome == Outcome::Partial {
+        reasons.push("erc_metadata_coverage");
         review = review.partial();
     }
+    review.result["partial_reasons"] = json!(reasons);
     Ok(review.warnings(erc.warnings))
 }

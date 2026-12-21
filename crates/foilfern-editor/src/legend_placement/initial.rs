@@ -40,8 +40,10 @@ pub struct InitialLegendReport {
     pub error: Option<String>,
 }
 
-/// Run only at the final pose of a newly added device, inside its undo group.
-/// Existing placements and explicit legend edits must not invoke this command.
+/// Run at the final pose of a newly added device, or of an existing device
+/// after a move, rotation or side change, inside the same undo group. Only
+/// texts that are not clear at that pose move; clear and locked texts stay.
+/// Explicit legend edits must not invoke this command.
 pub struct PlaceInitialDeviceLegend {
     pub board: BoardId,
     pub components: Vec<ComponentInstanceId>,

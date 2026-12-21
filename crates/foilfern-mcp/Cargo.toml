@@ -53,6 +53,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "sync", "io-std", "process", "time", "net"] }
 tokio-util = { version = "0.7.19", optional = true }
+which = "8.0.6"
 
 [lints]
 workspace = true

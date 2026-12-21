@@ -324,6 +324,7 @@ impl BoardLayout {
         let mut new_devices = BTreeSet::new();
         let mut lock_new_devices = BTreeSet::new();
         let mut moved = false;
+        let mut moved_devices = BTreeSet::new();
         let mut region_checks = Vec::new();
         while let Some(instance) = ready.pop_first() {
             checkpoint()?;
@@ -450,6 +451,9 @@ impl BoardLayout {
                     return Err(ToolError::refused(format!("{key}: the device is locked.")));
                 }
                 moved |= changes_pose;
+                if changes_pose {
+                    moved_devices.insert(instance);
+                }
                 if current != desired {
                     tx.run(MoveDevice {
                         component: instance.into(),
@@ -508,7 +512,15 @@ impl BoardLayout {
             .iter()
             .copied()
             .filter(|id| !explicit.contains(id));
-        let initial_legend = if let Some(pack) = packing {
+        // Texts of an existing device move with it. A text that the move
+        // leaves outside the board or on other items is nudged like a new
+        // one; clear and locked texts stay.
+        let refit: Vec<_> = moved_devices
+            .iter()
+            .copied()
+            .filter(|id| !explicit.contains(id))
+            .collect();
+        let mut initial_legend = if let Some(pack) = packing {
             if names.keys().any(|id| explicit.contains(id)) {
                 return Err(ToolError::invalid(
                     "A name override and an explicit legend search cannot own the same device.",
@@ -528,13 +540,21 @@ impl BoardLayout {
         } else {
             foilfern_editor::legend_placement::initial::place(tx, id, automatic, &mut checkpoint)?
         };
+        initial_legend.extend(foilfern_editor::legend_placement::initial::place(
+            tx,
+            id,
+            refit,
+            &mut checkpoint,
+        )?);
         let report = crate::tools::board_edit::initial_legend_json(tx.project(), &initial_legend)?;
         for (report, text) in initial_legend
             .iter()
             .zip(report["texts"].as_array().into_iter().flatten())
         {
             if text["edit"]["changed"] == true {
-                diff.push(json!({"field":"board_legend","initial":true,"board":id,
+                let initial = new_devices.contains(&report.component);
+                diff.push(json!({"field":"board_legend","initial":initial,
+                    "moved_device":!initial,"board":id,
                     "component":report.component,"uuid":report.text,"before":text["edit"]["before"],
                     "after":text["edit"]["after"],"edit":text["edit"]}));
             }
@@ -740,7 +760,8 @@ impl AppliedLayout {
                 use foilfern_editor::legend_placement::initial::InitialLegendStatus::{
                     Moved, Unchanged,
                 };
-                !matches!(report.status, Moved | Unchanged) || !report.verified_clear()
+                self.new_devices.contains(&report.component)
+                    && (!matches!(report.status, Moved | Unchanged) || !report.verified_clear())
             })
         {
             blockers.push("no verified compact placement for a new name field".to_owned());

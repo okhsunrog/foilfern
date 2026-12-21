@@ -25,6 +25,39 @@ pub mod validate;
 use catalog::Index;
 pub use query::Query;
 
+/// Local programs behind datasheet extraction and OCR, for `server_info`.
+/// Only the search path and environment are read; nothing is executed.
+pub fn host_tools() -> Value {
+    let program = |name: &std::ffi::OsStr| {
+        which::which(name)
+            .ok()
+            .map(|path| path.display().to_string())
+    };
+    let pdftotext = program("pdftotext".as_ref());
+    let pdftoppm = program("pdftoppm".as_ref());
+    let ocr_program =
+        std::env::var_os("FOILFERN_MISTRAL_OCR").unwrap_or_else(|| "mistral_ocr".into());
+    let ocr_pages = transfer::budget(None);
+    let ocr_key = std::env::var_os("MISTRAL_API_KEY").is_some_and(|key| !key.is_empty());
+    let ocr_path = program(&ocr_program);
+    json!({
+        "pdf_extraction": {
+            "available": pdftotext.is_some() && pdftoppm.is_some(),
+            "pdftotext": pdftotext,
+            "pdftoppm": pdftoppm,
+            "used_by": ["docs_sync extract_missing", "parts_acquire docs \"extract\""],
+            "install": "Poppler (pdftotext and pdftoppm), for example the poppler-utils package",
+        },
+        "ocr": {
+            "available": ocr_pages > 0 && ocr_key && ocr_path.is_some(),
+            "max_pages": ocr_pages,
+            "api_key": ocr_key,
+            "program": ocr_path,
+            "used_by": ["docs_sync ocr_missing", "parts_acquire docs \"ensure\""],
+        },
+    })
+}
+
 /// A single document can cover several orderable variants. All paths are
 /// relative to docs, with no parent components.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]

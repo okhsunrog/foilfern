@@ -746,7 +746,7 @@ KiCad error on the saved board is the source overlap of two equal-priority
 Both results survived apply, undo, redo and reopen with matching routes.
 Independent KiCad and Foilfern fabrication plots passed the connectivity
 and drill-contact comparison for 78 and 51 named nets respectively.
-The [replay commands](mcp-board-workflow.md#verify-a-kicad-placement-independently)
+The [replay commands](kicad-routing-check.md#verify-a-kicad-placement-independently)
 also check the source-specific thermal rules in KiCad. With a one-trial
 budget on the RP2040 placement imported with `reroute`, the thermal
 review reported the lost spoke at C15 and withheld its recommendation.

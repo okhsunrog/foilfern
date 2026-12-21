@@ -145,6 +145,14 @@ the next task merely because their last paragraph once said "next".
   the fixed part alone (USB-C DP1/DP2); EasyEDA symbols whose pins land on
   the 2.54 mm grid (the USB-C receptacle, ESD array and JST header were
   all half a step off); and a `move_mm` hint for parts from older imports.
+  API 92 closes the rest of that list: `batch --patch` keeps a routing
+  candidate or preview for a later run (the agent lost one between
+  processes) and session-only results now say they end with the process;
+  `server_info.host_tools` shows up front whether Poppler can extract
+  datasheets; rotating or moving a placed device nudges legend text the
+  move left off the board; `erc_run` and `design_review` report `clean`
+  and the reason for a partial outcome; a path vertex on a pin names that
+  pin; and the board guide no longer points at repository scripts.
 - **Native part reuse and design review (2026-12-13, API 77)** —
   [Reuse devices from an open project](mcp-design.md#reuse-devices-embedded-in-a-native-project)
   in an empty workspace, including shared dependencies and referenced STEP
@@ -439,7 +447,7 @@ non-connectivity counters and per-net regression gates retain their scope. See
   326. Neither saved result added a drill-to-land overlap or KiCad error.
   See the [capacity comparison](benchmarks/compact-charger/router-comparison.md#regional-capacity-alternative).
 
-- A [KiCad readback](mcp-board-workflow.md#verify-a-kicad-placement-independently)
+- A [KiCad readback](kicad-routing-check.md#verify-a-kicad-placement-independently)
   closed six of eight development boards without additional errors.
   On the four [ZAP25](https://github.com/Koppar-AI/autorouter-bench/blob/ac4b16dadfe6750e19af892acbb10242c1d2c8e9/boards/manifest-zap25.json)
   four-layer boards with at most 200 published connections, the frozen
