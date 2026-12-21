@@ -378,7 +378,9 @@ or left edge of the area. When a member does not fit (API 90), the error names
 it by designator, gives its size with fields and wire stubs and the area size,
 and lists what took the space, such as `page note "<text>"`, another
 symbol, its field or a net's wiring. Anchor errors name notes the same way.
-Since API 93 the error also says where the member would land: after which
+Since API 93 a connection by an unknown pad name lists the package's pads
+with their signal names, and points at the pad of a signal with that name.
+A block error also says where the member would land: after which
 earlier members and gap, on which baseline, its span in page millimetres,
 by how much it misses each edge of the area, and the area bound that would
 contain it (for example `max.x 76.20`). Members keep their pins on the grid,
@@ -684,6 +686,9 @@ silkscreen text at the final device pose. Clear text stays in place.
 For blocked text the search tries 32 translations without resizing, rotating or changing layers.
 Search steps are half the text height, clamped to 0.5–2 mm, at radii 1/2/4/8 steps
 in eight board-axis directions. At most 16 legend texts per new device are searched.
+Since API 93 a clear position whose text is nearer another device's courtyard
+than its own (a name that would read as the neighbour's) is used only when no
+clear position beside its own device exists.
 Checks use native stroke geometry, board/cutouts, configured mask clearance,
 other text and courtyard/outline geometry. Missing device outlines prevent an
 unqualified clear claim and automatic movement under uncertain courtyard coverage.
@@ -971,7 +976,9 @@ geometry. `pad_bbox` and `origin_to_pad_bbox_center` use the default
 footprint's copper in local coordinates.
 
 `library_list` (installed libraries), `library_install` (official remote
-libraries by name/uuid, downloads + rescans; if a ZIP download fails, e.g.
+libraries by name/uuid, downloads + rescans; since API 93 it writes one
+line to stderr before and after the downloads, which take minutes for the
+large libraries; if a ZIP download fails, e.g.
 blocked by a proxy, and the library list entry has a repository URL and
 `git` is available, the repository is cloned shallowly at the commit of
 the ZIP URL into a temporary directory, `.git` is removed and the result
@@ -3024,6 +3031,8 @@ Set `copper_layer:"top_cu"` to show a single copper layer, including pads
 and vias on that layer, without air wires, labels or zone outlines. The
 layer must exist in the stack. The response names its canonical ID in
 `images[0].copper_layer` with `layer_selection:"single_copper_layer"`.
+Since API 93 pours on that layer are drawn translucent, so traces and pads
+stand out from the plane around them.
 The viewing direction remains independent. For instance, inspect
 `"bot_cu"` from the top to align its coordinates with a top copper image,
 or set `side:"bottom"` for a mirrored view. A single layer conflicts with

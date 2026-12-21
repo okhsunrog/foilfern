@@ -329,6 +329,18 @@ pub async fn install_download(
         .iter()
         .filter(|library| wanted.contains(&library.uuid))
         .collect::<Vec<_>>();
+    // Downloads take minutes and return nothing until done. Say so on
+    // stderr, which a command-line caller sees while it waits.
+    let started = std::time::Instant::now();
+    if !selected.is_empty() {
+        let names: Vec<&str> = selected.iter().map(|l| l.name.as_str()).collect();
+        eprintln!(
+            "foilfern-mcp: library_install: downloading {} librar{} ({}); large libraries take a few minutes.",
+            names.len(),
+            if names.len() == 1 { "y" } else { "ies" },
+            names.join(", ")
+        );
+    }
     let results = foilfern_network::install_libraries_report(
         &nam,
         &selected,
@@ -336,6 +348,12 @@ pub async fn install_download(
         &target.existing,
     )
     .await;
+    if !selected.is_empty() {
+        eprintln!(
+            "foilfern-mcp: library_install: downloads finished in {:.0} s; indexing.",
+            started.elapsed().as_secs_f64()
+        );
+    }
     let mut failed = HashSet::new();
     for (library, result) in selected.iter().zip(results) {
         match result {

@@ -214,7 +214,57 @@ pub fn outside_texts(
     Ok(Some(outside))
 }
 
+/// The nanometre box around every contour of `region`.
+fn region_box(region: &Region) -> Option<((i64, i64), (i64, i64))> {
+    let mut corners = region.path_bounds().iter().flat_map(|(lo, hi)| [lo, hi]);
+    let first = corners.next()?.rounded().ok()?;
+    let mut lo = (first.x, first.y);
+    let mut hi = lo;
+    for corner in corners {
+        let p = corner.rounded().ok()?;
+        lo = (lo.0.min(p.x), lo.1.min(p.y));
+        hi = (hi.0.max(p.x), hi.1.max(p.y));
+    }
+    Some((lo, hi))
+}
+
 impl LegendObstacles {
+    /// Whether text ink reads as belonging to `owner`: no other device's
+    /// courtyard is nearer to its center than the owner's. A name placed
+    /// closer to a neighbour labels the wrong part. Without owner geometry
+    /// any position passes.
+    pub(crate) fn owned_by(&self, ink: &Region, owner: Uuid) -> bool {
+        let Some((lo, hi)) = region_box(ink) else {
+            return true;
+        };
+        let center = (
+            (i128::from(lo.0) + i128::from(hi.0)) / 2,
+            (i128::from(lo.1) + i128::from(hi.1)) / 2,
+        );
+        let distance = |region: &Region| {
+            region_box(region).map(|(lo, hi)| {
+                let gap =
+                    |c: i128, lo: i64, hi: i64| (i128::from(lo) - c).max(0).max(c - i128::from(hi));
+                let (dx, dy) = (gap(center.0, lo.0, hi.0), gap(center.1, lo.1, hi.1));
+                dx * dx + dy * dy
+            })
+        };
+        let Some(own) = self
+            .courtyards
+            .iter()
+            .filter(|(uuid, _)| *uuid == owner)
+            .filter_map(|(_, region)| distance(region))
+            .min()
+        else {
+            return true;
+        };
+        self.courtyards
+            .iter()
+            .filter(|(uuid, _)| *uuid != owner)
+            .filter_map(|(_, region)| distance(region))
+            .all(|other| own <= other)
+    }
+
     /// Full immutable side for checking several texts in a final layout.
     /// Each check skips only the matching scoped text. Rebuild after edits.
     pub fn for_side(project: &Project, board: &Board, top: bool) -> Result<Self> {

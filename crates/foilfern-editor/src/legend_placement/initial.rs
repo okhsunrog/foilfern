@@ -193,6 +193,10 @@ pub fn place<E: From<Error>>(
                         return Ok(None);
                     }
                     let step = (text.height().to_nm() / 2).clamp(500_000, 2_000_000);
+                    // A clear position nearer another part's courtyard than
+                    // its own reads as that part's name; keep the first one
+                    // only in case no position beside its own part is clear.
+                    let mut fallback = None;
                     // Prefer translations along board Y, then X; symmetric
                     // alternatives handle all rotations and both board sides.
                     for ring in [1, 2, 4, 8] {
@@ -218,15 +222,27 @@ pub fn place<E: From<Error>>(
                             }
                             let (check, ink) = obstacles.check_stroke(&source, target)?;
                             if check.clear() {
-                                let mut trial = text.clone();
-                                trial.set_position(position);
-                                obstacles
-                                    .other_texts
-                                    .insert((Some(component.0), text.uuid()), ink);
-                                report.status = InitialLegendStatus::Moved;
-                                return Ok(Some(trial));
+                                if obstacles.owned_by(&ink, component.0) {
+                                    let mut trial = text.clone();
+                                    trial.set_position(position);
+                                    obstacles
+                                        .other_texts
+                                        .insert((Some(component.0), text.uuid()), ink);
+                                    report.status = InitialLegendStatus::Moved;
+                                    return Ok(Some(trial));
+                                }
+                                fallback.get_or_insert((position, ink));
                             }
                         }
+                    }
+                    if let Some((position, ink)) = fallback {
+                        let mut trial = text.clone();
+                        trial.set_position(position);
+                        obstacles
+                            .other_texts
+                            .insert((Some(component.0), text.uuid()), ink);
+                        report.status = InitialLegendStatus::Moved;
+                        return Ok(Some(trial));
                     }
                     report.status = InitialLegendStatus::NoFit;
                     Ok(None)

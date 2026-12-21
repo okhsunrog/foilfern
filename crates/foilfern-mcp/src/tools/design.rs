@@ -2504,7 +2504,50 @@ fn add_component(
     for (pad, net_name) in &spec.connections {
         let (signal, endpoint) = if let Some((device, package)) = device_info {
             let physical = package.pads().by_name(pad, true).ok_or_else(|| {
-                ToolError::not_found(format!("Pad {pad:?} not found on {designator}."))
+                // Connections use package pad names. List them with their
+                // signals, and point at the pads of a signal of that name.
+                let signal_of = |pad_uuid| {
+                    device
+                        .pad_signal_map()
+                        .by_uuid(&pad_uuid)
+                        .and_then(|mapping| mapping.signal_uuid())
+                        .and_then(|signal| lib_component.signals().by_uuid(&signal))
+                        .map(|signal| signal.name().as_str().to_owned())
+                };
+                let pads: Vec<(String, Option<String>)> = package
+                    .pads()
+                    .iter()
+                    .map(|p| (p.name().as_str().to_owned(), signal_of(p.uuid())))
+                    .collect();
+                let listed: Vec<String> = pads
+                    .iter()
+                    .take(24)
+                    .map(|(name, signal)| match signal {
+                        Some(signal) if signal != name => format!("{name} ({signal})"),
+                        _ => name.clone(),
+                    })
+                    .collect();
+                let more = pads.len().saturating_sub(listed.len());
+                let matching: Vec<&str> = pads
+                    .iter()
+                    .filter(|(_, signal)| {
+                        signal.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(pad))
+                    })
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                let hint = if matching.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " {pad:?} is a signal name; use its pad {}.",
+                        matching.join(" or ")
+                    )
+                };
+                ToolError::not_found(format!(
+                    "Pad {pad:?} not found on {designator}. Connections use package pad names; its pads are {}{} (signals in parentheses).{hint}",
+                    listed.join(", "),
+                    if more > 0 { format!(" and {more} more") } else { String::new() }
+                ))
             })?;
             let signal = device
                 .pad_signal_map()

@@ -7788,5 +7788,17 @@ async fn stdio_auto_layout_anchors_support_parts_at_each_fixed_part() {
             .clone();
         assert_eq!(drawn, "continuous", "{net}");
     }
+    // A connection by an unknown pad name lists the package pads.
+    let wrong = json!({"version":1,"schematic":"Main",
+        "add_components":{"r":part(&cap,"R7",json!({"A":"CC"}))}});
+    let refused = call(&client, "design_preview", wrong).await;
+    let message = refused.structured_content.unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        message.contains("Connections use package pad names; its pads are 1"),
+        "{message}"
+    );
     client.cancel().await.unwrap();
 }

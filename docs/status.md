@@ -153,6 +153,23 @@ the next task merely because their last paragraph once said "next".
   move left off the board; `erc_run` and `design_review` report `clean`
   and the reason for a partial outcome; a path vertex on a pin names that
   pin; and the board guide no longer points at repository scripts.
+- **Fourth autonomous run (2026-12-21, API 93):** the same board took about
+  170 calls in 38 minutes; LibrePCB 2.1.1 reopened it with ERC 0 and DRC 0
+  and nothing approved. The agent used `--patch` across processes and
+  checked three datasheets after `server_info` named the missing Poppler.
+  Its friction led to: a fix for "There is no netsegment" when an anchor
+  replaced a stub that a block's wire group had listed; block errors that
+  say where a member would land and which area bound fits it; anchor banks
+  retried on the free side of their wire, with blockers named per attempt
+  and stub wiring named by its parts; wire groups retried after the group
+  whose stub blocked them; several positioned parts in `auto_layout`, each
+  with its own support circuit (the CC resistors at the USB-C receptacle
+  beside its ESD array); supplier datasheet links kept only when they name
+  the part, a warning naming parts without one, and datasheets of one
+  `parts_acquire` extracted in full; pad lists in unknown-pad errors;
+  legend names kept nearer their own part than a neighbour; translucent
+  pours in single-layer copper renders; and progress lines for
+  `library_install`.
 - **Native part reuse and design review (2026-12-13, API 77)** —
   [Reuse devices from an open project](mcp-design.md#reuse-devices-embedded-in-a-native-project)
   in an empty workspace, including shared dependencies and referenced STEP

@@ -636,6 +636,33 @@ fn isolate_copper(
     for id in holes {
         scene.scene_mut().remove(id);
     }
+    // Pours share the layer color with traces. Paint them translucent, as
+    // in the editor's zone view, so traces and pads stand out on the layer.
+    let copper = S::Board(layer).id();
+    let pale = scene.scene().layer(copper).map(|l| {
+        let [r, g, b, a] = l.color.components;
+        foilfern_scene::foilfern_canvas::peniko::Color::new([r, g, b, a * 0.4])
+    });
+    let pours: Vec<_> = scene
+        .scene()
+        .items()
+        .filter(|(id, item)| {
+            item.layer == copper && matches!(scene.object(*id), Some(BoardObject::Plane(_)))
+        })
+        .map(|(id, item)| (id, item.clone()))
+        .collect();
+    if let Some(pale) = pale {
+        use foilfern_scene::foilfern_canvas::Brush;
+        for (id, mut item) in pours {
+            if item.style.fill.is_some() {
+                item.style.fill = Some(Brush::Solid(pale));
+            }
+            if let Some(stroke) = &mut item.style.stroke {
+                stroke.brush = Brush::Solid(pale);
+            }
+            scene.scene_mut().update(id, item);
+        }
+    }
 }
 
 /// `render`.

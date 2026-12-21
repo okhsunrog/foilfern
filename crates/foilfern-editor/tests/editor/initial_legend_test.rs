@@ -185,3 +185,69 @@ fn same_footprint_texts_avoid_each_other_and_match_separate_searches() {
     }
     assert_eq!(editor.project().board(board).unwrap(), &together);
 }
+
+#[test]
+fn a_moved_name_stays_nearer_its_own_part_than_a_neighbour() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut editor =
+        ProjectEditor::with_source(create_project(tmp.path()), Arc::new(library_source()));
+    let board = editor
+        .execute(AddBoard::new(ElementName::new("Board").unwrap()))
+        .unwrap()
+        .board;
+    editor
+        .execute(SetBoardOutline::rect(Some(board), mm(0., 0.), mm(40., 30.)))
+        .unwrap();
+    // A column of capacitors: the search tries upward first, where the
+    // first clear spot of a lower name lies beside the part above it.
+    let mut components = Vec::new();
+    for (y, rotation) in [(15., Angle::DEG0), (17.4, Angle::DEG0), (19.8, Angle::DEG0)] {
+        let component = editor
+            .execute(AddComponent {
+                device: Some(lib::c0805()),
+                ..AddComponent::new(lib::capacitor())
+            })
+            .unwrap()
+            .component;
+        editor
+            .execute(AddDevice {
+                component: component.into(),
+                board: Some(board),
+                device: None,
+                footprint: None,
+                position: mm(10., y),
+                rotation,
+                mirrored: false,
+            })
+            .unwrap();
+        components.push(component);
+    }
+    let reports = editor
+        .execute(PlaceInitialDeviceLegend {
+            board,
+            components: components.clone(),
+        })
+        .unwrap();
+    let b = editor.project().board(board).unwrap();
+    let distance = |a: foilfern_core::types::Point, b: foilfern_core::types::Point| {
+        let (dx, dy) = ((a.x - b.x).to_mm(), (a.y - b.y).to_mm());
+        dx * dx + dy * dy
+    };
+    let mut moved = 0;
+    for report in reports
+        .iter()
+        .filter(|r| r.status == InitialLegendStatus::Moved)
+    {
+        moved += 1;
+        let text = b.device(report.component).unwrap().stroke_texts()[&report.text].position();
+        let own = distance(text, b.device(report.component).unwrap().position());
+        for other in components.iter().filter(|c| **c != report.component) {
+            let theirs = distance(text, b.device(*other).unwrap().position());
+            assert!(
+                own <= theirs + 0.01,
+                "{report:?}: own {own}, other {theirs}"
+            );
+        }
+    }
+    assert!(moved > 0, "{reports:?}");
+}
