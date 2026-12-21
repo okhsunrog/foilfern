@@ -957,7 +957,7 @@ async fn stdio_server_info_reports_embedded_build_identity() {
     cmd.current_dir(tmp.path()).env_remove("PATH");
     let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
     let info = call_ok(&client, "server_info", json!({})).await;
-    assert_eq!(info["api_capability_version"], 92);
+    assert_eq!(info["api_capability_version"], 93);
     let build = &info["build"];
     let commit = env!("FOILFERN_SOURCE_COMMIT");
     assert_eq!(
@@ -6309,6 +6309,13 @@ async fn stdio_block_packs_new_notes_and_no_connect_markers_once() {
         message.contains("page note \"Occupied annotation\""),
         "{message}"
     );
+    // It says where the member would land and which area bound fits it.
+    assert!(
+        message.contains("As the first member on the baseline y 50.00"),
+        "{message}"
+    );
+    assert!(message.contains("past the right edge"), "{message}");
+    assert!(message.contains("The member fits with max.x"), "{message}");
     client.cancel().await.unwrap();
 }
 
@@ -7542,5 +7549,169 @@ async fn stdio_block_groups_survive_an_anchor_that_replaced_their_target_stub() 
         .unwrap()
         .clone();
     assert_eq!(p["drawn"], "continuous", "{p}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_anchor_bank_moves_to_the_free_side_of_its_wire() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--workspace").arg(tmp.path().join("ws"));
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call_ok(&client, "server_info", json!({})).await;
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    call_ok(&client, "library_rescan", json!({})).await;
+    call_ok(
+        &client,
+        "project_create",
+        json!({"name":"Bank","create_board":false}),
+    )
+    .await;
+    let find = |query: &'static str| {
+        let client = &client;
+        async move {
+            call_ok(
+                client,
+                "library_search",
+                json!({"query":query,"kind":"device"}),
+            )
+            .await["elements"][0]
+                .clone()
+        }
+    };
+    let (demo, cap) = (find("Demo Device").await, find("C-0805").await);
+    let part = |device: &Value, name: &str, connections: Value| {
+        json!({"designator":name,"library_component":device["component"]["uuid"],
+            "device":device["uuid"],"value":"x","connections":connections})
+    };
+    let document_base = |demo: &Value, cap: &Value| {
+        let mut fixed = part(demo, "U1", json!({"1":"P"}));
+        fixed["position"] = json!({"x":101.6,"y":101.6});
+        json!({"version":1,"schematic":"Main",
+            "add_components":{"u":fixed,
+                "a":part(cap,"C1",json!({"1":"P","2":"GND"})),
+                "b":part(cap,"C2",json!({"1":"P","2":"GND"}))},
+            "anchors":[{"component":"a","pin":"1","target":"u.1"},
+                {"component":"b","pin":"1","target":"u.1"}]})
+    };
+    // The first capacitor fits below the wire from U1.1; a note keeps the
+    // rest of that side, so the whole bank hangs above the wire instead.
+    let document_with_notes = |base: &Value| {
+        let mut document = base.clone();
+        document["notes"] =
+            json!([{"text":"KEEP OUT HERE","position":{"x":54,"y":103},"height":2.5}]);
+        document
+    };
+    let document = document_with_notes(&document_base(&demo, &cap));
+    let preview = call_ok(&client, "design_preview", document).await;
+    let anchors: Vec<_> = preview["diff"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["field"] == "anchor_position")
+        .cloned()
+        .collect();
+    assert_eq!(anchors.len(), 2, "{preview}");
+    let wire = 106.68;
+    for anchor in &anchors {
+        assert_eq!(anchor["orientation"], "across");
+        assert!(anchor["position"]["y"].as_f64().unwrap() > wire, "{anchor}");
+    }
+    // Only the placed attempt is reported.
+    let components: Vec<_> = anchors.iter().map(|a| a["component"].clone()).collect();
+    assert_eq!(components, ["a", "b"]);
+    // With both sides taken, the error reports each side and names the
+    // notes in the way rather than the first capacitor on the wire.
+    let mut blocked = document_with_notes(&document_base(&demo, &cap));
+    blocked["notes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"text":"AND HERE TOO","position":{"x":54,"y":109},"height":2.5}));
+    let refused = call(&client, "design_preview", blocked).await;
+    assert_eq!(refused.is_error, Some(true));
+    let error = refused.structured_content.unwrap()["error"].to_string();
+    assert!(error.contains("On the other side of the wire"), "{error}");
+    assert!(error.contains("page note \\\"AND HERE TOO\\\""), "{error}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_wire_group_blocked_by_a_later_group_stub_is_drawn_after_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--workspace").arg(tmp.path().join("ws"));
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call_ok(&client, "server_info", json!({})).await;
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    call_ok(&client, "library_rescan", json!({})).await;
+    call_ok(
+        &client,
+        "project_create",
+        json!({"name":"Order","create_board":false}),
+    )
+    .await;
+    let find = |query: &'static str| {
+        let client = &client;
+        async move {
+            call_ok(
+                client,
+                "library_search",
+                json!({"query":query,"kind":"device"}),
+            )
+            .await["elements"][0]
+                .clone()
+        }
+    };
+    let (demo, cap) = (find("Demo Device").await, find("C-0805").await);
+    let part = |device: &Value, name: &str, connections: Value, x: f64, y: f64| {
+        json!({"designator":name,"library_component":device["component"]["uuid"],
+            "device":device["uuid"],"value":"x","connections":connections,
+            "position":{"x":x,"y":y},"rotation":180})
+    };
+    let mut fixed = part(
+        &demo,
+        "U1",
+        json!({"1":"A","2":"B","5":"A","6":"B"}),
+        101.6,
+        101.6,
+    );
+    fixed.as_object_mut().unwrap().remove("rotation");
+    // Like the I2C pull-ups of a Qwiic connector: the B group comes first,
+    // but the labeled stub of R2.1 hangs across its route until the A group
+    // replaces that stub with its own wire.
+    let document = json!({"version":1,"schematic":"Main",
+        "add_components":{"u":fixed,
+            "r1":part(&cap,"R1",json!({"1":"B","2":"VCC"}),78.74,119.38),
+            "r2":part(&cap,"R2",json!({"1":"A","2":"VCC"}),88.9,109.22)},
+        "wire_groups":[{"net":"B","pins":["r1.1","u.2"]},{"net":"A","pins":["r2.1","u.1"]}]});
+    let preview = call_ok(&client, "design_preview", document).await;
+    for (net, pins) in [("A", ["R2.1", "U1.1"]), ("B", ["R1.1", "U1.2"])] {
+        let segments = preview["connectivity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["net"] == net)
+            .unwrap()["segments"]
+            .clone();
+        assert!(
+            segments.as_array().unwrap().iter().any(|s| {
+                pins.iter()
+                    .all(|pin| s["pins"].as_array().unwrap().contains(&json!(pin)))
+            }),
+            "{net}: {segments}"
+        );
+    }
+    let groups: Vec<_> = preview["diff"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["field"] == "wire_group")
+        .map(|d| d["net"].clone())
+        .collect();
+    assert_eq!(groups, ["A", "B"]);
     client.cancel().await.unwrap();
 }

@@ -43,47 +43,155 @@ struct Member {
     segments: Vec<NetSegmentId>,
 }
 
-/// Names the member, its footprint on the page and what took the space.
+/// Where a member was last tried and what was placed before it.
+struct Attempt<'a> {
+    bounds: Rect,
+    direction: BlockDirection,
+    baseline: Option<Length>,
+    gap: Length,
+    grid: Length,
+    earlier: &'a [String],
+}
+
+/// Names the member, where it would land and by how much it misses the
+/// area, what took the space, and the area edge that would make it fit.
+#[allow(clippy::too_many_arguments)]
 fn no_room(
     project: &foilfern_core::project::Project,
     schematic: SchematicId,
     area: &Rect,
     member: &Member,
+    attempt: &Attempt<'_>,
     selected: &BTreeSet<SymbolId>,
     moving: &BTreeSet<NetSegmentId>,
     blocked: &[Rect],
 ) -> Error {
-    let name = project
-        .schematic(schematic)
-        .and_then(|sheet| sheet.symbols().get(&member.symbol))
-        .map_or_else(
-            || member.symbol.to_string(),
-            |symbol| super::resolve::component_name(project, symbol.component()),
-        );
+    let name = symbol_name(project, schematic, member.symbol);
     let mm = |length: Length| format!("{:.2}", length.to_mm());
     let size = format!(
         "{} x {} mm",
         mm(member.bounds.width()),
         mm(member.bounds.height())
     );
-    let area = format!("{} x {} mm", mm(area.width()), mm(area.height()));
+    let area_size = format!("{} x {} mm", mm(area.width()), mm(area.height()));
+    let tried = &attempt.bounds;
+    let outward = |v: Length, up: bool| {
+        let step = attempt.grid.to_nm().max(1);
+        let n = v.to_nm().div_euclid(step) * step;
+        Length::new(if up && n < v.to_nm() { n + step } else { n })
+    };
+    // Edges the member crosses, with the area bound that would contain it.
+    let mut misses = Vec::new();
+    let mut fixes = Vec::new();
+    for (over, edge, field, bound) in [
+        (
+            area.min.x - tried.min.x,
+            "left",
+            "min.x",
+            outward(tried.min.x, false),
+        ),
+        (
+            tried.max.x - area.max.x,
+            "right",
+            "max.x",
+            outward(tried.max.x, true),
+        ),
+        (
+            area.min.y - tried.min.y,
+            "bottom",
+            "min.y",
+            outward(tried.min.y, false),
+        ),
+        (
+            tried.max.y - area.max.y,
+            "top",
+            "max.y",
+            outward(tried.max.y, true),
+        ),
+    ] {
+        if over > Length::new(0) {
+            misses.push(format!("{} mm past the {edge} edge", mm(over)));
+            fixes.push(format!("{field} {}", mm(bound)));
+        }
+    }
+    let after = if attempt.earlier.is_empty() {
+        "As the first member".to_owned()
+    } else {
+        format!(
+            "After {} and the {} mm gap",
+            attempt.earlier.join(", "),
+            mm(attempt.gap)
+        )
+    };
+    let along = match (attempt.direction, attempt.baseline) {
+        (BlockDirection::Row, Some(y)) => format!(" on the baseline y {}", mm(y)),
+        (BlockDirection::Column, Some(x)) => format!(" on the baseline x {}", mm(x)),
+        (BlockDirection::Row, None) => " along the top of the area".to_owned(),
+        (BlockDirection::Column, None) => " along the left of the area".to_owned(),
+    };
+    let landing = format!(
+        "{after}{along} it would span x {}..{}, y {}..{} mm",
+        mm(tried.min.x),
+        mm(tried.max.x),
+        mm(tried.min.y),
+        mm(tried.max.y)
+    );
     let blockers = named_obstacles(project, schematic, selected, moving)
         .map(|named| describe_blockers(&named, blocked))
         .unwrap_or_default();
-    let cause = if blockers.is_empty() && blocked.is_empty() {
-        "it is larger than the area along the cross axis or beyond the baseline. Enlarge the area or change the baseline.".to_owned()
-    } else if blockers.is_empty() {
-        "earlier members, rendered graphics or the gap use the remaining space. Enlarge the area or reduce the gap.".to_owned()
+    let mut cause = if misses.is_empty() {
+        format!("{landing}.")
     } else {
-        format!(
-            "the remaining space is taken by {}. Move them out of the area, enlarge it or reduce the gap.",
-            blockers.join(", ")
-        )
+        format!("{landing}, {}.", misses.join(" and "))
     };
+    if !blockers.is_empty() {
+        cause.push_str(&format!(
+            " Earlier positions were taken by {}.",
+            blockers.join(", ")
+        ));
+    } else if !blocked.is_empty() {
+        cause.push_str(" Earlier positions were taken by rendered graphics.");
+    }
+    cause.push_str(&format!(
+        " Members keep their pins on the {} mm grid, which can shift each by up to one step.",
+        mm(attempt.grid)
+    ));
+    if !fixes.is_empty() {
+        let mut alternatives = Vec::new();
+        if !attempt.earlier.is_empty() {
+            alternatives.push("a smaller gap");
+        }
+        if !blockers.is_empty() {
+            alternatives.push("moving those items out of the area");
+        }
+        cause.push_str(&format!(
+            " The member fits with {}{}.",
+            fixes.join(" and "),
+            if alternatives.is_empty() {
+                String::new()
+            } else {
+                format!(", or after {}", alternatives.join(" or "))
+            }
+        ));
+    }
     Error::InvalidArgument(format!(
-        "{name} (symbol {}) does not fit in the requested block area: it needs {size} with its fields and wire stubs, the area is {area}, and {cause}",
+        "{name} (symbol {}) does not fit in the requested block area: it needs {size} with its fields and wire stubs, the area is {area_size}. {cause}",
         member.symbol
     ))
+}
+
+fn symbol_name(
+    project: &foilfern_core::project::Project,
+    schematic: SchematicId,
+    symbol: SymbolId,
+) -> String {
+    project
+        .schematic(schematic)
+        .and_then(|sheet| sheet.symbols().get(&symbol))
+        .map_or_else(
+            || symbol.to_string(),
+            |placed| super::resolve::component_name(project, placed.component()),
+        )
 }
 
 impl Command for PlaceSchematicBlock {
@@ -238,6 +346,7 @@ impl Command for PlaceSchematicBlock {
         let nearest_grid = |length: Length| floor_grid(length + Length::new(grid / 2));
         let clearance = (gap / 2).max(Length::new(1));
         let mut placements = Vec::new();
+        let mut earlier = Vec::new();
         for member in &members {
             // Positions rejected by an obstacle, to name what is in the way.
             let mut blocked = Vec::new();
@@ -262,11 +371,20 @@ impl Command for PlaceSchematicBlock {
                 };
                 let bounds = member.bounds.translated(delta);
                 if !self.area.contains(&bounds) {
+                    let attempt = Attempt {
+                        bounds,
+                        direction: self.direction,
+                        baseline: self.baseline,
+                        gap,
+                        grid: Length::new(grid),
+                        earlier: &earlier,
+                    };
                     return Err(no_room(
                         project,
                         self.schematic,
                         &self.area,
                         member,
+                        &attempt,
                         &selected,
                         &moving_segments,
                         &blocked,
@@ -291,6 +409,7 @@ impl Command for PlaceSchematicBlock {
                 BlockDirection::Column => -position.1.min.y + gap,
             };
             placements.push(position.0);
+            earlier.push(symbol_name(project, self.schematic, member.symbol));
         }
 
         let mut moved = Vec::new();

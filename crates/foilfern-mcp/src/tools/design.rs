@@ -1783,7 +1783,27 @@ fn prepare_one(
                     })))?;
                 }
             }
+            // A group without a clear route can be blocked only by the
+            // labeled stubs of a later group, which that group replaces
+            // with its wire. Draw such groups again after the others.
+            let mut deferred = Vec::new();
             for (command, change, _, _) in wire_edits {
+                if command.segments_to_replace(tx.project())?.is_some() {
+                    let again = WireGroup {
+                        schematic: command.schematic,
+                        net: command.net,
+                        pins: command.pins.clone(),
+                    };
+                    match tx.with_savepoint(|tx| tx.run(command)) {
+                        Ok(_) => added.push(change),
+                        Err(foilfern_editor::Error::InvalidArgument(_)) => {
+                            deferred.push((again, change));
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            }
+            for (command, change) in deferred {
                 if command.segments_to_replace(tx.project())?.is_some() {
                     // auto_layout can fall back to labels for an inferred
                     // group it cannot draw. Say which net failed.
@@ -2760,7 +2780,18 @@ fn place_anchors<'a>(
     let mut groups = groups.into_iter();
     while let Some((target_ref, members)) = groups.next() {
         let saved = pending.clone();
-        let place = |tx: &mut Transaction<'_>| -> ToolResult<()> {
+        let (mark, reviewed_before) = (added.len(), reviewed.clone());
+        // A bank without a requested side that cannot hang on its default
+        // side is placed again, whole, on the other side of its wire.
+        let reversible = members.len() > 1
+            && members.iter().all(|anchor| {
+                anchor.side.is_none()
+                    && matches!(anchor.orientation, None | Some(AnchorStyle::Across))
+            });
+        let mut place = |tx: &mut Transaction<'_>, reverse: bool| -> ToolResult<()> {
+            pending.clone_from(&saved);
+            added.truncate(mark);
+            reviewed.clone_from(&reviewed_before);
             if let Some((parent, _)) = target_ref.split_once('.')
                 && failed.contains(parent)
             {
@@ -2846,6 +2877,9 @@ fn place_anchors<'a>(
             let mut side = balanced.get(target_ref).copied().unwrap_or(side);
             if let Some(stair) = stair {
                 side = stair.side;
+            }
+            if reverse {
+                side = (-side.0, -side.1);
             }
             let net_of = |signal: ComponentSignalRef| {
                 p.circuit()
@@ -3086,7 +3120,20 @@ fn place_anchors<'a>(
             }
             Ok(())
         };
-        let outcome = tx.with_savepoint(place);
+        let mut outcome = tx.with_savepoint(|tx| place(tx, false));
+        if let Err(first) = &mut outcome
+            && reversible
+        {
+            match tx.with_savepoint(|tx| place(tx, true)) {
+                Ok(()) => outcome = Ok(()),
+                Err(other) => {
+                    first.message = format!(
+                        "{} On the other side of the wire: {}",
+                        first.message, other.message
+                    );
+                }
+            }
+        }
         if let Err(err) = outcome {
             if !matches!(
                 err.kind,
@@ -3095,6 +3142,9 @@ fn place_anchors<'a>(
                 return Err(err);
             }
             pending = saved;
+            // Forget what the rolled-back attempts reported.
+            added.truncate(mark);
+            *reviewed = reviewed_before;
             let keys = members
                 .iter()
                 .map(|anchor| anchor.component.as_str())

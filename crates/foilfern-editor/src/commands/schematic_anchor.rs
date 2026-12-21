@@ -240,7 +240,37 @@ impl PlaceAtPin {
         // connection leaves from its pin. Its fields block both.
         let (target_body, target_fields) =
             placed_symbol_obstacles(tx.project(), self.schematic, self.target.0, true)?;
-        obstacles.extend(target_fields);
+        obstacles.extend(target_fields.iter().copied());
+        // Names for exactly what the checks below treat as obstacles: other
+        // items, the target's fields and body, and earlier bank members.
+        // A bank member's own pin lies on the shared wire, so it is not
+        // named for the connection alone.
+        let mut named =
+            named_obstacles(tx.project(), self.schematic, &excluded, &pending_segments)?;
+        let target_label = target_name(tx, self.target.0);
+        named.extend(
+            target_fields
+                .iter()
+                .map(|rect| (*rect, format!("{target_label} field"))),
+        );
+        let members: Vec<(Rect, String)> = self
+            .group
+            .iter()
+            .zip(&group_bounds)
+            .map(|(member, rect)| (*rect, target_name(tx, *member)))
+            .collect();
+        let name_blockers = |bounds: Rect, corridor: Rect| {
+            let mut names = describe_blockers(&named, &[bounds, corridor]);
+            if target_body.intersects(&bounds) {
+                names.push(format!("{target_label} body"));
+            }
+            for (rect, name) in &members {
+                if rect.intersects(&bounds) && !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+            names
+        };
         let row = match self.orientation {
             AnchorOrientation::Row { side, offset } => {
                 if offset <= Length::ZERO || offset > Length::new(1_000_000_000) {
@@ -251,6 +281,8 @@ impl PlaceAtPin {
             _ => None,
         };
         let mut blockers = Vec::new();
+        // What blocked the nearest and the farthest attempt, by distance.
+        let mut attempts: Vec<(Length, Vec<String>)> = Vec::new();
         // A mirrored part can move a second pin of the facing edge beyond
         // the end of its connection. Try it only after such a conflict.
         for mirrored in [false, true] {
@@ -339,23 +371,9 @@ impl PlaceAtPin {
                     });
                 if blocked {
                     if step == 0 || step == self.max_steps {
-                        let mut ignored = pending.clone();
-                        ignored.insert(self.symbol);
-                        let mut named = named_obstacles(
-                            tx.project(),
-                            self.schematic,
-                            &ignored,
-                            &BTreeSet::new(),
-                        )?;
-                        named.retain(|(rect, _)| *rect != target_body);
-                        named.push((
-                            target_body,
-                            format!("{} body", target_name(tx, self.target.0)),
-                        ));
-                        for name in describe_blockers(&named, &[bounds, corridor]) {
-                            if !blockers.contains(&name) {
-                                blockers.push(name);
-                            }
+                        let names = name_blockers(bounds, corridor);
+                        if !names.is_empty() {
+                            attempts.push((distance, names));
                         }
                     }
                     continue;
@@ -374,14 +392,31 @@ impl PlaceAtPin {
             }
         }
         let last = self.distance + grid * self.max_steps as i64;
+        // Distinct findings in attempt order: "at 10.16 mm C2 field; at
+        // 40.64 mm net GND wiring of C5".
+        let mut found: Vec<(Length, Vec<String>)> = Vec::new();
+        for (distance, names) in attempts {
+            match found.iter_mut().find(|(_, seen)| *seen == names) {
+                Some(_) => {}
+                None => found.push((distance, names)),
+            }
+        }
+        let mut parts: Vec<String> = found
+            .iter()
+            .map(|(distance, names)| format!("at {} mm {}", distance.to_mm(), names.join(", ")))
+            .collect();
+        if parts.len() == 1 {
+            parts = vec![found[0].1.join(", ")];
+        }
+        parts.extend(blockers);
         Err(Error::InvalidArgument(format!(
             "No clear position from {} to {} mm beside the target pin; the part, its fields or its straight connection touch {}. Free that space, move the target, or choose another distance.",
             self.distance.to_mm(),
             last.to_mm(),
-            if blockers.is_empty() {
+            if parts.is_empty() {
                 "other items".to_owned()
             } else {
-                blockers.join(", ")
+                parts.join("; ")
             }
         )))
     }

@@ -425,10 +425,21 @@ pub(crate) fn named_obstacles(
         if excluded_segments.contains(id) {
             continue;
         }
-        let name = format!(
-            "net {} wiring",
-            super::resolve::net_name(p, Some(segment.net()))
-        );
+        // A stub or short local net names its parts: "net GND wiring of C5".
+        let mut owners: Vec<String> = segment
+            .connected_pins()
+            .iter()
+            .filter_map(|(owner, _)| s.symbols().get(owner))
+            .map(|symbol| super::resolve::component_name(p, symbol.component()))
+            .collect();
+        owners.sort();
+        owners.dedup();
+        let net = super::resolve::net_name(p, Some(segment.net()));
+        let name = match owners.as_slice() {
+            [] => format!("net {net} wiring"),
+            few if few.len() <= 3 => format!("net {net} wiring of {}", few.join(", ")),
+            _ => format!("net {net} wiring"),
+        };
         named.extend(
             segment_obstacles(p, s, segment)
                 .into_iter()

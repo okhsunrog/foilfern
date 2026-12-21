@@ -208,7 +208,7 @@ set and the OCR program path). It only searches `PATH`; nothing runs. When
 neither is available, `server_info` warns that new datasheets cannot be read.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `92`, including thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `93`, including thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -378,6 +378,13 @@ or left edge of the area. When a member does not fit (API 90), the error names
 it by designator, gives its size with fields and wire stubs and the area size,
 and lists what took the space, such as `page note "<text>"`, another
 symbol, its field or a net's wiring. Anchor errors name notes the same way.
+Since API 93 the error also says where the member would land: after which
+earlier members and gap, on which baseline, its span in page millimetres,
+by how much it misses each edge of the area, and the area bound that would
+contain it (for example `max.x 76.20`). Members keep their pins on the grid,
+which can shift each by up to one step, so an area that fits the sum of the
+sizes can still be one step short. Wiring is named with its parts when it
+joins at most three (`net GND wiring of C5`).
 
 List only the members whose positions the document may change. Surrounding
 components, wires and annotations stay in place. Existing symbol fields and
@@ -3142,6 +3149,14 @@ replaced; other wiring at the target pin is an error. The diff reports
 `anchor_position` with position, rotation, distance and whether it was wired.
 Anchors are initial placement and do not move existing parts on replay.
 
+Since API 93 a bank (several anchors at one target, across, without a
+`side`) that cannot place a later member on its default side is placed
+again, whole, on the other side of the wire; only the placed attempt is
+reported. When neither side fits, the error gives both sides. A failed
+anchor names what blocked its nearest and its farthest attempt separately
+(`at 10.16 mm C2; at 40.64 mm net GND wiring of C5`), and no longer names
+earlier bank members whose pins merely sit on the shared wire.
+
 ### Explainable previews
 
 API 67 adds two fields to schematic `design_preview` results.
@@ -3154,6 +3169,11 @@ net of a reviewed component with at least two placed pins on the page: `drawn`
 is `continuous` (one wire segment holds every pin), `split` (several segments,
 normally joined by labels) or `unwired`, with each segment's pins and label
 count and any `unwired` pins.
+
+Since API 93 a wire group without a clear route is tried again after the
+other groups of the document: the labeled stub of a later group's pin
+(the SCL pull-up beside an SDA route) disappears when that group draws its
+wire. Only a group that still has no route fails.
 
 Placement and routing failures now name what is in the way. A wire group
 without a route reports the nearest unconnected pins and the symbols, fields,
