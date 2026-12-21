@@ -613,3 +613,43 @@ fn pins_half_a_grid_step_off_the_source_origin_land_on_the_grid() {
         mixed.warnings
     );
 }
+
+#[test]
+fn a_supplier_pdf_named_for_the_part_becomes_its_datasheet() {
+    use foilfern_core::library::LibraryElement;
+    let datasheet = |part: &easyeda::NativePart| -> Vec<String> {
+        part.component
+            .element_metadata()
+            .resources()
+            .iter()
+            .chain(part.device.element_metadata().resources().iter())
+            .filter(|r| r.media_type() == "application/pdf")
+            .map(|r| r.url().clone())
+            .collect()
+    };
+    let hash = "d".repeat(64);
+    let own = "https://atta.szlcsc.com/upload/public/pdf/source/20191118/C123_205392910665CE42.pdf";
+    let mut raw = source();
+    raw["packageDetail"]["dataStr"]["head"]["c_para"] = json!({"link": own});
+    let part = easyeda::convert(&raw, "C123", &hash).unwrap();
+    assert!(
+        datasheet(&part).contains(&own.to_owned()),
+        "{:?}",
+        datasheet(&part)
+    );
+    // The PDF of another part that shares the footprint, or a product page,
+    // is not this part's datasheet.
+    for link in [
+        "https://atta.szlcsc.com/upload/public/pdf/source/20180521/C216647_DB6DD3A9.pdf",
+        "https://item.szlcsc.com/347874.html",
+        "http://example.com/C123.pdf",
+    ] {
+        raw["packageDetail"]["dataStr"]["head"]["c_para"] = json!({"link": link});
+        let part = easyeda::convert(&raw, "C123", &hash).unwrap();
+        assert!(
+            datasheet(&part).is_empty(),
+            "{link}: {:?}",
+            datasheet(&part)
+        );
+    }
+}

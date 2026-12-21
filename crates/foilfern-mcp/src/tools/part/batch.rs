@@ -40,7 +40,8 @@ pub struct BatchArgs {
 pub enum DocsMode {
     /// Download missing originals and use host-enabled Mistral OCR unless offline.
     Ensure,
-    /// Use local Poppler on embedded text, downloading missing PDFs unless offline.
+    /// Use local Poppler on embedded text, downloading missing PDFs unless
+    /// offline. Up to 500 pages are rendered in the call.
     Extract,
 }
 
@@ -365,15 +366,41 @@ impl Batch {
         }
         if let Some(target) = self.docs {
             let online = !matches!(self.args.cache, PartCache::Offline);
+            // The call names its parts, so their datasheets are extracted
+            // in full rather than in the default per-call budget.
+            let extract = matches!(self.args.docs, Some(DocsMode::Extract));
+            let unknown: Vec<String> = bindings
+                .iter()
+                .filter(|(_, url)| url.is_none())
+                .map(|(name, _)| name.clone())
+                .collect();
             let args = docs::SyncArgs {
                 download_missing: online,
-                extract_missing: matches!(self.args.docs, Some(DocsMode::Extract)),
+                extract_missing: extract,
+                max_extract_pages: extract.then_some(docs::MAX_EXTRACT_PAGES),
                 ocr_missing: online && matches!(self.args.docs, Some(DocsMode::Ensure)),
                 details: true,
                 ..Default::default()
             };
             match docs::synchronize(target.for_parts(bindings), args).await {
                 Ok(report) => {
+                    let missing: BTreeSet<&str> = report.result["missing"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    let without: Vec<&str> = unknown
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|name| missing.contains(name))
+                        .collect();
+                    if !without.is_empty() {
+                        out = out.warn(format!(
+                            "No datasheet URL is known for {}: the supplier gives none that names the part. Add datasheet_url to those rows (a public HTTPS PDF) and repeat the call.",
+                            without.join(", ")
+                        ));
+                    }
                     out.result["docs"] = report.result;
                     out.summary.push(' ');
                     out.summary.push_str(&report.summary);

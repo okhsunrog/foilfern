@@ -25,6 +25,9 @@ pub mod validate;
 use catalog::Index;
 pub use query::Query;
 
+/// The largest local extraction budget of one call, in pages.
+pub const MAX_EXTRACT_PAGES: u32 = extract::MAX_PAGES;
+
 /// Local programs behind datasheet extraction and OCR, for `server_info`.
 /// Only the search path and environment are read; nothing is executed.
 pub fn host_tools() -> Value {

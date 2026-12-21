@@ -393,6 +393,42 @@ fn arrange_units<'a>(
     Ok(arranged)
 }
 
+/// The supplier's datasheet link, kept only when it is a PDF whose file
+/// name carries this part's LCSC number. The source links are often a
+/// product page or the PDF of another part that shares the footprint
+/// (C216647 for the AP2112K-3.3 C51118), which must not be used as this
+/// part's datasheet.
+fn datasheet_link(raw: &Value, lcsc: &str) -> Option<String> {
+    if lcsc.len() < 2 {
+        return None;
+    }
+    [
+        &raw["dataStr"]["head"]["c_para"]["link"],
+        &raw["packageDetail"]["dataStr"]["head"]["c_para"]["link"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .map(str::trim)
+    .find(|link| {
+        let lower = link.to_ascii_lowercase();
+        let file = lower
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .rsplit('/')
+            .next()
+            .unwrap_or_default();
+        let id = lcsc.to_ascii_lowercase();
+        lower.starts_with("https://")
+            && file.ends_with(".pdf")
+            && file
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word == id)
+            && !link.chars().any(|c| c.is_whitespace() || c == '"')
+    })
+    .map(str::to_owned)
+}
+
 // The Standard format records absolute contour vertices, including
 // rotation. Native custom pads store them relative to their anchor and
 // rotate the complete pad at placement. Rectangular KiCad anchors must
@@ -449,11 +485,15 @@ pub(super) fn convert(
             .as_str()
             .unwrap_or_default()
     );
+    let datasheet = datasheet_link(raw, lcsc);
     for (key, value) in [
         ("Reference", prefix),
         ("Value", name),
         ("Description", description.as_str()),
-    ] {
+    ]
+    .into_iter()
+    .chain(datasheet.as_deref().map(|url| ("Datasheet", url)))
+    {
         symbol.push_str(&format!(
             "(property {} {} (at 0 0 0)(effects(font(size 1.27 1.27))))",
             quote(key)?,

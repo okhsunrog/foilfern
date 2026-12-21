@@ -3857,6 +3857,14 @@ and paid OCR and still allows explicit local extraction. Supply a
 device/component PDF resource. See `result.docs` independently of CAD
 readiness.
 
+Since API 93 `docs:"extract"` renders up to 500 pages in the call (the
+`docs_sync` maximum) instead of the default 128, so the parts of one call
+finish together. EasyEDA imports record the supplier's datasheet link as
+the component's PDF resource only when it is an HTTPS PDF whose file name
+carries the part's own LCSC number; the source often links a product page
+or the PDF of another part that shares the footprint. A part that ends
+without any known URL is named in a warning asking for its `datasheet_url`.
+
 ```json
 {"parts":[{"mpn":"LMR36510ADDAR","datasheet_url":"https://www.ti.com/lit/ds/symlink/lmr36510.pdf"}],"docs":"extract"}
 ```

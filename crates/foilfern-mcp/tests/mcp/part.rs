@@ -725,6 +725,21 @@ async fn batch_acquisition_deduplicates_and_keeps_failures_visible() {
     )
     .await;
     assert_eq!(apply["outcome"], "complete", "{preview} {apply}");
+    // The supplier source names no datasheet of its own, so the call says
+    // which rows need a datasheet_url instead of extracting nothing.
+    let docs = invoke(
+        &runner,
+        "parts_acquire",
+        json!({"cache":"offline","docs":"extract","parts":[{"lcsc":"C123","designator":"R9"}]}),
+    )
+    .await;
+    assert!(
+        docs["warnings"].as_array().unwrap().iter().any(|w| w
+            .as_str()
+            .unwrap()
+            .contains("No datasheet URL is known for TEST-123")),
+        "{docs}"
+    );
     runner.close().await.unwrap();
 }
 
