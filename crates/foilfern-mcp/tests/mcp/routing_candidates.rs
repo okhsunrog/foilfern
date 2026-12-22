@@ -1230,6 +1230,37 @@ fn explicit_copper_resolves_via_labels_and_applies_as_one_step() {
     assert_eq!(board_value(&session), before);
 }
 
+#[test]
+fn explicit_copper_at_a_pad_centre_joins_the_pad() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let job = routing::prepare_copper_job(
+        &session,
+        args(json!({"traces":[
+            {"from":{"x":5,"y":9.025},"to":{"x":15,"y":9.025},"net":"A","width":0.2},
+            {"from":"R1.2","to":{"x":15,"y":10.975},"width":0.2}
+        ]})),
+    )
+    .unwrap();
+    let candidate = routing::finish_prepare(&mut session, routing::run_job(job).unwrap())
+        .unwrap()
+        .result;
+    assert_eq!(
+        candidate["validation"]["after"]["unrouted"], 0,
+        "{candidate}"
+    );
+    routing::routing_apply(
+        &mut session,
+        args(json!({"candidate":candidate["candidate"]})),
+    )
+    .unwrap();
+    let board = &session.project().unwrap().project().boards()[0];
+    for segment in board.net_segments().values() {
+        assert_eq!(segment.traces().len(), 1);
+        assert!(segment.junctions().is_empty(), "{:?}", segment.junctions());
+    }
+}
+
 fn plane_crossing_session(dir: &Path) -> (Session, Vec<Value>) {
     let mut session = board_session(dir);
     board_edit::design_rules_set(&mut session, args(json!({"inner_layers":1}))).unwrap();

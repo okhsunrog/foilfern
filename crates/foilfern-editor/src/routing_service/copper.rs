@@ -361,7 +361,9 @@ impl CopperPlan {
                 layer: trace.layer,
                 width: trace.width,
                 net: trace.net,
-            };
+            }
+            // An end at the exact centre of a pad, via or junction means it.
+            .attach_at_points(sandbox.project())?;
             let added = sandbox.execute_atomic(cmd.text(), |tx| {
                 cmd.execute_with_widths(tx, &trace.segment_widths)
             })?;
