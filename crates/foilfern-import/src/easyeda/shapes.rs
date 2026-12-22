@@ -76,6 +76,24 @@ fn point(x: f64, y: f64, origin: Point, flip: bool) -> Point {
     )
 }
 
+/// Undoes the rounding of the source format. EasyEDA stores lands in 10 mil
+/// units with three decimals (0.254 µm), so a 0.5 mm row arrives with steps
+/// of 0.499872 and 0.500126 mm and 0.25 mm lands as 0.250012 mm. Between
+/// such lands a trace which fits exactly by the rules misses a few
+/// nanometers. Values this close to a whole micrometer are the micrometer.
+fn nominal(value: f64) -> f64 {
+    let micrometer = libm::round(value * 1000.0) / 1000.0;
+    if (value - micrometer).abs() <= 0.000_2 {
+        micrometer
+    } else {
+        value
+    }
+}
+
+fn nominal_point(p: Point) -> Point {
+    Point::new(nominal(p.x), nominal(p.y))
+}
+
 fn points(source: &str, origin: Point, flip: bool) -> Result<Vec<Point>, Error> {
     let values: Vec<_> = source
         .split_whitespace()
@@ -661,9 +679,14 @@ pub(super) fn convert(
         match field(&fields, 0)? {
             "PAD" => {
                 let shape = field(&fields, 1)?;
-                let p = point(n(&fields, 2)?, n(&fields, 3)?, footprint_origin, false);
-                let width = positive(n(&fields, 4)?)? * UNIT;
-                let height = positive(n(&fields, 5)?)? * UNIT;
+                let p = nominal_point(point(
+                    n(&fields, 2)?,
+                    n(&fields, 3)?,
+                    footprint_origin,
+                    false,
+                ));
+                let width = nominal(positive(n(&fields, 4)?)? * UNIT);
+                let height = nominal(positive(n(&fields, 5)?)? * UNIT);
                 let radius = n(&fields, 9)?;
                 let plated = match fields.get(15).copied().unwrap_or("Y") {
                     "Y" | "" => true,
@@ -688,13 +711,15 @@ pub(super) fn convert(
                         "Non-cardinal pad rotation requires source contour mapping.".into(),
                     ));
                 }
-                let hole_length = fields
-                    .get(13)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| number(s))
-                    .transpose()?
-                    .unwrap_or(0.0)
-                    * UNIT;
+                let hole_length = nominal(
+                    fields
+                        .get(13)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| number(s))
+                        .transpose()?
+                        .unwrap_or(0.0)
+                        * UNIT,
+                );
                 let (kind, mut layers) = if radius > 0.0 {
                     (
                         if pad_number.is_empty() {
@@ -716,7 +741,7 @@ pub(super) fn convert(
                     }
                 };
                 let drill = if radius > 0.0 {
-                    let diameter = 2.0 * radius * UNIT;
+                    let diameter = nominal(2.0 * radius * UNIT);
                     if hole_length > diameter {
                         format!("(drill oval {diameter} {hole_length})")
                     } else {
@@ -763,8 +788,13 @@ pub(super) fn convert(
                 footprint.push_str(&format!("(pad {} {kind} {shape}(at {} {} {rotation})(size {width} {height})(layers {layers}){drill}{expansion})",quote(pad_number)?,p.x,p.y));
             }
             "HOLE" => {
-                let p = point(n(&fields, 1)?, n(&fields, 2)?, footprint_origin, false);
-                let diameter = positive(n(&fields, 3)?)? * 2.0 * UNIT;
+                let p = nominal_point(point(
+                    n(&fields, 1)?,
+                    n(&fields, 2)?,
+                    footprint_origin,
+                    false,
+                ));
+                let diameter = nominal(positive(n(&fields, 3)?)? * 2.0 * UNIT);
                 footprint.push_str(&format!("(pad \"\" np_thru_hole circle(at {} {})(size {diameter} {diameter})(drill {diameter})(layers \"*.Cu\" \"*.Mask\"))",p.x,p.y));
             }
             "TRACK" => {

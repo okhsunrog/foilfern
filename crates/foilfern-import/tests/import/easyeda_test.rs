@@ -653,3 +653,34 @@ fn a_supplier_pdf_named_for_the_part_becomes_its_datasheet() {
         );
     }
 }
+
+#[test]
+fn metric_land_rows_lose_the_rounding_of_the_source_units() {
+    let mut raw = source();
+    // A 0.5 mm row of 0.25 mm lands and a 0.6 mm slot as EasyEDA stores them.
+    raw["packageDetail"]["dataStr"]["shape"] = json!([
+        "PAD~ELLIPSE~198.0315~200~0.9843~0.9843~1~~1~0~~0~pad1~0",
+        "PAD~ELLIPSE~200~200~0.9843~0.9843~1~~2~0~~0~pad2~0",
+        "PAD~OVAL~201.968~200~3.937~7.874~11~~2~1.1811~~0~pad3~6.2992",
+    ]);
+    let part = easyeda::convert(&raw, "C123", &"a".repeat(64)).unwrap();
+    let footprint = part.package.footprints().get(0).unwrap();
+    let mut lands: Vec<_> = footprint
+        .pads()
+        .iter()
+        .map(|pad| {
+            let p = pad.pad();
+            let drill = p.holes().iter().next().map(|h| h.diameter().to_nm());
+            (p.position().x.to_nm(), p.width().to_nm(), drill)
+        })
+        .collect();
+    lands.sort();
+    assert_eq!(
+        lands,
+        [
+            (-500_000, 250_000, None),
+            (0, 250_000, None),
+            (500_000, 1_000_000, Some(600_000)),
+        ]
+    );
+}
