@@ -153,6 +153,20 @@ the next task merely because their last paragraph once said "next".
   move left off the board; `erc_run` and `design_review` report `clean`
   and the reason for a partial outcome; a path vertex on a pin names that
   pin; and the board guide no longer points at repository scripts.
+- **Seventh autonomous run (2026-12-23, API 95):** 193 calls in 27 minutes
+  with one tool error. LibrePCB 2.1.1 reopened the board with ERC 0 and
+  DRC 0 and nothing approved. The schematic took one `schematic_compose`
+  call; 143 datasheet pages were recognized and 18 came from the shared
+  cache. `reference_coverage` found VBUS under USB D+, which DRC does not
+  see. Open: routing candidates do not report the return path of critical
+  nets unless asked; a refused placement gives only a DRC error count;
+  `library_install` downloads installed dependencies again; `USBLC6-2SC6`
+  is not found by MPN although C7519 carries it; no tool for ground
+  stitching; no named checkpoints between CLI sessions; imported 3D models
+  are not checked against their pads (C7519 sits 1.3 mm off) and parts
+  without a model are not listed.
+  [`spikes/film`](../spikes/film/README.md) turns the recorded states of
+  this run into a video.
 - **Texts and datasheets (2026-12-22, API 95):** `board_text_edit` and
   `schematic_note_edit` write silkscreen labels and page notes;
   `pack_legend` accepts parts without a courtyard and names the parts whose
