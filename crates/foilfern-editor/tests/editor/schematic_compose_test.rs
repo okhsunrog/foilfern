@@ -1,14 +1,23 @@
 //! Tests of `ComposeSchematic`: drawing a page from its circuit.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Arc;
 
+use foilfern_core::fileio::FilePath;
 use foilfern_core::project::{ComponentInstanceId, ComponentSignalRef, NetSignalId, Project};
 use foilfern_core::types::{CircuitIdentifier, ElementName, Layer, Uuid};
-use foilfern_editor::ProjectEditor;
 use foilfern_editor::commands::*;
+use foilfern_editor::{DirectoryLibrarySource, ProjectEditor};
 use foilfern_scene::{ColorScheme, SchematicScene, annotation_overlaps};
 
-use crate::helpers::{create_editor, lib, mm, run_cli_erc};
+use crate::helpers::{
+    copy_dir, create_editor, create_project, lib, mm, run_cli_erc, test_data_dir,
+};
+
+/// Symbol "Demo Symbol" and its component.
+const DEMO_SYMBOL: &str = "35aad2af-5cd4-42ae-8576-fe7febad0d8a";
+const DEMO_COMPONENT: &str = "45022bef-9310-4aa2-92ef-acec1b95aa4e";
 
 /// A resistor or capacitor between two nets, placed on top of the others.
 fn part(editor: &mut ProjectEditor, component: Uuid, name: &str, nets: [&str; 2]) -> Uuid {
@@ -227,6 +236,111 @@ fn composing_again_replaces_the_drawing_and_undo_restores_it() {
         error.contains("R1 is listed in more than one block"),
         "{error}"
     );
+}
+
+/// Whether composing moves the pins of an eight-pin box whose component
+/// shows them as `text` ("signal" or "none").
+fn box_is_regrouped(text: &str) -> bool {
+    let tmp = tempfile::tempdir().unwrap();
+    // The demo symbol without its artwork is a plain box.
+    let library = tmp.path().join("lib");
+    for (kind, id) in [("sym", DEMO_SYMBOL), ("cmp", DEMO_COMPONENT)] {
+        let source = test_data_dir()
+            .join("libraries/Populated Library.lplib")
+            .join(kind)
+            .join(id);
+        copy_dir(&source, &library.join(kind).join(id));
+    }
+    let rewrite = |path: PathBuf, edit: &dyn Fn(String) -> String| {
+        let content = edit(std::fs::read_to_string(&path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, content).unwrap();
+    };
+    rewrite(
+        library.join("sym").join(DEMO_SYMBOL).join("symbol.lp"),
+        &|content| {
+            let artwork = content.find(" (circle ").unwrap();
+            format!("{})\n", &content[..artwork])
+                .replace("(angle 75.0)", "(angle 0.0)")
+                .replace("(angle -180.0)", "(angle 0.0)")
+        },
+    );
+    rewrite(
+        library
+            .join("cmp")
+            .join(DEMO_COMPONENT)
+            .join("component.lp"),
+        &|content| content.replace("(text signal)", &format!("(text {text})")),
+    );
+    // On equal versions the first library wins.
+    let source = DirectoryLibrarySource::from_libraries([
+        &FilePath::new(&library).unwrap(),
+        &FilePath::new(test_data_dir().join("libraries/Populated Library.lplib")).unwrap(),
+    ])
+    .unwrap();
+
+    let mut editor = ProjectEditor::with_source(
+        create_project(&tmp.path().join("project")),
+        Arc::new(source),
+    );
+    editor
+        .execute(AddSchematic {
+            name: ElementName::new("Main").unwrap(),
+            index: None,
+        })
+        .unwrap();
+    let added = editor
+        .execute(AddComponent {
+            symbol_variant: Some("33ab3786-b0b4-426b-9177-44b103f272ab".parse().unwrap()),
+            place: Some(SymbolPlacement {
+                schematic: None,
+                position: mm(50.8, 50.8),
+                rotation: Default::default(),
+                mirrored: false,
+                gate_offset: None,
+            }),
+            ..AddComponent::new(DEMO_COMPONENT.parse().unwrap())
+        })
+        .unwrap();
+    let signals: Vec<Uuid> = editor
+        .project()
+        .library()
+        .component(&DEMO_COMPONENT.parse().unwrap())
+        .unwrap()
+        .signals()
+        .iter()
+        .map(|s| s.uuid())
+        .collect();
+    for (signal, net) in signals.into_iter().zip(["VIN", "GND", "SDA", "SCL"]) {
+        editor
+            .execute(AssignNet(ConnectNet {
+                net: Some(CircuitIdentifier::new(net).unwrap()),
+                signals: vec![ComponentSignalRef {
+                    component: added.component,
+                    signal,
+                }],
+                max_wire_length: None,
+            }))
+            .unwrap();
+    }
+    let pins = |editor: &ProjectEditor| {
+        editor
+            .project()
+            .library()
+            .symbol(&DEMO_SYMBOL.parse().unwrap())
+            .unwrap()
+            .pins()
+            .clone()
+    };
+    let before = pins(&editor);
+    editor.execute(ComposeSchematic::default()).unwrap();
+    pins(&editor) != before
+}
+
+#[test]
+fn pins_without_a_visible_name_keep_their_places() {
+    assert!(box_is_regrouped("signal"));
+    assert!(!box_is_regrouped("none"));
 }
 
 #[test]

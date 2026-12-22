@@ -14,10 +14,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use foilfern_core::geometry::{
     Junction, NetLabel, NetLine, NetLineAnchor, Path, Polygon, Text, Vertex,
 };
+use foilfern_core::library::LibraryBaseElement;
 use foilfern_core::project::schematic::{Schematic, SchematicNetSegment};
 use foilfern_core::project::{
-    ComponentInstanceId, ComponentSignalRef, Mutation, NetSegmentRef, NetSignalId, Project,
-    SchematicId, SchematicMutation, SymbolId, SymbolRef,
+    ComponentInstanceId, ComponentSignalRef, LibraryElementKind, Mutation, NetSegmentRef,
+    NetSignalId, Project, SchematicId, SchematicMutation, SymbolId, SymbolRef,
 };
 use foilfern_core::types::{
     Alignment, Angle, CircuitIdentifier, HAlign, Layer, Length, Point, PositiveLength,
@@ -25,7 +26,7 @@ use foilfern_core::types::{
 };
 use foilfern_i18n::tr;
 
-use super::component::{AddComponent, MoveSymbol, RemoveComponent, SymbolPlacement};
+use super::component::{AddComponent, MoveSymbol, RemoveComponent, SymbolPlacement, ensure};
 use super::placement::{is_frame, library_symbol_rect, natural_cmp, placed_symbol_rect};
 use super::resolve;
 use super::schematic::net_label_orientation;
@@ -410,12 +411,7 @@ fn supply_library(tx: &mut Transaction<'_>) -> Result<()> {
     for id in [SUPPLY_GND, SUPPLY_VCC] {
         let id = supply_uuid(id)?;
         if tx.project().library().component(&id).is_none() {
-            super::component::ensure(
-                tx,
-                foilfern_core::project::LibraryElementKind::Component,
-                id,
-                &mut Vec::new(),
-            )?;
+            ensure(tx, LibraryElementKind::Component, id, &mut Vec::new())?;
         }
     }
     Ok(())
@@ -929,9 +925,7 @@ fn symbols_by_library(
     let mut map: BTreeMap<Uuid, Vec<SymbolId>> = BTreeMap::new();
     for (id, symbol) in sheet(p, schematic)?.symbols() {
         let lib = symbol.resolve(p.view())?.lib_symbol;
-        map.entry(foilfern_core::library::LibraryBaseElement::metadata(lib).uuid())
-            .or_default()
-            .push(*id);
+        map.entry(lib.metadata().uuid()).or_default().push(*id);
     }
     Ok(map)
 }

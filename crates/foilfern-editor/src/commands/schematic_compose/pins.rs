@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foilfern_core::geometry::{Path, Polygon};
+use foilfern_core::library::LibraryBaseElement;
 use foilfern_core::library::sym::Symbol;
+use foilfern_core::project::schematic::import_appearance::ImportAppearance;
 use foilfern_core::project::{
     Mutation, NetSignalId, SchematicId, SymbolGeometry, SymbolPinGeometry,
 };
@@ -46,20 +48,35 @@ pub(super) fn arrange(
             .iter()
             .flat_map(|s| s.symbols().values())
             .filter(|s| {
-                s.resolve(p.view()).is_ok_and(|r| {
-                    foilfern_core::library::LibraryBaseElement::metadata(r.lib_symbol).uuid()
-                        == library
-                })
+                s.resolve(p.view())
+                    .is_ok_and(|r| r.lib_symbol.metadata().uuid() == library)
             })
             .count();
         let [id] = symbols.as_slice() else { continue };
         if users != 1 {
             continue;
         }
-        let Some(symbol) = p.schematic(schematic).and_then(|s| s.symbols().get(id)) else {
+        let Some(sheet) = p.schematic(schematic) else {
+            continue;
+        };
+        let Some(symbol) = sheet.symbols().get(id) else {
             continue;
         };
         let lib = symbol.resolve(p.view())?.lib_symbol;
+        // Without a visible name only its place tells which pin is which.
+        let appearance = ImportAppearance::load(p, sheet);
+        let captions = appearance.pin_names.get(&symbol.uuid());
+        let unnamed = symbol.pins(p.view())?.iter().any(|pin| {
+            let caption = captions.and_then(|names| names.get(&pin.uuid()));
+            pin.net().is_some()
+                && caption
+                    .map_or_else(|| pin.name(), String::as_str)
+                    .trim()
+                    .is_empty()
+        });
+        if unnamed {
+            continue;
+        }
         let nets: BTreeMap<Uuid, NetSignalId> = symbol
             .pins(p.view())?
             .iter()
