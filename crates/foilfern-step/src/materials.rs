@@ -260,6 +260,14 @@ impl Records {
                 )?;
             }
             if let Some(material) = material {
+                // Open CASCADE repeats the color of a face on its edges. An
+                // edge has no surface, so there is nothing to color.
+                if ["EDGE_CURVE", "ORIENTED_EDGE", "VERTEX_POINT"]
+                    .iter()
+                    .any(|kind| self.part(target, kind).is_some())
+                {
+                    continue;
+                }
                 if ![
                     "MANIFOLD_SOLID_BREP",
                     "BREP_WITH_VOIDS",
@@ -673,6 +681,16 @@ mod tests {
         let values = data.appearance(1, &data.surface_styles().unwrap()).unwrap();
         assert_eq!(values[0][0].unwrap().color, [0., 1., 0.]);
         assert_eq!(values[0][1].unwrap().color, [1., 0., 0.]);
+    }
+    #[test]
+    fn a_color_on_an_edge_does_not_refuse_the_model() {
+        let data = records(&format!(
+            "{TOPOLOGY}#7=EDGE_CURVE('',#8,#9,#10,.T.);{}{}",
+            style(100, 3, "1.,0.,0.", None),
+            style(200, 7, "1.,0.,0.", Some(100))
+        ));
+        let styles = data.surface_styles().unwrap();
+        assert_eq!(styles.keys().copied().collect::<Vec<_>>(), [3]);
     }
     #[test]
     fn representation_style_is_a_default_below_body_and_face() {
