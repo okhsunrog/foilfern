@@ -11,7 +11,7 @@ use foilfern_core::library::{BaseMetadata, Library, LibraryBaseElement};
 use foilfern_core::types::{ElementName, Uuid};
 use foilfern_core::workspace::ElementKind;
 use foilfern_import::easyeda::{self, NativePart};
-use foilfern_network::part_source::{CachePolicy, EasyEdaProvider, PartSource};
+use foilfern_network::part_source::{CachePolicy, EasyEdaProvider, MpnQuery, PartSource};
 use foilfern_network::{ClientInfo, NetworkAccessManager};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -62,6 +62,10 @@ pub struct PartImportArgs {
     /// possibly truncated index results fail; the CAD source MPN is rechecked.
     #[serde(default)]
     pub mpn: Option<String>,
+    /// Manufacturer of the mpn, e.g. "ST". Several makers often sell one
+    /// part number; a refused lookup lists them.
+    #[serde(default)]
+    pub manufacturer: Option<String>,
     /// Source/model cache policy (default prefer_cache).
     #[serde(default)]
     pub cache: PartCache,
@@ -189,7 +193,10 @@ pub async fn acquire(
         (None, Some(mpn)) => {
             provider
                 .acquire_mpn(
-                    mpn,
+                    MpnQuery {
+                        mpn,
+                        manufacturer: args.manufacturer.as_deref(),
+                    },
                     target.cache.as_path(),
                     args.cache.into(),
                     Default::default(),

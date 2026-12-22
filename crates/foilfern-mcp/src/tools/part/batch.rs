@@ -57,6 +57,8 @@ pub struct Request {
     lcsc: Option<String>,
     /// Exact supplier MPN, resolved through the JLC index and checked against CAD.
     mpn: Option<String>,
+    /// Manufacturer of the mpn, e.g. "ST", when several sell this part number.
+    manufacturer: Option<String>,
     /// Exact official KiCad Library:Symbol.
     kicad: Option<String>,
     /// For KiCad only, override the default with an exact Library:Footprint.
@@ -74,7 +76,7 @@ pub struct Request {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Source {
     Lcsc(String),
-    Mpn(String),
+    Mpn(String, Option<String>),
     KiCad(String, Option<String>),
     Native(String),
 }
@@ -88,9 +90,14 @@ impl Request {
                 "A footprint override requires kicad and a Library:Footprint identifier.",
             ));
         }
+        if self.manufacturer.is_some() && self.mpn.is_none() {
+            return Err(ToolError::invalid("A manufacturer requires mpn."));
+        }
         let (source, name) = match (&self.lcsc, &self.mpn, &self.kicad, &self.native) {
             (Some(id), None, None, None) => (Source::Lcsc(id.clone()), id),
-            (None, Some(id), None, None) => (Source::Mpn(id.clone()), id),
+            (None, Some(id), None, None) => {
+                (Source::Mpn(id.clone(), self.manufacturer.clone()), id)
+            }
             (None, None, Some(id), None) => (Source::KiCad(id.clone(), self.footprint.clone()), id),
             (None, None, None, Some(id)) => (Source::Native(id.clone()), id),
             _ => {
@@ -290,7 +297,7 @@ impl Batch {
                     .or(row["name"].as_str())
                     .unwrap_or_else(|| match &source {
                         Source::KiCad(s, _) => s.rsplit(':').next().unwrap_or(s),
-                        Source::Mpn(s) | Source::Native(s) | Source::Lcsc(s) => s,
+                        Source::Mpn(s, _) | Source::Native(s) | Source::Lcsc(s) => s,
                     });
                 let url = request
                     .datasheet_url
@@ -463,18 +470,19 @@ async fn prepare(
                 official::prepare(&kicad, args, official::provider()?).await?,
             )))
         }
-        Source::Lcsc(_) | Source::Mpn(_) => {
+        Source::Lcsc(_) | Source::Mpn(..) => {
             let args = PartImportArgs {
                 lcsc: if let Source::Lcsc(id) = source {
                     Some(id.clone())
                 } else {
                     None
                 },
-                mpn: if let Source::Mpn(id) = source {
+                mpn: if let Source::Mpn(id, _) = source {
                     Some(id.clone())
                 } else {
                     None
                 },
+                manufacturer: None,
                 cache,
                 require_model: false,
                 dry_run: false,
@@ -482,11 +490,15 @@ async fn prepare(
                 expected_model_sha256: None,
             };
             let provider = provider?;
-            let acquired = if let Source::Mpn(mpn) = source {
-                use foilfern_network::part_source::MpnLookup;
+            let acquired = if let Source::Mpn(mpn, manufacturer) = source {
+                use foilfern_network::part_source::{MpnLookup, MpnQuery};
                 let path = target.cache.as_path();
+                let query = MpnQuery {
+                    mpn,
+                    manufacturer: manufacturer.as_deref(),
+                };
                 let lookup = provider
-                    .lookup_mpn(mpn, path, cache.into(), Default::default())
+                    .lookup_mpn(query, path, cache.into(), Default::default())
                     .await
                     .map_err(super::source_error)?;
                 match lookup {

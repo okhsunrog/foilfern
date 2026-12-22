@@ -1,10 +1,14 @@
-//! Exact MPN resolution through the tscircuit JLC index; raw EasyEDA source is
-//! still authoritative. No fuzzy result, stock or price selects a component.
+//! Exact MPN resolution through two indexes of the JLC/LCSC catalog: the
+//! tscircuit index, then the product search of EasyEDA, which knows more
+//! parts and their manufacturers. The raw EasyEDA source is still
+//! authoritative. No fuzzy result, stock or price selects a component.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use reqwest::Url;
 use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
@@ -14,6 +18,25 @@ use super::{
 
 const MAX_SEARCH_BYTES: usize = 4 * 1024 * 1024;
 const SEARCH_LIMIT: usize = 100;
+const MAX_CANDIDATES: usize = 12;
+
+/// An exact part number, optionally of one manufacturer.
+#[derive(Debug, Clone, Copy)]
+pub struct MpnQuery<'a> {
+    /// Manufacturer part number.
+    pub mpn: &'a str,
+    /// Needed when several manufacturers sell a part of this number.
+    pub manufacturer: Option<&'a str>,
+}
+
+impl<'a> From<&'a str> for MpnQuery<'a> {
+    fn from(mpn: &'a str) -> Self {
+        Self {
+            mpn,
+            manufacturer: None,
+        }
+    }
+}
 
 /// Unique exact supplier selection, with original index snapshot retained.
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +62,12 @@ pub struct MpnCandidate {
     pub lcsc: String,
     /// Package label from the index, if supplied.
     pub package: Option<String>,
+    /// Manufacturer, if the index knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manufacturer: Option<String>,
+    /// Pieces in stock at the time of the search.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stock: Option<u64>,
 }
 
 /// Reviewable index result. Only Exact may proceed to automatic CAD acquisition.
@@ -57,81 +86,136 @@ pub enum MpnLookup {
     },
 }
 
-fn candidates(value: &serde_json::Value, mpn: &str, exact_only: bool) -> Vec<MpnCandidate> {
-    let mut ids = BTreeSet::new();
-    value["components"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| {
-            let name = row["mfr"].as_str()?.trim();
-            if name.is_empty()
-                || name.len() > 200
-                || name.chars().any(char::is_control)
-                || (exact_only && !name.eq_ignore_ascii_case(mpn))
-            {
-                return None;
-            }
-            let lcsc = canonical_lcsc(&format!("C{}", row["lcsc"].as_u64()?)).ok()?;
-            if !ids.insert(lcsc.clone()) {
-                return None;
-            }
-            let package = row["package"]
-                .as_str()
-                .filter(|s| s.len() <= 150 && !s.chars().any(char::is_control))
-                .map(str::to_owned);
-            Some(MpnCandidate {
-                mpn: name.into(),
-                lcsc,
-                package,
-            })
-        })
-        .collect()
+#[derive(Debug, Clone, Copy)]
+enum Index {
+    /// jlcsearch.tscircuit.com, without manufacturers.
+    Community,
+    /// pro.easyeda.com.
+    Catalog,
 }
 
-fn selection(value: &serde_json::Value, mpn: &str) -> Result<String, Error> {
-    let components = value["components"]
-        .as_array()
-        .ok_or_else(|| Error::Invalid("Supplier index has no components list.".into()))?;
-    if components.len() >= SEARCH_LIMIT {
-        return Err(Error::Invalid(
-            "Supplier index results may be truncated; pass an explicit LCSC ID.".into(),
-        ));
-    }
-    let mut matches = BTreeSet::new();
-    for component in components {
-        // The index's `mfr` field means manufacturer part number, not maker.
-        if component["mfr"]
-            .as_str()
-            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(mpn))
-        {
-            let id = component["lcsc"].as_u64().ok_or_else(|| {
-                Error::Invalid("Exact MPN result has no numeric LCSC identity.".into())
-            })?;
-            matches.insert(canonical_lcsc(&format!("C{id}"))?);
+impl Index {
+    fn folder(self) -> &'static str {
+        match self {
+            Self::Community => "jlcsearch-mpn-v1",
+            Self::Catalog => "easyeda-products-v1",
         }
     }
-    match matches.len() {
-        0 => Err(Error::NoMatch(mpn.into())),
-        1 => matches
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::NoMatch(mpn.into())),
-        _ => Err(Error::Ambiguous {
-            mpn: mpn.into(),
-            candidates: matches.into_iter().collect(),
-        }),
+
+    /// The products of a response, with untrusted texts bounded.
+    fn rows(self, value: &Value) -> Result<Vec<MpnCandidate>, Error> {
+        let (list, mpn, manufacturer) = match self {
+            // The `mfr` field means manufacturer part number, not maker.
+            Self::Community => (&value["components"], "mfr", None),
+            Self::Catalog => (&value["result"]["productList"], "mpn", Some("manufacturer")),
+        };
+        let list = list
+            .as_array()
+            .ok_or_else(|| Error::Invalid("Supplier index has no components list.".into()))?;
+        if list.len() >= SEARCH_LIMIT {
+            return Err(Error::Invalid(
+                "Supplier index results may be truncated; pass an explicit LCSC ID.".into(),
+            ));
+        }
+        let text = |value: &Value, limit: usize| {
+            value
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= limit && !s.chars().any(char::is_control))
+                .map(str::to_owned)
+        };
+        let mut ids = BTreeSet::new();
+        let mut rows = Vec::new();
+        for row in list {
+            let Some(name) = text(&row[mpn], 200) else {
+                continue;
+            };
+            let id = match self {
+                Self::Community => row["lcsc"].as_u64().map(|id| format!("C{id}")),
+                Self::Catalog => text(&row["number"], 20),
+            };
+            let Some(Ok(lcsc)) = id.as_deref().map(canonical_lcsc) else {
+                continue;
+            };
+            if ids.insert(lcsc.clone()) {
+                rows.push(MpnCandidate {
+                    mpn: name,
+                    lcsc,
+                    package: text(&row["package"], 150),
+                    manufacturer: manufacturer.and_then(|key| text(&row[key], 150)),
+                    stock: manufacturer.and_then(|_| row["stock"].as_u64()),
+                });
+            }
+        }
+        Ok(rows)
     }
+}
+
+/// Whether two names mean one manufacturer: `ST` and `STMicroelectronics`.
+fn same_manufacturer(a: &str, b: &str) -> bool {
+    let plain = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let (a, b) = (plain(a), plain(b));
+    !a.is_empty() && !b.is_empty() && (a.starts_with(&b) || b.starts_with(&a))
+}
+
+/// The article of an exact match, or the reviewable failure.
+fn select(rows: Vec<MpnCandidate>, query: MpnQuery<'_>) -> Result<String, MpnLookup> {
+    let exact: Vec<&MpnCandidate> = rows
+        .iter()
+        .filter(|row| row.mpn.eq_ignore_ascii_case(query.mpn))
+        .collect();
+    let chosen: Vec<&MpnCandidate> = exact
+        .iter()
+        .copied()
+        .filter(|row| {
+            query.manufacturer.is_none_or(|wanted| {
+                row.manufacturer
+                    .as_deref()
+                    .is_some_and(|name| same_manufacturer(name, wanted))
+            })
+        })
+        .collect();
+    if let [row] = chosen.as_slice() {
+        return Ok(row.lcsc.clone());
+    }
+    let (error, mut candidates) = if exact.is_empty() {
+        (Error::NoMatch(query.mpn.into()), rows)
+    } else {
+        // With an unknown manufacturer all makers of the part are hints.
+        let shown = if chosen.is_empty() { exact } else { chosen };
+        let mut ids: Vec<String> = shown.iter().map(|row| row.lcsc.clone()).collect();
+        ids.sort();
+        (
+            Error::Ambiguous {
+                mpn: query.mpn.into(),
+                candidates: ids,
+            },
+            shown.into_iter().cloned().collect(),
+        )
+    };
+    let more = candidates.len() > MAX_CANDIDATES;
+    candidates.truncate(MAX_CANDIDATES);
+    Err(MpnLookup::Review {
+        error,
+        candidates,
+        more,
+    })
 }
 
 impl EasyEdaProvider {
-    /// Overrides the supplier index root for a mirror or local test server.
+    /// Overrides the supplier index roots for a mirror or local test server.
     pub fn with_search_base(mut self, base: &str) -> Result<Self, Error> {
-        let base = reqwest::Url::parse(base).map_err(|e| Error::Invalid(e.to_string()))?;
+        let base = Url::parse(base).map_err(|e| Error::Invalid(e.to_string()))?;
         if !matches!(base.scheme(), "http" | "https") {
             return Err(Error::Invalid("Index endpoint must use HTTP(S).".into()));
         }
-        self.search_base = base;
+        self.search_base = base.clone();
+        self.catalog_base = base;
         Ok(self)
     }
 
@@ -139,82 +223,126 @@ impl EasyEdaProvider {
     /// fuzzy names and possibly truncated responses never pick the first item.
     pub async fn resolve_mpn(
         &self,
-        mpn: &str,
+        query: impl Into<MpnQuery<'_>>,
         cache: &Path,
         policy: CachePolicy,
         cancel: CancellationToken,
     ) -> Result<ResolvedMpn, Error> {
-        match self.lookup_mpn(mpn, cache, policy, cancel).await? {
+        match self.lookup_mpn(query, cache, policy, cancel).await? {
             MpnLookup::Exact(found) => Ok(found),
             MpnLookup::Review { error, .. } => Err(error),
         }
     }
 
-    /// Like resolve_mpn, retaining package candidates from the same HTTP
-    /// response when no exact article can be selected. Negative searches
-    /// never replace a verified cache entry.
+    /// Like resolve_mpn, retaining candidates from the same HTTP responses
+    /// when no exact article can be selected. Negative searches never
+    /// replace a verified cache entry.
     pub async fn lookup_mpn(
         &self,
-        mpn: &str,
+        query: impl Into<MpnQuery<'_>>,
         cache: &Path,
         policy: CachePolicy,
         cancel: CancellationToken,
     ) -> Result<MpnLookup, Error> {
-        let mpn = mpn.trim();
+        let query = query.into();
+        let query = MpnQuery {
+            mpn: query.mpn.trim(),
+            ..query
+        };
+        let mpn = query.mpn;
         if mpn.is_empty() || mpn.len() > 200 || mpn.chars().any(char::is_control) {
             return Err(Error::Invalid(
                 "MPN must contain 1–200 bytes without control characters.".into(),
             ));
         }
+        let first = if query.manufacturer.is_none() {
+            match self
+                .search(Index::Community, query, cache, policy, cancel.clone())
+                .await
+            {
+                Ok(MpnLookup::Exact(found)) => return Ok(MpnLookup::Exact(found)),
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                other => Some(other),
+            }
+        } else {
+            None
+        };
+        let second = self
+            .search(Index::Catalog, query, cache, policy, cancel)
+            .await;
+        match (first, second) {
+            (_, Ok(MpnLookup::Exact(found))) => Ok(MpnLookup::Exact(found)),
+            (_, Err(Error::Cancelled)) => Err(Error::Cancelled),
+            // Without anything from the catalog the first answer stands.
+            (Some(first), Err(_)) => first,
+            (Some(first @ Ok(_)), Ok(MpnLookup::Review { ref candidates, .. }))
+                if candidates.is_empty() =>
+            {
+                first
+            }
+            (_, second) => second,
+        }
+    }
+
+    async fn search(
+        &self,
+        index: Index,
+        query: MpnQuery<'_>,
+        cache: &Path,
+        policy: CachePolicy,
+        cancel: CancellationToken,
+    ) -> Result<MpnLookup, Error> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        let mpn = query.mpn;
         let key = hex::encode(Sha256::digest(mpn.to_ascii_uppercase().as_bytes()));
-        let directory = cache.join("jlcsearch-mpn-v1").join(key);
-        let mut url = self
-            .search_base
-            .join("api/search")
-            .map_err(|e| Error::Invalid(e.to_string()))?;
-        url.query_pairs_mut()
-            .append_pair("q", mpn)
-            .append_pair("limit", &SEARCH_LIMIT.to_string());
-        let cached = read_current(directory.clone(), "json", MAX_SEARCH_BYTES).await?;
-        let (hash, bytes, from_cache) =
-            if !matches!(policy, CachePolicy::Refresh) && cached.is_some() {
-                let (hash, bytes) =
-                    cached.ok_or_else(|| Error::Invalid("Cached index disappeared.".into()))?;
-                (hash, bytes, true)
-            } else {
-                if matches!(policy, CachePolicy::Offline) {
-                    return Err(Error::Offline(mpn.into()));
-                }
-                let bytes = self
-                    .search_gate
+        let directory = cache.join(index.folder()).join(key);
+        let limit = SEARCH_LIMIT.to_string();
+        let (base, path, gate) = match index {
+            Index::Community => (&self.search_base, "api/search", &self.search_gate),
+            Index::Catalog => (
+                &self.catalog_base,
+                "api/eda/product/search",
+                &self.catalog_gate,
+            ),
+        };
+        let mut url = base.join(path).map_err(|e| Error::Invalid(e.to_string()))?;
+        match index {
+            Index::Community => url
+                .query_pairs_mut()
+                .extend_pairs([("q", mpn), ("limit", &limit)]),
+            Index::Catalog => url.query_pairs_mut().extend_pairs([
+                ("keyword", mpn),
+                ("currPage", "1"),
+                ("pageSize", &limit),
+            ]),
+        };
+        let cached = read_current(directory.clone(), "json", MAX_SEARCH_BYTES)
+            .await?
+            .filter(|_| !matches!(policy, CachePolicy::Refresh));
+        let (hash, bytes, from_cache) = match cached {
+            Some((hash, bytes)) => (hash, bytes, true),
+            None if matches!(policy, CachePolicy::Offline) => {
+                return Err(Error::Offline(mpn.into()));
+            }
+            None => {
+                let bytes = gate
                     .fetch(
                         &self.manager,
                         url.clone(),
-                        self.search_base.as_str(),
+                        base.as_str(),
                         MAX_SEARCH_BYTES,
                         cancel.clone(),
                     )
                     .await?;
                 (hex::encode(Sha256::digest(&bytes)), bytes, false)
-            };
-        let value = serde_json::from_slice(&bytes)?;
-        let lcsc = match selection(&value, mpn) {
-            Ok(lcsc) => lcsc,
-            Err(error @ (Error::NoMatch(_) | Error::Ambiguous { .. })) => {
-                let mut candidates =
-                    candidates(&value, mpn, matches!(error, Error::Ambiguous { .. }));
-                let more = candidates.len() > 12;
-                candidates.truncate(12);
-                return Ok(MpnLookup::Review {
-                    error,
-                    candidates,
-                    more,
-                });
             }
-            Err(error) => return Err(error),
+        };
+        let rows = index.rows(&serde_json::from_slice(&bytes)?)?;
+        let lcsc = match select(rows, query) {
+            Ok(lcsc) => lcsc,
+            Err(review) => return Ok(review),
         };
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -235,12 +363,14 @@ impl EasyEdaProvider {
     /// source's MPN. A stale/mistaken index cannot substitute a different part.
     pub async fn acquire_mpn(
         &self,
-        mpn: &str,
+        query: impl Into<MpnQuery<'_>>,
         cache: &Path,
         policy: CachePolicy,
         cancel: CancellationToken,
     ) -> Result<PartSource, Error> {
-        let resolved = self.resolve_mpn(mpn, cache, policy, cancel.clone()).await?;
+        let resolved = self
+            .resolve_mpn(query, cache, policy, cancel.clone())
+            .await?;
         self.acquire_resolved(&resolved, cache, policy, cancel)
             .await
     }
@@ -261,5 +391,24 @@ impl EasyEdaProvider {
             )));
         }
         Ok(source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_manufacturer;
+
+    #[test]
+    fn manufacturers_match_by_their_beginning() {
+        for (a, b) in [
+            ("ST", "STMicroelectronics"),
+            ("DIODES", "Diodes Incorporated"),
+            ("Tech Public", "TECH PUBLIC"),
+        ] {
+            assert!(same_manufacturer(a, b) && same_manufacturer(b, a));
+        }
+        for (a, b) in [("ST", "FirST"), ("ST", "TECH PUBLIC"), ("", "ST")] {
+            assert!(!same_manufacturer(a, b));
+        }
     }
 }

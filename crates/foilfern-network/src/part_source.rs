@@ -20,7 +20,7 @@ mod gate;
 mod model;
 mod mpn;
 pub use model::StepAsset;
-pub use mpn::{MpnCandidate, MpnLookup, ResolvedMpn};
+pub use mpn::{MpnCandidate, MpnLookup, MpnQuery, ResolvedMpn};
 
 const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -31,7 +31,9 @@ pub enum Error {
     #[error("No exact supplier match for MPN {0:?}; pass an explicit LCSC ID.")]
     NoMatch(String),
     /// Several orderable IDs share the exact MPN; no implicit choice is safe.
-    #[error("MPN {mpn:?} is ambiguous; select an LCSC ID from {candidates:?}.")]
+    #[error(
+        "MPN {mpn:?} is ambiguous; pass its manufacturer or select an LCSC ID from {candidates:?}."
+    )]
     Ambiguous {
         /// Exact query.
         mpn: String,
@@ -124,9 +126,11 @@ pub struct EasyEdaProvider {
     base: reqwest::Url,
     model_base: reqwest::Url,
     search_base: reqwest::Url,
+    catalog_base: reqwest::Url,
     source_gate: gate::Gate,
     model_gate: gate::Gate,
     search_gate: gate::Gate,
+    catalog_gate: gate::Gate,
 }
 
 impl EasyEdaProvider {
@@ -147,6 +151,9 @@ impl EasyEdaProvider {
             source_gate: gate::Gate::default(),
             model_gate: gate::Gate::default(),
             search_gate: gate::Gate::default(),
+            catalog_gate: gate::Gate::default(),
+            catalog_base: reqwest::Url::parse("https://pro.easyeda.com/")
+                .map_err(|e| Error::Invalid(e.to_string()))?,
             model_base: reqwest::Url::parse("https://modules.easyeda.com/")
                 .map_err(|e| Error::Invalid(e.to_string()))?,
             search_base: reqwest::Url::parse("https://jlcsearch.tscircuit.com/")

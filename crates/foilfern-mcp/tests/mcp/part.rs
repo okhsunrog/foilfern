@@ -24,6 +24,7 @@ fn args(cache: PartCache) -> PartImportArgs {
     PartImportArgs {
         lcsc: Some("C123".into()),
         mpn: None,
+        manufacturer: None,
         cache,
         require_model: false,
         dry_run: false,

@@ -377,6 +377,76 @@ async fn unresolved_mpn_exposes_bounded_hints_without_selecting_or_caching_them(
 }
 
 #[tokio::test]
+async fn the_catalog_finds_parts_the_first_index_lacks_and_tells_makers_apart() {
+    use foilfern_network::part_source::{MpnLookup, MpnQuery};
+    let server = MockServer::start().await;
+    let cache = tempfile::tempdir().unwrap();
+    let provider = EasyEdaProvider::with_base(super::nam(), &server.uri())
+        .unwrap()
+        .with_search_base(&server.uri())
+        .unwrap();
+    let lookup = |manufacturer: Option<&'static str>, policy| {
+        provider.lookup_mpn(
+            MpnQuery {
+                mpn: "USBLC6-2SC6",
+                manufacturer,
+            },
+            cache.path(),
+            policy,
+            CancellationToken::new(),
+        )
+    };
+    Mock::given(path("/api/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"components":[]})))
+        .mount(&server)
+        .await;
+    let product = |number: &str, mpn: &str, maker: &str| json!({"number":number,"mpn":mpn,"manufacturer":maker,"package":"SOT-23-6","stock":7});
+    Mock::given(path("/api/eda/product/search"))
+        .and(wiremock::matchers::query_param("keyword", "USBLC6-2SC6"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"result":{"productList":[
+            product("C2827654", "USBLC6-2SC6", "TECH PUBLIC"),
+            product("C7519", "USBLC6-2SC6", "ST"),
+            product("C2969755", "USBLC6-2SC6Y", "ST")]}})),
+        )
+        .mount(&server)
+        .await;
+    let MpnLookup::Review {
+        error, candidates, ..
+    } = lookup(None, CachePolicy::PreferCache).await.unwrap()
+    else {
+        panic!("two makers sell this part")
+    };
+    assert!(
+        error.to_string().contains("pass its manufacturer"),
+        "{error}"
+    );
+    assert_eq!(
+        serde_json::to_value(&candidates[1]).unwrap(),
+        json!({"mpn":"USBLC6-2SC6","lcsc":"C7519","package":"SOT-23-6","manufacturer":"ST","stock":7})
+    );
+    let MpnLookup::Review { candidates, .. } = lookup(Some("Nexperia"), CachePolicy::PreferCache)
+        .await
+        .unwrap()
+    else {
+        panic!("another maker")
+    };
+    assert_eq!(candidates.len(), 2);
+    let MpnLookup::Exact(found) = lookup(Some("STMicroelectronics"), CachePolicy::PreferCache)
+        .await
+        .unwrap()
+    else {
+        panic!("one part of this maker")
+    };
+    assert_eq!(found.lcsc, "C7519");
+    server.reset().await;
+    let MpnLookup::Exact(cached) = lookup(Some("ST"), CachePolicy::Offline).await.unwrap() else {
+        panic!("cached")
+    };
+    assert!(cached.from_cache && cached.lcsc == "C7519");
+}
+
+#[tokio::test]
 async fn supplier_throttling_blocks_queued_requests_without_blocking_cache() {
     let server = MockServer::start().await;
     let cache = tempfile::tempdir().unwrap();
