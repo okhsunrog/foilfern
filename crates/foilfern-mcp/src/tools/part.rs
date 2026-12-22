@@ -13,6 +13,7 @@ use foilfern_core::workspace::ElementKind;
 use foilfern_import::easyeda::{self, NativePart};
 use foilfern_network::part_source::{CachePolicy, EasyEdaProvider, MpnQuery, PartSource};
 use foilfern_network::{ClientInfo, NetworkAccessManager};
+use foilfern_step::ModelFit;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
@@ -24,6 +25,7 @@ use crate::session::Session;
 
 pub mod batch;
 pub mod create;
+mod model;
 mod preview;
 
 /// Supplier snapshot selection.
@@ -98,6 +100,7 @@ pub struct ImportTarget {
 pub struct AcquiredPart {
     source: PartSource,
     native: NativePart,
+    model_fit: Option<ModelFit>,
     require_model: bool,
     preview: Option<ToolOutput>,
 }
@@ -266,25 +269,31 @@ async fn convert_source(
     tokio::task::spawn_blocking(move || {
         let mut native = easyeda::convert(&source.raw, &source.lcsc, &source.sha256)
             .map_err(|e| ToolError::invalid(e.to_string()))?;
+        let mut model_fit = None;
         if let (Some(reference), Some(asset)) = (reference, asset) {
             let file = FilePath::new(&asset.file)
                 .ok_or_else(|| ToolError::invalid("Invalid STEP cache path."))?;
-            if let Err(error) = native.attach_step(&source.lcsc, &reference, &file, &asset.sha256) {
-                if require_model {
-                    return Err(ToolError::invalid(error.to_string()));
-                }
-                warnings.push(format!("STEP attachment failed: {error}"));
+            match native.attach_step(&source.lcsc, &reference, &file, &asset.sha256) {
+                Ok(fit) => model_fit = fit,
+                Err(error) if require_model => return Err(ToolError::invalid(error.to_string())),
+                Err(error) => warnings.push(format!("STEP attachment failed: {error}")),
             }
         }
         native.warnings.extend(warnings);
         let preview = if args.dry_run {
-            Some(preview::render(&source, &native)?)
+            let device = json!(native.device.metadata().uuid());
+            let (placement, warning) =
+                model::describe(&native.package, model_fit.as_ref(), device)?;
+            let mut preview = preview::render(&source, &native)?;
+            preview.result["model"]["placement"] = placement;
+            Some(preview.warnings(warning))
         } else {
             None
         };
         Ok(AcquiredPart {
             source,
             native,
+            model_fit,
             require_model,
             preview,
         })
@@ -431,10 +440,12 @@ pub fn finish(
         })
         .collect();
     let ready = (parts.len() == 1).then(|| part_details(parts[0]));
+    let (placement, warning) = model::describe(&package, acquired.model_fit.as_ref(), json!(uuid))?;
+    acquired.native.warnings.extend(warning);
     let mut output = ToolOutput::new(format!("{} {} ({uuid}).", if reused { "Reused" } else { "Imported" }, acquired.source.mpn), json!({
         "device":detail,"component":component,"reused":reused,
         "source":{"lcsc":acquired.source.lcsc,"mpn":acquired.source.mpn,"manufacturer":acquired.source.manufacturer,"url":acquired.source.source_url,"sha256":acquired.source.sha256,"snapshot":acquired.source.snapshot,"from_cache":acquired.source.from_cache,"attribution":acquired.source.attribution},
-        "model":{"available":model_available,"alignment_verified":false},
+        "model":{"available":model_available,"alignment_verified":false,"placement":placement},
         "orderable_part":ready,"add_component":ready.as_ref().map(|selection|json!({"part":uuid,"selected_part":selection}))
     }))?.warnings(acquired.native.warnings);
     if ready.is_none() {

@@ -3,7 +3,8 @@
 use foilfern_core::fileio::{FilePath, FileSystem, file_utils};
 use foilfern_core::library::LibraryBaseElement;
 use foilfern_core::library::pkg::PackageModel;
-use foilfern_core::types::{Angle, ElementName, Length};
+use foilfern_core::types::ElementName;
+use foilfern_step::{ModelFit, ModelFootprint, ModelPose, StepModel, pad_areas};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -109,14 +110,16 @@ pub fn model_reference(raw: &Value) -> Result<Option<ModelReference>, Error> {
 
 impl NativePart {
     /// Checks the asset checksum and STEP geometry before attaching it. Raw STEP
-    /// bytes are retained; the source model pose is applied without recentering.
+    /// bytes are retained. The source model pose is applied, unless it leaves
+    /// pads free which another reading of it covers; see [`ModelFootprint::fit`].
+    /// Returns how the model stands on the pads, if that can be measured.
     pub fn attach_step(
         &mut self,
         lcsc: &str,
         reference: &ModelReference,
         file: &FilePath,
         expected_sha256: &str,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<ModelFit>, Error> {
         let size = std::fs::metadata(file.as_path())
             .map_err(|e| Error::Source(e.to_string()))?
             .len();
@@ -133,22 +136,15 @@ impl NativePart {
         if hash != expected_sha256 {
             return Err(Error::Source("STEP asset checksum mismatch.".into()));
         }
-        let model = foilfern_step::StepModel::from_step(&bytes)?;
+        let model = StepModel::from_step(&bytes)?;
         if model.solid_count() == 0 {
             return Err(Error::Source("STEP asset contains no solids.".into()));
         }
-        let [x, y, z] = reference.position_mm;
-        let position = (
-            Length::from_mm(x)?,
-            Length::from_mm(y)?,
-            Length::from_mm(z)?,
-        );
-        let [x, y, z] = reference.rotation_deg;
-        let rotation = (
-            Angle::from_deg(x)?,
-            Angle::from_deg(y)?,
-            Angle::from_deg(z)?,
-        );
+        let source = ModelPose {
+            position_mm: reference.position_mm,
+            rotation_deg: reference.rotation_deg,
+        };
+        let outline = ModelFootprint::new(&model);
         let uuid = stable_uuids(&format!("{lcsc}/model/{}", reference.provider_uuid)).generate();
         if self.package.models().by_uuid(&uuid).is_some() {
             return Err(Error::Source("Model is already attached.".into()));
@@ -163,6 +159,16 @@ impl NativePart {
         })?;
         let mut models = footprint.models().clone();
         models.insert(uuid);
+        let fit = match outline {
+            Ok(outline) => Some(outline.fit(source, &pad_areas(footprint))),
+            Err(error) => {
+                self.warnings.push(format!(
+                    "The position of the 3D model on its pads was not checked: {error}"
+                ));
+                None
+            }
+        };
+        let (position, rotation) = fit.map_or(source, |fit| fit.best.pose).to_native()?;
         footprint.set_model_position(position);
         footprint.set_model_rotation(rotation);
         footprint.set_models(models);
@@ -176,6 +182,6 @@ impl NativePart {
         self.package.models_mut().push(package_model);
         self.warnings
             .retain(|warning| !warning.contains("no STEP asset has been attached"));
-        Ok(())
+        Ok(fit)
     }
 }

@@ -63,28 +63,11 @@ fn size(mm: f64) -> ToolResult<PositiveLength> {
 
 pub(super) fn edit(
     pkg: &mut Package,
-    footprint: Option<&str>,
+    fp: Uuid,
     edits: &BTreeMap<String, PadEdit>,
     changes: &mut Vec<Value>,
 ) -> ToolResult<BTreeMap<String, usize>> {
     let mut independent = BTreeMap::new();
-    if edits.is_empty() {
-        return Ok(independent);
-    }
-    let fp = match footprint {
-        Some(id) => required_uuid(id, "footprint")?,
-        None if pkg.footprints().len() == 1 => pkg
-            .footprints()
-            .iter()
-            .next()
-            .ok_or_else(|| ToolError::not_found("No footprint."))?
-            .uuid(),
-        None => {
-            return Err(ToolError::invalid(
-                "Select a footprint UUID for this package.",
-            ));
-        }
-    };
     for (name, patch) in edits {
         let footprint = pkg
             .footprints()

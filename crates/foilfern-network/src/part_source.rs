@@ -136,10 +136,17 @@ pub struct EasyEdaProvider {
 impl EasyEdaProvider {
     /// Creates the official provider.
     pub fn new(manager: NetworkAccessManager) -> Result<Self, Error> {
-        Self::with_base(manager, "https://easyeda.com/")
+        let url = |text| reqwest::Url::parse(text).map_err(|e| Error::Invalid(e.to_string()));
+        Ok(Self {
+            catalog_base: url("https://pro.easyeda.com/")?,
+            model_base: url("https://modules.easyeda.com/")?,
+            search_base: url("https://jlcsearch.tscircuit.com/")?,
+            ..Self::with_base(manager, "https://easyeda.com/")?
+        })
     }
 
-    /// Creates a provider with an explicit endpoint root (also used by mock tests).
+    /// Creates a provider which sends all requests, also those for models and
+    /// indexes, to one server. A test with a mock server reaches no other.
     pub fn with_base(manager: NetworkAccessManager, base: &str) -> Result<Self, Error> {
         let base = reqwest::Url::parse(base).map_err(|e| Error::Invalid(e.to_string()))?;
         if !matches!(base.scheme(), "https" | "http") {
@@ -147,17 +154,14 @@ impl EasyEdaProvider {
         }
         Ok(Self {
             manager,
-            base,
             source_gate: gate::Gate::default(),
             model_gate: gate::Gate::default(),
             search_gate: gate::Gate::default(),
             catalog_gate: gate::Gate::default(),
-            catalog_base: reqwest::Url::parse("https://pro.easyeda.com/")
-                .map_err(|e| Error::Invalid(e.to_string()))?,
-            model_base: reqwest::Url::parse("https://modules.easyeda.com/")
-                .map_err(|e| Error::Invalid(e.to_string()))?,
-            search_base: reqwest::Url::parse("https://jlcsearch.tscircuit.com/")
-                .map_err(|e| Error::Invalid(e.to_string()))?,
+            catalog_base: base.clone(),
+            model_base: base.clone(),
+            search_base: base.clone(),
+            base,
         })
     }
 

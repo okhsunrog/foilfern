@@ -444,13 +444,14 @@ fn external_source_converts_to_native_library() {
 #[test]
 fn step_attachment_checks_geometry_hash_and_native_pose() {
     let mut raw = source();
-    let node = json!({"attrs":{"uuid":"a4b96ad857dc48c08dab3d0efdf20aec","title":"Test model","c_origin":"201,202","c_rotation":"10,20,30","z":"100"}});
+    // High above the board, so that no pad can suggest another position.
+    let node = json!({"attrs":{"uuid":"a4b96ad857dc48c08dab3d0efdf20aec","title":"Test model","c_origin":"201,202","c_rotation":"10,20,30","z":"1000"}});
     raw["packageDetail"]["dataStr"]["shape"]
         .as_array_mut()
         .unwrap()
         .push(json!(format!("SVGNODE~{node}")));
     let reference = easyeda::model_reference(&raw).unwrap().unwrap();
-    assert_eq!(reference.position_mm, [0.254, -0.508, 2.54]);
+    assert_eq!(reference.position_mm, [0.254, -0.508, 25.4]);
     assert_eq!(reference.rotation_deg, [10.0, 20.0, 30.0]);
     let mut malformed = raw.clone();
     let shapes = malformed["packageDetail"]["dataStr"]["shape"]
@@ -490,7 +491,7 @@ fn step_attachment_checks_geometry_hash_and_native_pose() {
     let fp = part.package.footprints().get(0).unwrap();
     assert_eq!(fp.model_position().0.to_nm(), 254_000);
     assert_eq!(fp.model_position().1.to_nm(), -508_000);
-    assert_eq!(fp.model_position().2.to_nm(), 2_540_000);
+    assert_eq!(fp.model_position().2.to_nm(), 25_400_000);
     assert_eq!(fp.model_rotation().2.to_deg(), 30.0);
     let model = part.package.models().get(0).unwrap();
     assert_eq!(
@@ -501,6 +502,45 @@ fn step_attachment_checks_geometry_hash_and_native_pose() {
     let library = super::helpers::create_library(&temporary);
     part.install(&library).unwrap();
     super::helpers::open_all_elements(&library);
+}
+
+#[test]
+fn a_model_beside_its_pads_is_moved_onto_them() {
+    // The model covers both pads at the footprint origin. Its position is
+    // given as `x` units of 0.254 mm from there.
+    let attach = |x: i32| {
+        let mut raw = source();
+        let node = json!({"attrs":{"uuid":"a4b96ad857dc48c08dab3d0efdf20aec","title":"Test model","c_origin":format!("{},200", 200 + x)}});
+        raw["packageDetail"]["dataStr"]["shape"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("SVGNODE~{node}")));
+        let reference = easyeda::model_reference(&raw).unwrap().unwrap();
+        let mut part = easyeda::convert(&raw, "C123", &"a".repeat(64)).unwrap();
+        let file = foilfern_core::fileio::FilePath::new(
+            super::helpers::test_data_dir()
+                .join("unittests/librepcbcommon/OccModelTest/model.step"),
+        )
+        .unwrap();
+        let hash: String = Sha256::digest(std::fs::read(file.as_path()).unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let fit = part
+            .attach_step("C123", &reference, &file, &hash)
+            .unwrap()
+            .unwrap();
+        let x = part.package.footprints().get(0).unwrap().model_position().0;
+        (fit, x.to_mm())
+    };
+    let (fit, x) = attach(80);
+    assert_eq!((fit.given.contact.touched, fit.given.contact.pads), (0, 2));
+    assert!(fit.is_improved() && fit.best.contact.is_complete());
+    assert_eq!(x, 0.0);
+    // A small offset which still covers both pads is the supplier's choice.
+    let (fit, x) = attach(1);
+    assert!(!fit.is_improved() && fit.given.contact.is_complete());
+    assert_eq!(x, 0.254);
 }
 
 #[test]

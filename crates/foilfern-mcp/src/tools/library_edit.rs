@@ -9,6 +9,7 @@ use foilfern_core::{
         TransactionalFileSystem,
     },
     library::{LibraryBaseElement, cmp::Component, dev::Device, pkg::Package},
+    project::LibraryElementKind,
     types::{SignalRole, Uuid},
     workspace::ElementKind,
 };
@@ -24,6 +25,7 @@ use std::{
 
 use crate::{ErrorKind, Session, ToolError, ToolOutput, ToolResult, resolve::required_uuid};
 
+mod model;
 mod pads;
 pub(crate) use pads::{aperture_id, inscribed_mask_margin};
 
@@ -36,12 +38,24 @@ pub struct Edit {
     /// Signal name to electrical intent.
     #[serde(default)]
     signals: BTreeMap<String, SignalEdit>,
-    /// Footprint UUID. Required for pad edits on multi-footprint packages.
+    /// Footprint UUID. Required for pad and model edits on multi-footprint
+    /// packages.
     footprint: Option<String>,
     /// Unique physical pad number to geometry in the native footprint frame.
     #[serde(default)]
     pads: BTreeMap<String, pads::PadEdit>,
+    /// Placement of the 3D model, e.g. {"on_pads":true} when it stands
+    /// beside its pads.
+    model: Option<model::ModelEdit>,
+    /// Also replace the copy in the open project, as one undo step. The
+    /// whole edited element is replaced by the library version. Without
+    /// other edits, both the component and the package are.
+    #[serde(default)]
+    update_project: bool,
 }
+
+/// Elements to copy into the open project.
+type Copies = Vec<(LibraryElementKind, Uuid, FilePath)>;
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -62,12 +76,41 @@ pub struct Apply {
 
 /// Compute the diff without acquiring a write lock or saving any files.
 pub fn preview(session: &Session, edit: Edit) -> ToolResult<ToolOutput> {
-    run(session, edit, None)
+    Ok(run(session, edit, None)?.0)
 }
 
 /// Reopen and verify the preconditions under the write lock.
-pub fn apply(session: &Session, args: Apply) -> ToolResult<ToolOutput> {
-    run(session, args.edit, Some(args.digest))
+pub fn apply(session: &mut Session, args: Apply) -> ToolResult<ToolOutput> {
+    let (mut out, copies) = run(session, args.edit, Some(args.digest))?;
+    if copies.is_empty() {
+        return Ok(out);
+    }
+    let open = session.project_mut()?;
+    match open.update_library_elements(&copies, "Update library elements") {
+        Ok(count) => {
+            out.result["project_files_updated"] = json!(count);
+        }
+        Err(error) => {
+            out = out.partial().warn(format!(
+                "The library is saved, but the project keeps its old copy: {error}"
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn footprint(package: &Package, id: Option<&str>) -> ToolResult<Uuid> {
+    match id {
+        Some(id) => required_uuid(id, "footprint"),
+        None if package.footprints().len() == 1 => Ok(package
+            .footprints()
+            .first()
+            .ok_or_else(|| ToolError::not_found("No footprint."))?
+            .uuid()),
+        None => Err(ToolError::invalid(
+            "Select a footprint UUID for this package.",
+        )),
+    }
 }
 
 fn conflict(message: &str) -> ToolError {
@@ -141,7 +184,11 @@ pub(crate) fn local_root(session: &Session, id: Uuid) -> ToolResult<FilePath> {
     Ok(root)
 }
 
-fn run(session: &Session, edit: Edit, expected: Option<String>) -> ToolResult<ToolOutput> {
+fn run(
+    session: &Session,
+    edit: Edit,
+    expected: Option<String>,
+) -> ToolResult<(ToolOutput, Copies)> {
     let ws = session.workspace()?;
     let db = ws.library_db();
     let id = required_uuid(&edit.device, "device")?;
@@ -171,23 +218,48 @@ fn run(session: &Session, edit: Edit, expected: Option<String>) -> ToolResult<To
     if !local.fs.check_for_modifications()?.is_empty() {
         return Err(conflict("Migrate the library before editing."));
     }
+    let edits_component = !edit.signals.is_empty();
+    let edits_package = !edit.pads.is_empty() || edit.model.is_some();
     let mut shared = BTreeSet::new();
-    if !edit.signals.is_empty() {
+    if edits_component {
         shared.extend(db.component_devices(cmp)?);
     }
-    if !edit.pads.is_empty() {
+    if edits_package {
         shared.extend(db.package_devices(pkg)?);
     }
-    let embedded = session.project.as_ref().is_some_and(|p| {
-        let lib = p.project().library();
-        (!edit.signals.is_empty() && lib.component(&cmp).is_some())
-            || (!edit.pads.is_empty() && lib.package(&pkg).is_some())
-    });
+    let whole = !edits_component && !edits_package;
+    let mut copies = Copies::new();
+    if let Some(open) = &session.project {
+        let used = open.project().library();
+        if (edits_component || whole) && used.component(&cmp).is_some() {
+            let path = local.root.path_to(&format!("cmp/{cmp}"));
+            copies.push((LibraryElementKind::Component, cmp, path));
+        }
+        if (edits_package || whole) && used.package(&pkg).is_some() {
+            let path = local.root.path_to(&format!("pkg/{pkg}"));
+            copies.push((LibraryElementKind::Package, pkg, path));
+        }
+    }
+    let embedded = !copies.is_empty();
+    if !edit.update_project {
+        copies.clear();
+    } else if !embedded {
+        return Err(ToolError::invalid(
+            "update_project needs an open project which uses this part.",
+        ));
+    }
+    // The copy replaces a project element, so the project must be the
+    // one seen in the preview.
+    let revision = match &session.project {
+        Some(open) if edit.update_project => Some(open.project().revision()),
+        _ => None,
+    };
     local.digest.update(serde_json::to_vec(&(
         local.root.to_native(),
         &edit,
         &shared,
         embedded,
+        revision,
     ))?);
     let digest: String = local
         .digest
@@ -226,15 +298,18 @@ fn run(session: &Session, edit: Edit, expected: Option<String>) -> ToolResult<To
         }
     }
     let signal_count = changes.len();
-    let independent = pads::edit(
-        &mut package,
-        edit.footprint.as_deref(),
-        &edit.pads,
-        &mut changes,
-    )?;
+    let mut independent = BTreeMap::new();
+    if edits_package {
+        let footprint = footprint(&package, edit.footprint.as_deref())?;
+        independent = pads::edit(&mut package, footprint, &edit.pads, &mut changes)?;
+        if let Some(model) = &edit.model {
+            model::edit(&mut package, footprint, model, &mut changes)?;
+        }
+    }
     let count = changes.len();
+    let stays = embedded && !edit.update_project;
     let mut result = json!({"device":id,"component":cmp,"package":pkg,"changes":changes,
-        "affected_devices":shared,"embedded_copy_unchanged":embedded,"applied":false});
+        "affected_devices":shared,"embedded_copy_unchanged":stays,"applied":false});
     if expected.is_some() && count > 0 {
         if signal_count > 0 {
             component.save()?;
@@ -244,18 +319,21 @@ fn run(session: &Session, edit: Edit, expected: Option<String>) -> ToolResult<To
         }
         local.fs.save()?;
         result["applied"] = json!(true);
-    } else if expected.is_none() && count > 0 {
+    } else if expected.is_none() && (count > 0 || !copies.is_empty()) {
         result["apply"] = json!({"digest":digest,"edit":edit});
     }
+    let verb = if expected.is_some() {
+        "Applied"
+    } else {
+        "Previewed"
+    };
+    let scope = if copies.is_empty() {
+        "Existing project copies are unchanged."
+    } else {
+        "The open project gets the library version."
+    };
     let mut out = ToolOutput::new(
-        format!(
-            "{} {count} local library changes. Existing project copies are unchanged.",
-            if expected.is_some() {
-                "Applied"
-            } else {
-                "Previewed"
-            }
-        ),
+        format!("{verb} {count} local library changes. {scope}"),
         result,
     )?;
     if expected.is_some()
@@ -272,11 +350,13 @@ fn run(session: &Session, edit: Edit, expected: Option<String>) -> ToolResult<To
             "This footprint has independent mask or paste artwork. Pad edits leave it in place. Inspect independent_aperture_artwork, library_element and manufacturing output before use.",
         );
     }
-    if embedded {
-        out=out.warn("The open project contains an independent copy. Use the project library updater to propagate edits.");
+    if stays {
+        out = out.warn(
+            "The open project keeps its own copy of the part. Preview with update_project:true to replace it too.",
+        );
     }
     if shared.len() > 1 {
         out = out.warn("Shared library elements: inspect affected_devices before applying.");
     }
-    Ok(out)
+    Ok((out, copies))
 }

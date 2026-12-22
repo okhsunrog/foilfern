@@ -3,12 +3,16 @@
 //! is separate from the project model and rendering/window-system backends.
 //! Application entry points discard private derived geometry on kernel panics.
 mod board;
+mod contact;
 mod error;
 mod kernel;
 mod materials;
 mod metadata;
 mod minify;
 
+pub use contact::{
+    ModelFit, ModelFootprint, ModelPose, PadArea, PadContact, PlacedModel, pad_areas,
+};
 pub use error::{Error, Result};
 use foilfern_core::{
     fileio::FileSystem,

@@ -11,12 +11,13 @@
 
 use std::sync::Arc;
 
-use foilfern_core::fileio::LockHandler;
 use foilfern_core::fileio::{
-    FilePath, LockStatus, RestoreMode, TransactionalDirectory, TransactionalFileSystem,
+    FilePath, FileSystem, LockHandler, LockStatus, RestoreMode, TransactionalDirectory,
+    TransactionalFileSystem,
 };
 use foilfern_core::project::loader::MigrationLog;
-use foilfern_core::project::{Project, ProjectLoader};
+use foilfern_core::project::{LibraryElementKind, Project, ProjectFiles, ProjectLoader};
+use foilfern_core::types::Uuid;
 
 use crate::history::{Checkpoint, ProjectHistory};
 use crate::{Error, LibraryElementSource, Operation, ProjectEditor, Result};
@@ -195,6 +196,48 @@ impl OpenProject {
     /// Forgets a checkpoint.
     pub fn remove_checkpoint(&mut self, name: &str) -> Result<()> {
         self.checkpoint_store()?.remove_checkpoint(name)
+    }
+
+    /// Replaces elements of the project library by the version in the given
+    /// directories, as one undo step with the text `text`. This is upstream's
+    /// project library updater for single elements of an open project.
+    /// Returns how many files changed; without any there is no step. If the
+    /// project does not load with the new elements, nothing changes.
+    pub fn update_library_elements(
+        &mut self,
+        elements: &[(LibraryElementKind, Uuid, FilePath)],
+        text: impl Into<String>,
+    ) -> Result<usize> {
+        let mut files = ProjectFiles::new();
+        for (kind, uuid, source) in elements {
+            let (kind, uuid) = (*kind, *uuid);
+            if !self.project().library().contains(kind, &uuid) {
+                return Err(Error::NotInProjectLibrary { kind, uuid });
+            }
+            let source = TransactionalFileSystem::open_ro(source)?;
+            let directory = self.project().directory();
+            let folder = format!("library/{}/{uuid}", kind.directory_name());
+            for name in directory.files(&folder) {
+                files.insert(format!("{folder}/{name}"), None);
+            }
+            for name in source.files("") {
+                files.insert(format!("{folder}/{name}"), Some(source.read(&name)?));
+            }
+        }
+        let directory = self.project().directory();
+        let mut changes = ProjectFiles::new();
+        for (path, content) in files {
+            if directory.read_if_exists(&path)? != content {
+                changes.insert(path, content);
+            }
+        }
+        let count = changes.len();
+        if count > 0 {
+            self.editor.execute_atomic(text, |tx| {
+                tx.apply_operation(Operation::ReplaceFiles(changes))
+            })?;
+        }
+        Ok(count)
     }
 
     /// Moves the project behind a shared mutex.

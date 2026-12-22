@@ -24,6 +24,8 @@ use crate::outcome::ToolOutput;
 use crate::session::{OpenProject, Session};
 use crate::{units::mm, views};
 
+mod models;
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AssemblyArgs {
@@ -298,6 +300,8 @@ pub fn run(job: AssemblyJob) -> ToolResult<AssemblyResult> {
         "invalid_spans":page(&review.invalid_spans,offset,limit,|v|json!(v)),
         "truncated":review.truncated,
     });
+    let models = models::review(snapshot.project(), board)?;
+    result["models"] = models.json;
     let incomplete = !complete(&review) || before.as_ref().is_some_and(|r| !complete(r));
     if let Some(before) = before {
         result["before"] = summary(&before);
@@ -305,7 +309,8 @@ pub fn run(job: AssemblyJob) -> ToolResult<AssemblyResult> {
             result["changes"] = delta(&before, &review);
         }
     }
-    let mut out = ToolOutput::new("Reviewed assembly artwork on both board faces.", result)?;
+    let mut out = ToolOutput::new("Reviewed assembly artwork on both board faces.", result)?
+        .warnings(models.warnings);
     if incomplete {
         out = out.partial().warn("Assembly review incomplete. Check invalid drill spans and the detail cap. Counts may be lower bounds.");
     }

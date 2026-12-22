@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+/// The supplier's ID of the model the test server has.
+const MODEL: &str = "a4b96ad857dc48c08dab3d0efdf20aec";
+
 fn source() -> Value {
     json!({"success":true,"result":{
         "dataStr":{"head":{"x":100,"y":100,"c_para":{"pre":"R?","Manufacturer Part":"TEST-123","Manufacturer":"Test maker","Supplier Part":"C123"}},"shape":[
@@ -612,6 +615,13 @@ async fn acquired_part_handoff_selects_identity_without_design_documents() {
 }
 
 async fn seeded_runner(root: &std::path::Path) -> foilfern_mcp::local::LocalRunner {
+    seeded_runner_with(root, source()).await
+}
+
+async fn seeded_runner_with(
+    root: &std::path::Path,
+    source: Value,
+) -> foilfern_mcp::local::LocalRunner {
     let mut session = Session::new();
     project::workspace_open(
         &mut session,
@@ -620,7 +630,13 @@ async fn seeded_runner(root: &std::path::Path) -> foilfern_mcp::local::LocalRunn
     )
     .unwrap();
     let mock = MockServer::start().await;
-    mount(&mock, source()).await;
+    mount(&mock, source).await;
+    let model =
+        crate::common::test_data_dir().join("unittests/librepcbcommon/OccModelTest/model.step");
+    Mock::given(path(format!("/qAxj6KHrDKw4blvCG8QJPs7Y/{MODEL}")))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(std::fs::read(model).unwrap()))
+        .mount(&mock)
+        .await;
     let provider = EasyEdaProvider::with_base(
         foilfern_network::NetworkAccessManager::new(foilfern_network::ClientInfo {
             app_version: "test".into(),
@@ -659,6 +675,7 @@ async fn batch_acquisition_deduplicates_and_keeps_failures_visible() {
         json!([]),
         json!([{"lcsc":"C123","native":"X"}]),
         json!([{"lcsc":"C123","footprint":"X:Y"}]),
+        json!([{"lcsc":"C123","manufacturer":"Test maker"}]),
         json!([{"kicad":"Test:CHILD","footprint":""}]),
         json!([{"lcsc":"C123","designator":"U1"},{"lcsc":"C123","designator":"U1"}]),
     ] {
@@ -880,6 +897,168 @@ async fn workspace_edits_leave_embedded_copies_untouched() {
     assert_eq!(
         replay["result"]["component"]["signals"][0]["required"],
         true
+    );
+    runner.close().await.unwrap();
+}
+
+/// Previews a library edit and applies it.
+async fn edit_library(runner: &foilfern_mcp::local::LocalRunner, edit: Value) -> Value {
+    let preview = invoke(runner, "library_edit_preview", edit).await;
+    assert!(preview["result"]["apply"].is_object(), "{preview}");
+    invoke(
+        runner,
+        "library_edit_apply",
+        preview["result"]["apply"].clone(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_model_beside_its_pads_is_found_and_corrected_in_library_and_project() {
+    let mut raw = source();
+    // 20.32 mm right of the pads, which the model covers at the origin.
+    let node = json!({"attrs":{"uuid":MODEL,"title":"Body","c_origin":"280,200"}});
+    raw["result"]["packageDetail"]["dataStr"]["shape"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(format!("SVGNODE~{node}")));
+    let tmp = tempfile::tempdir().unwrap();
+    let runner = seeded_runner_with(tmp.path(), raw).await;
+    let warned = |out: &Value, text: &str| {
+        let warnings = out["warnings"].as_array().unwrap();
+        assert!(
+            warnings.iter().any(|w| w.as_str().unwrap().contains(text)),
+            "{text}: {out}"
+        );
+    };
+    let import = json!({"lcsc":"C123","cache":"offline"});
+    let imported = invoke(&runner, "part_import", import.clone()).await;
+    warned(
+        &imported,
+        "above 0 of 2 pads. It was moved to (0.000, 0.000) mm",
+    );
+    let placement = &imported["result"]["model"]["placement"];
+    assert_eq!(placement["moved_from_supplier_position"], true);
+    assert_eq!(placement["pads_with_model"], 2);
+    let device = imported["result"]["device"]["uuid"].clone();
+    invoke(&runner, "project_create", json!({"name":"Models"})).await;
+    let added = invoke(
+        &runner,
+        "component_add",
+        imported["result"]["add_component"].clone(),
+    )
+    .await;
+    let name = &added["result"]["designator"];
+    invoke(
+        &runner,
+        "device_place",
+        json!({"component":name,"position":{"x":20,"y":20}}),
+    )
+    .await;
+    let review = invoke(&runner, "board_assembly_review", json!({})).await;
+    assert_eq!(
+        review["result"]["models"],
+        json!({"parts":1,"missing":[],"off_pads":[],"unreadable":[]})
+    );
+
+    // A part from before this check still has the supplier's position.
+    let wrong = json!({"device":device,"model":{"position":{"x":20.32}},"update_project":true});
+    let saved = edit_library(&runner, wrong).await;
+    assert_eq!(saved["result"]["applied"], true, "{saved}");
+    assert_eq!(saved["result"]["project_files_updated"], 1, "{saved}");
+    let change = &saved["result"]["changes"][0];
+    assert_eq!(change["before"]["pads_with_model"], 2);
+    assert_eq!(change["after"]["pads_with_model"], 0);
+    let review = invoke(&runner, "board_assembly_review", json!({})).await;
+    warned(&review, "(0 of 2 pads)");
+    let row = &review["result"]["models"]["off_pads"][0];
+    assert_eq!(row["designator"], *name);
+    let again = invoke(&runner, "part_import", import.clone()).await;
+    assert_eq!(again["result"]["reused"], true);
+    warned(&again, "The library part still uses it.");
+    assert_eq!(
+        again["result"]["model"]["placement"]["library_edit_preview"],
+        json!({"device":device,"model":{"on_pads":true}})
+    );
+
+    // The review names the call which corrects library and project.
+    let fixed = edit_library(&runner, row["library_edit_preview"].clone()).await;
+    assert_eq!(fixed["result"]["project_files_updated"], 1, "{fixed}");
+    let clean = invoke(&runner, "board_assembly_review", json!({})).await;
+    assert_eq!(clean["result"]["models"]["off_pads"], json!([]), "{clean}");
+    let nothing = invoke(
+        &runner,
+        "library_edit_preview",
+        json!({"device":device,"model":{"on_pads":true}}),
+    )
+    .await;
+    assert_eq!(nothing["result"]["changes"], json!([]));
+
+    // The update of the project is one undo step.
+    invoke(&runner, "undo", json!({})).await;
+    let undone = invoke(&runner, "board_assembly_review", json!({})).await;
+    assert_eq!(
+        undone["result"]["models"]["off_pads"][0]["pads_with_model"],
+        0
+    );
+    // Without an edit, the project takes over the library version.
+    let taken = edit_library(&runner, json!({"device":device,"update_project":true})).await;
+    assert_eq!(taken["result"]["changes"], json!([]));
+    assert_eq!(taken["result"]["project_files_updated"], 1, "{taken}");
+    // A changed project needs a new preview.
+    let stale = invoke(
+        &runner,
+        "library_edit_preview",
+        json!({"device":device,"model":{"position":{"z":1}},"update_project":true}),
+    )
+    .await;
+    invoke(&runner, "undo", json!({})).await;
+    let refused = invoke(
+        &runner,
+        "library_edit_apply",
+        stale["result"]["apply"].clone(),
+    )
+    .await;
+    assert_eq!(refused["error"]["kind"], "conflict", "{refused}");
+    runner.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn boards_name_their_parts_without_a_3d_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runner = seeded_runner(tmp.path()).await;
+    let imported = invoke(
+        &runner,
+        "part_import",
+        json!({"lcsc":"C123","cache":"offline"}),
+    )
+    .await;
+    assert_eq!(imported["result"]["model"]["placement"], Value::Null);
+    let no_project = json!({"device":imported["result"]["device"]["uuid"],"update_project":true});
+    let refused = invoke(&runner, "library_edit_preview", no_project).await;
+    assert_eq!(refused["error"]["kind"], "invalid_argument", "{refused}");
+    invoke(&runner, "project_create", json!({"name":"Bare"})).await;
+    let added = invoke(
+        &runner,
+        "component_add",
+        imported["result"]["add_component"].clone(),
+    )
+    .await;
+    let name = &added["result"]["designator"];
+    invoke(
+        &runner,
+        "device_place",
+        json!({"component":name,"position":{"x":20,"y":20}}),
+    )
+    .await;
+    let review = invoke(&runner, "board_assembly_review", json!({})).await;
+    assert_eq!(review["result"]["models"]["missing"], json!([name]));
+    assert_eq!(
+        review["warnings"][0],
+        format!(
+            "No 3D model: {}. 3D views and STEP exports show bare pads there.",
+            name.as_str().unwrap()
+        )
     );
     runner.close().await.unwrap();
 }
