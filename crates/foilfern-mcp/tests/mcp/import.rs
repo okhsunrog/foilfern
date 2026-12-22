@@ -143,8 +143,32 @@ async fn library_install_retains_independent_successes_and_reports_dependency_fa
         .await
         .unwrap();
     let output = library::install_finish(&session, batch).unwrap();
+    // The dependency is installed from the same archive, which the server
+    // does not even offer any more.
+    assert_eq!(output.outcome, foilfern_mcp::outcome::Outcome::Complete);
+    assert_eq!(output.result["installed"].as_array().unwrap().len(), 1);
+    assert_eq!(output.result["up_to_date"][0]["name"], "LibrePCB Base");
+    assert_eq!(output.result["requests"][0]["outcome"], "complete");
+
+    // Another archive of the same version is an update. This one fails.
+    list["results"][0]["download_sha256"] = json!("00".repeat(32));
+    server.reset().await;
+    Mock::given(path("/api/v1/libraries/v2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(list.clone()))
+        .mount(&server)
+        .await;
+    let mut target = library::install_target(&session).unwrap();
+    target.api_url = server.uri();
+    let batch = library::install_download(&target, &["LibrePCB Connectors".into()])
+        .await
+        .unwrap();
+    let output = library::install_finish(&session, batch).unwrap();
     assert_eq!(output.outcome, foilfern_mcp::outcome::Outcome::Partial);
-    assert_eq!(output.result["installed"][0]["name"], "LibrePCB Connectors");
+    assert_eq!(output.result["installed"], json!([]));
+    assert_eq!(
+        output.result["up_to_date"][0]["name"],
+        "LibrePCB Connectors"
+    );
     assert_eq!(output.result["failures"].as_array().unwrap().len(), 1);
     assert_eq!(
         output.result["dependency_failures"]

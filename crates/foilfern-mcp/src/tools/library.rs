@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use foilfern_core::fileio::{
-    FilePath, FileSystem, TransactionalDirectory, TransactionalFileSystem,
+    FilePath, FileSystem, TransactionalDirectory, TransactionalFileSystem, file_utils,
 };
 use foilfern_core::library::LibraryBaseElement;
 use foilfern_core::library::cmp::Component;
@@ -234,12 +234,30 @@ pub struct InstallTarget {
     pub remote_dir: FilePath,
     /// Installed library directories by UUID.
     pub existing: HashMap<Uuid, HashSet<FilePath>>,
+    /// Which download each library of this workspace came from.
+    pub sources: LibrarySources,
+}
+
+/// Downloads by library: the checksum of the archive, or its URL. The
+/// version of a library does not tell, since many are updated without a
+/// new one.
+pub type LibrarySources = BTreeMap<Uuid, String>;
+
+fn library_source(library: &foilfern_network::Library) -> Option<String> {
+    if library.download_sha256.is_empty() {
+        library.download_url.as_ref().map(ToString::to_string)
+    } else {
+        Some(library.download_sha256.clone())
+    }
 }
 
 /// Settled requests, including installations that succeeded independently.
 #[derive(Debug)]
 pub struct InstallBatch {
     remote_dir: FilePath,
+    /// Libraries which are installed from the same download already.
+    current: Vec<Value>,
+    sources: LibrarySources,
     available: Vec<Value>,
     installed: Vec<foilfern_network::InstalledLibrary>,
     requests: Vec<Value>,
@@ -262,7 +280,16 @@ pub fn install_target(session: &Session) -> ToolResult<InstallTarget> {
         api_url,
         remote_dir: ws.remote_libraries_path(),
         existing: foilfern_network::installed_library_dirs(ws.library_db())?,
+        // Without the record everything is downloaded once more.
+        sources: file_utils::read_file(&sources_path(ws))
+            .ok()
+            .and_then(|content| serde_json::from_slice(&content).ok())
+            .unwrap_or_default(),
     })
+}
+
+fn sources_path(ws: &Workspace) -> FilePath {
+    ws.data_path().path_to("cache/library-downloads.json")
 }
 
 /// Downloads and installs libraries (async part of `library_install`).
@@ -296,6 +323,8 @@ pub async fn install_download(
         .collect();
     let mut batch = InstallBatch {
         remote_dir: target.remote_dir.clone(),
+        current: Vec::new(),
+        sources: target.sources.clone(),
         available: list,
         installed: Vec::new(),
         requests: Vec::new(),
@@ -325,10 +354,18 @@ pub async fn install_download(
             }
         }
     }
-    let selected = available
+    let (current, selected): (Vec<_>, Vec<_>) = available
         .iter()
         .filter(|library| wanted.contains(&library.uuid))
-        .collect::<Vec<_>>();
+        .partition(|library| {
+            target.existing.contains_key(&library.uuid)
+                && library_source(library)
+                    .is_some_and(|source| target.sources.get(&library.uuid) == Some(&source))
+        });
+    batch.current = current
+        .iter()
+        .map(|l| json!({"uuid":l.uuid,"name":l.name,"version":l.version.to_string()}))
+        .collect();
     // Downloads take minutes and return nothing until done. Say so on
     // stderr, which a command-line caller sees while it waits.
     let started = std::time::Instant::now();
@@ -357,14 +394,19 @@ pub async fn install_download(
     let mut failed = HashSet::new();
     for (library, result) in selected.iter().zip(results) {
         match result {
-            Ok(installed) => batch.installed.push(installed),
+            Ok(installed) => {
+                batch.installed.push(installed);
+                if let Some(source) = library_source(library) {
+                    batch.sources.insert(library.uuid, source);
+                }
+            }
             Err(error) => {
                 failed.insert(library.uuid);
                 batch.failures.push(json!({"uuid":library.uuid,"name":library.name,"kind":"network","message":error.to_string()}));
             }
         }
     }
-    for library in selected {
+    for library in current.into_iter().chain(selected) {
         for dependency in &library.dependencies {
             let missing = !available.iter().any(|l| l.uuid == *dependency)
                 && !target.existing.contains_key(dependency);
@@ -500,6 +542,12 @@ pub fn install_finish(session: &Session, batch: InstallBatch) -> ToolResult<Tool
             json!({ "available": batch.available, "installed": [] }),
         );
     }
+    if !batch.installed.is_empty()
+        && let Ok(bytes) = serde_json::to_vec(&batch.sources)
+    {
+        // Without this record the next call downloads the libraries again.
+        let _ = file_utils::write_file(&sources_path(ws), &bytes);
+    }
     let scan = rescan(ws)?;
     let count = scan.element_count;
     let installed: Vec<Value> = batch
@@ -520,12 +568,13 @@ pub fn install_finish(session: &Session, batch: InstallBatch) -> ToolResult<Tool
     let partial = !batch.failures.is_empty() || !batch.dependency_failures.is_empty();
     let output = ToolOutput::new(
         format!(
-            "{} libraries installed; {} failures; {} dependency failures; the index has {count} elements.",
+            "{} libraries installed, {} up to date already; {} failures; {} dependency failures; the index has {count} elements.",
             installed.len(),
+            batch.current.len(),
             batch.failures.len(),
             batch.dependency_failures.len()
         ),
-        json!({"installed":installed,"requests":batch.requests,"failures":batch.failures,"dependency_failures":batch.dependency_failures,"element_count":count,"skipped":scan.skipped_json()}),
+        json!({"installed":installed,"up_to_date":batch.current,"requests":batch.requests,"failures":batch.failures,"dependency_failures":batch.dependency_failures,"element_count":count,"skipped":scan.skipped_json()}),
     )?;
     let output = match scan.warning() {
         Some(warning) => output.partial().warn(warning),
