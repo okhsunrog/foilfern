@@ -258,6 +258,13 @@ fn infer_one(
     labeled: &BTreeSet<String>,
 ) -> ToolResult<(impl Iterator<Item = Plan> + use<>, Vec<(String, Labeled)>)> {
     let parts = &doc.add_components;
+    // Parts that failed placement at another fixed part are not in this
+    // circuit.
+    let labeled = &labeled
+        .iter()
+        .filter(|key| parts.contains_key(*key))
+        .cloned()
+        .collect::<BTreeSet<_>>();
     let Some((root, ic)) = parts.iter().find(|(_, part)| part.position.is_some()) else {
         return Err(ToolError::invalid(
             "auto_layout needs one fixed symbol and at least one support part in add_components.",
@@ -1113,6 +1120,31 @@ mod tests {
         // DP joins only the fixed parts and keeps labels.
         assert!(doc.wire_groups.iter().all(|g| g.net != "DP"));
         // Every part is still created.
+        assert_eq!(doc.add_components.len(), 4);
+    }
+
+    #[test]
+    fn a_labeled_part_of_one_fixed_part_does_not_disturb_another() {
+        let mut doc: DesignDocument = serde_json::from_value(serde_json::json!({
+            "version":1,"schematic":"Main","auto_layout":true,
+            "add_components":{
+                "jack":{"designator":"J1","value":"usb","position":{"x":10,"y":50},
+                    "connections":{"1":"CC1","2":"DP","3":"GND"}},
+                "esd":{"designator":"U2","value":"esd","position":{"x":60,"y":50},
+                    "connections":{"1":"DP","2":"GND","3":"VBUS"}},
+                "pull":{"designator":"R1","value":"5k1","connections":{"1":"CC1","2":"GND"}},
+                "cap":{"designator":"C1","value":"100n","connections":{"1":"VBUS","2":"GND"}}
+            }
+        }))
+        .unwrap();
+        // R1 found no room at J1 in the first pass; U2 does not know it.
+        let (plans, _) = infer(&mut doc, &BTreeSet::from(["pull".to_owned()])).unwrap();
+        let anchored: Vec<_> = plans[0]
+            .anchors
+            .iter()
+            .map(|a| a.component.as_str())
+            .collect();
+        assert_eq!(anchored, ["cap"]);
         assert_eq!(doc.add_components.len(), 4);
     }
 
