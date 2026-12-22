@@ -201,3 +201,36 @@ fn test_metrics_report_wires_through_symbols() {
         m.wires.through_symbols.len() + m.wires.foreign_contacts.len()
     );
 }
+
+#[test]
+fn test_metrics_do_not_count_the_sheet_frame_as_an_overlap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut editor = create_editor(tmp.path());
+    editor
+        .execute(AddSchematic {
+            name: ElementName::new("Main").unwrap(),
+            index: None,
+        })
+        .unwrap();
+    editor
+        .execute(AddComponent {
+            place: Some(SymbolPlacement {
+                schematic: None,
+                position: mm(0.0, 0.0),
+                rotation: Default::default(),
+                mirrored: false,
+                gate_offset: None,
+            }),
+            ..AddComponent::new(lib::frame())
+        })
+        .unwrap();
+    let bounds = metrics(&editor).content_bounds.unwrap();
+    let center = mm((bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0);
+    resistor(&mut editor, center);
+    let m = metrics(&editor);
+    assert!(m.symbol_overlaps.is_empty(), "{:?}", m.symbol_overlaps);
+    assert!(m.symbol_fill < 0.05, "{}", m.symbol_fill);
+    // A part on the border still counts.
+    resistor(&mut editor, mm(bounds[0], (bounds[1] + bounds[3]) / 2.0));
+    assert_eq!(metrics(&editor).symbol_overlaps.len(), 1);
+}

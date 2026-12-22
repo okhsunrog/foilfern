@@ -42,6 +42,10 @@ pub mod lib {
     pub fn c0805() -> Uuid {
         uuid("c139e505-592b-46ba-bdf2-acb7383ea0cd")
     }
+    /// Component "Schematic Frame" (no pins).
+    pub fn frame() -> Uuid {
+        uuid("98e71eaa-1b90-4a84-8529-ed4f493e5c41")
+    }
     /// Component "Supply VCC" (forced net name `{{VALUE}}`).
     pub fn supply_vcc() -> Uuid {
         uuid("58c3c6cd-11eb-4557-aa3f-d3e05874afde")

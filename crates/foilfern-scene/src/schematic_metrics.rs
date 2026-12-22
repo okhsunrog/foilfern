@@ -186,7 +186,7 @@ pub fn schematic_metrics(project: &Project, scene: &SchematicScene) -> Result<Sc
         .schematic(scene.schematic())
         .ok_or(Error::SchematicNotFound(scene.schematic()))?;
     let lines = net_lines(project, schematic);
-    let (symbol_fill, symbol_overlaps) = symbol_bodies(scene);
+    let (symbol_fill, symbol_overlaps) = symbol_bodies(project, schematic, scene);
     Ok(SchematicMetrics {
         symbols: schematic.symbols().len(),
         content_bounds: scene.content_bounds().map(|r| [r.x0, r.y0, r.x1, r.y1]),
@@ -220,7 +220,19 @@ fn net_lines(project: &Project, schematic: &Schematic) -> Vec<Line> {
         .collect()
 }
 
-fn symbol_bodies(scene: &SchematicScene) -> (f64, Vec<SymbolOverlap>) {
+fn symbol_bodies(
+    project: &Project,
+    schematic: &Schematic,
+    scene: &SchematicScene,
+) -> (f64, Vec<SymbolOverlap>) {
+    // A sheet frame has no pins and surrounds the parts of the page.
+    let frame = |id: &SymbolId| {
+        schematic
+            .symbols()
+            .get(id)
+            .and_then(|symbol| symbol.resolve(project.view()).ok())
+            .is_some_and(|symbol| symbol.lib_symbol.pins().is_empty())
+    };
     let mut bodies: BTreeMap<SymbolId, Rect> = BTreeMap::new();
     for (id, item) in scene.scene().items() {
         if !scene
@@ -242,7 +254,8 @@ fn symbol_bodies(scene: &SchematicScene) -> (f64, Vec<SymbolOverlap>) {
     }
     let fill = match scene.content_bounds() {
         Some(content) if content.area() > 0.0 => {
-            bodies.values().map(Rect::area).sum::<f64>() / content.area()
+            let parts = bodies.iter().filter(|(id, _)| !frame(id));
+            parts.map(|(_, body)| body.area()).sum::<f64>() / content.area()
         }
         _ => 0.0,
     };
@@ -252,6 +265,9 @@ fn symbol_bodies(scene: &SchematicScene) -> (f64, Vec<SymbolOverlap>) {
     for (index, &(first, a)) in bodies.iter().enumerate() {
         for &(second, b) in bodies[index + 1..].iter().take_while(|(_, b)| b.x0 < a.x1) {
             let overlap = a.intersect(b);
+            if (overlap == b && frame(&first)) || (overlap == a && frame(&second)) {
+                continue;
+            }
             if overlap.width() > OVERLAP_EPS_MM && overlap.height() > OVERLAP_EPS_MM {
                 let (first, second) = (first.min(second), first.max(second));
                 overlaps.push(SymbolOverlap {
