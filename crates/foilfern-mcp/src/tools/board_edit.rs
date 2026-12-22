@@ -24,7 +24,7 @@ use foilfern_editor::commands::{
     TraceEndpoint, closed_path, export_specctra_dsn,
 };
 use foilfern_editor::routing_validation::{
-    RoutingSnapshot, RoutingValidation, capture_routing_state,
+    RoutingSnapshot, RoutingValidation, capture_routing_state, list_findings,
 };
 use foilfern_editor::{
     FreeroutingError, FreeroutingOutput, FreeroutingRouter, RoutingStats, dsn_for_freerouting,
@@ -1717,8 +1717,9 @@ fn with_routing_validation(mut out: ToolOutput, validation: RoutingValidation) -
         );
     }
     if validation.new_error_count > 0 {
-        out = out.warn(format!("The operation introduced {} unapproved DRC error(s), including {} copper error(s). The result is kept as one undo step; inspect validation.new_errors or undo it.",
-            validation.new_error_count, validation.new_copper_error_count));
+        out = out.warn(format!("The operation introduced {} unapproved DRC error(s), including {} copper error(s): {}. The result is kept as one undo step; inspect validation.new_errors or undo it.",
+            validation.new_error_count, validation.new_copper_error_count,
+            list_findings(&validation.new_errors, validation.new_error_count, 3)));
     } else if !validation.drc_clean {
         out = out.warn("The applied board is not DRC clean; see validation.after and run drc_run for all messages.");
     }

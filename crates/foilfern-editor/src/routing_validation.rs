@@ -14,8 +14,9 @@ use foilfern_core::geometry::TraceAnchor;
 use foilfern_core::project::board::drc::{DrcMessage, DrcMessageKind};
 use foilfern_core::project::board::{AirWire, BoardAirWiresBuilder};
 use foilfern_core::project::board_requirements::Requirements;
-use foilfern_core::project::{BoardId, ComponentInstanceId, NetSignalId};
+use foilfern_core::project::{BoardId, ComponentInstanceId, NetSignalId, Project};
 use foilfern_core::rule_check::Severity;
+use foilfern_core::serialization::SExpression;
 use foilfern_core::types::{Layer, Uuid};
 use serde::{Deserialize, Serialize};
 
@@ -152,7 +153,7 @@ impl RoutingDrcStatus {
 }
 
 /// A non-connectivity DRC finding, identified independently of translated text.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoutingDrcFinding {
     pub kind: String,
     pub message: String,
@@ -162,12 +163,84 @@ pub struct RoutingDrcFinding {
     pub objects: Vec<RoutingObject>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<Layer>,
+    /// The parts and pads involved, as `J1` or `J1.A5`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
+    /// Center of the marked location in board millimeters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_mm: Option<(f64, f64)>,
+}
+
+impl std::fmt::Display for RoutingDrcFinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)?;
+        if !self.parts.is_empty() {
+            write!(f, ", {}", self.parts.join(" and "))?;
+        }
+        if let Some((x, y)) = self.at_mm {
+            write!(f, " at ({x:.2}, {y:.2})")?;
+        }
+        Ok(())
+    }
+}
+
+/// Up to `limit` findings for a message, with the number of the others.
+pub fn list_findings(findings: &[RoutingDrcFinding], count: usize, limit: usize) -> String {
+    let mut text = findings
+        .iter()
+        .take(limit)
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ");
+    if count > limit {
+        text.push_str(&format!("; and {} more", count - limit));
+    }
+    text
+}
+
+/// The parts and pads which the approval of a message names.
+fn drc_parts(p: &Project, board: BoardId, approval: &SExpression) -> Vec<String> {
+    let mut parts = Vec::new();
+    for node in std::iter::once(approval).chain(approval.children()) {
+        let Ok(device) = node.child_value::<Uuid>("device/@0") else {
+            continue;
+        };
+        let name = match node.child_value::<Uuid>("pad/@0") {
+            Ok(pad) => anchor_name(p, board, TraceAnchor::FootprintPad { device, pad }),
+            Err(_) => match p.circuit().component_instance(ComponentInstanceId(device)) {
+                Some(component) => component.name().to_string(),
+                None => continue,
+            },
+        };
+        if !parts.contains(&name) {
+            parts.push(name);
+        }
+    }
+    parts
+}
+
+/// The middle of everything a message marks.
+fn drc_center(message: &DrcMessage) -> Option<(f64, f64)> {
+    let mut points = message
+        .message()
+        .locations()
+        .iter()
+        .flat_map(|path| path.vertices())
+        .map(|vertex| vertex.pos.to_mm());
+    let first = points.next()?;
+    let (low, high) = points.fold((first, first), |(low, high), p| {
+        (
+            (low.0.min(p.0), low.1.min(p.1)),
+            (high.0.max(p.0), high.1.max(p.1)),
+        )
+    });
+    let middle = |a: f64, b: f64| ((a + b) * 500.).round() / 1000.;
+    Some((middle(low.0, high.0), middle(low.1, high.1)))
 }
 
 /// Board objects with canonical identities in the native DRC approval.
 pub fn drc_objects(message: &DrcMessage) -> Vec<RoutingObject> {
     use RoutingObjectKind as Kind;
-    use foilfern_core::serialization::SExpression;
     let graphics = [
         ("polygon/@0", Kind::Polygon),
         ("circle/@0", Kind::Circle),
@@ -244,7 +317,7 @@ pub struct RoutingGap {
     pub to_name: String,
 }
 
-fn anchor_name(p: &foilfern_core::project::Project, board: BoardId, anchor: TraceAnchor) -> String {
+fn anchor_name(p: &Project, board: BoardId, anchor: TraceAnchor) -> String {
     match anchor {
         TraceAnchor::Via(_) => "via".to_owned(),
         TraceAnchor::Junction(_) => "junction".to_owned(),
@@ -270,7 +343,7 @@ fn anchor_name(p: &foilfern_core::project::Project, board: BoardId, anchor: Trac
     }
 }
 
-fn gap(p: &foilfern_core::project::Project, board: BoardId, wire: &AirWire) -> RoutingGap {
+fn gap(p: &Project, board: BoardId, wire: &AirWire) -> RoutingGap {
     RoutingGap {
         from: wire.p1(),
         to: wire.p2(),
@@ -499,6 +572,8 @@ fn capture_state(
                         copper,
                         objects: drc_objects(&message),
                         layers: message.copper_layers().collect(),
+                        parts: drc_parts(p, board, message.approval()),
+                        at_mm: drc_center(&message),
                     },
                 );
             }

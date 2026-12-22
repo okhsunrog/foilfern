@@ -11,7 +11,9 @@ use foilfern_editor::board_requirements::RoutingGuard;
 use foilfern_editor::commands::{AddDevice, MoveDevice};
 use foilfern_editor::design_preview::DesignPreview;
 use foilfern_editor::legend_placement::initial::{self, InitialLegendStatus};
-use foilfern_editor::routing_validation::{RoutingValidation, capture_placement_state};
+use foilfern_editor::routing_validation::{
+    RoutingValidation, capture_placement_state, list_findings,
+};
 use foilfern_editor::{ProjectEditor, Transaction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -796,8 +798,9 @@ impl AppliedLayout {
         }
         if validation.new_error_count != 0 {
             blockers.push(format!(
-                "board DRC introduced {} error(s)",
-                validation.new_error_count
+                "board DRC introduced {} error(s): {}",
+                validation.new_error_count,
+                list_findings(&validation.new_errors, validation.new_error_count, 3)
             ));
         }
         if courtyard {
