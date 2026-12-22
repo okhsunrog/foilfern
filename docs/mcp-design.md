@@ -1524,8 +1524,10 @@ too:
   columns in the proportions of the sheet frame. `arrange_pins` moves the
   pins of plain rectangular symbols used by one component (rails on top,
   grounds at the bottom, buses together) in the project's copy of the
-  symbol; connectors with numbered contacts keep their order. Pages with
-  buses are rejected. Without "LibrePCB Base" supplies become labels with a
+  symbol; connectors with numbered contacts keep their order. Crystals take
+  their load capacitors before the part they clock. Last, text which still
+  touches in the rendered page is moved like in `schematic_tidy`; what
+  cannot be solved stays for the review. Pages with buses are rejected. Without "LibrePCB Base" supplies become labels with a
   warning. Deterministic.
 
 ## Resources

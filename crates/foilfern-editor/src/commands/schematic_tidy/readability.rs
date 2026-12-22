@@ -18,7 +18,7 @@ use foilfern_scene::{
 use super::super::placement::placed_symbol_rect;
 use crate::{Error, Result, Transaction};
 
-pub(super) fn polish(tx: &mut Transaction<'_>, page: SchematicId) -> Result<Vec<Uuid>> {
+pub(crate) fn polish(tx: &mut Transaction<'_>, page: SchematicId) -> Result<Vec<Uuid>> {
     let mut artwork_symbols = BTreeSet::new();
     // Every successful translation clears its full bounds against the sheet.
     // The limit also bounds repairs of malformed imported pin legends.

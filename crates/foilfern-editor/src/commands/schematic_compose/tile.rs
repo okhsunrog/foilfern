@@ -67,6 +67,7 @@ impl Bounds {
 pub(super) enum Side {
     Left,
     Center,
+    Right,
 }
 
 /// A symbol with its pose and the positions of its name and value.

@@ -29,6 +29,7 @@ use super::component::{AddComponent, MoveSymbol, RemoveComponent, SymbolPlacemen
 use super::placement::{is_frame, library_symbol_rect, natural_cmp, placed_symbol_rect};
 use super::resolve;
 use super::schematic::net_label_orientation;
+use super::schematic_tidy::polish;
 use super::wiring::{AssignNet, ConnectNet, supply_signal};
 use crate::editor::{Command, Transaction};
 use crate::error::{Error, Result};
@@ -227,6 +228,17 @@ impl Command for ComposeSchematic {
             ));
         }
         finish(tx, schematic, &mut result)?;
+        // The layout works with estimated text sizes. Repair what still
+        // touches in the rendered page, such as legends within an imported
+        // symbol. A conflict it cannot solve stays for the review.
+        match tx.with_savepoint(|tx| polish(tx, schematic)) {
+            Ok(symbols) if !symbols.is_empty() => result.warnings.push(format!(
+                "Moved overlapping pin names of {} embedded symbol(s), shared by all their project instances.",
+                symbols.len()
+            )),
+            Ok(_) | Err(Error::InvalidArgument(_)) => {}
+            Err(error) => return Err(error),
+        }
         let supplies: BTreeSet<ComponentInstanceId> = supply_components(tx.project());
         let kept = |nets: &BTreeMap<ComponentSignalRef, Option<NetSignalId>>| {
             nets.iter()
@@ -569,6 +581,7 @@ fn draw(
                 match side {
                     Side::Left => HAlign::Left,
                     Side::Center => HAlign::Center,
+                    Side::Right => HAlign::Right,
                 },
                 VAlign::Center,
             ));

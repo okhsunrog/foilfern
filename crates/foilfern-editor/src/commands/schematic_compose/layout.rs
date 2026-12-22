@@ -81,6 +81,11 @@ impl Part {
         self.name.trim_end_matches(|c: char| c.is_ascii_digit())
     }
 
+    /// A crystal or transistor serves a larger part but has parts of its own.
+    fn is_companion(&self) -> bool {
+        matches!(self.prefix(), "Y" | "XTAL" | "Q")
+    }
+
     fn pins(&self) -> usize {
         self.gates.iter().map(|g| g.pins.len()).sum()
     }
@@ -603,6 +608,23 @@ impl<'a> Composer<'a> {
         }
         let w = text(&p.name).max(text(&p.value));
         let cx = (body.x0 + body.x1) / 2;
+        if gate.pins.len() == 1 {
+            // The label of a pad starts at its pin, so its name goes to the
+            // other side.
+            let x = body.x0 - 600_000;
+            let y = (body.y0 + body.y1) / 2;
+            t.boxes
+                .push(Bounds::new((x - w, y - 2_600_000), (x, y + 2_600_000)));
+            t.symbols.push(Placed {
+                symbol: gate.symbol,
+                at: origin,
+                turns,
+                mirrored: false,
+                name: ((x, y + 1_300_000), Side::Right),
+                value: ((x, y - 1_300_000), Side::Right),
+            });
+            return (t, apart);
+        }
         let (x, side, area) = if titled_aside {
             let x = body.x1 + 600_000;
             (x, Side::Left, (x, x + w))
@@ -725,6 +747,17 @@ impl<'a> Composer<'a> {
                 return apart;
             }
             let bundles = self.bundles(lanes, s);
+            // An earlier lane can reach the parts of a later one, such as a
+            // crystal between two pins. The later pin only needs its label.
+            let empty: Vec<NetSignalId> = bundles
+                .iter()
+                .filter(|b| b.tile.symbols.is_empty())
+                .flat_map(|b| b.lanes.iter().map(|(lane, _)| lane.net))
+                .collect();
+            if !empty.is_empty() {
+                apart.extend(empty);
+                continue;
+            }
             let bounds: Vec<Bounds> = bundles.iter().map(|b| b.tile.bounds()).collect();
             let wanted: Vec<i64> = bundles.iter().map(|b| b.lanes[0].0.from.1).collect();
             let gaps: Vec<i64> = bounds
@@ -914,13 +947,19 @@ impl<'a> Composer<'a> {
             .collect();
         let mut tiles = Vec::new();
         let mut apart = Vec::new();
-        for &part in &anchors {
+        // Load capacitors belong to their crystal, not to the pins it feeds.
+        let mut order: Vec<usize> = (0..anchors.len()).collect();
+        order.sort_by_key(|i| !self.circuit.parts[anchors[*i]].is_companion());
+        let mut drawn = BTreeMap::new();
+        for i in order {
+            let part = anchors[i];
             for gate in 0..self.circuit.parts[part].gates.len() {
                 let (tile, nets) = self.anchor(part, gate, &local);
-                tiles.push(tile);
+                drawn.insert((i, gate), tile);
                 apart.extend(nets);
             }
         }
+        tiles.extend(drawn.into_values());
         let fixed = tiles.len();
         for net in apart {
             if !self.branches(net).is_empty() {
@@ -1015,15 +1054,15 @@ impl<'a> Composer<'a> {
             }
         }
         let mut pads = Vec::new();
-        let mut crystals = Vec::new();
+        let mut companions = Vec::new();
         for i in (0..parts.len()).filter(|i| !self.two.contains_key(i)) {
             if owner.contains_key(&i) {
                 continue;
             }
             if parts[i].pins() == 1 {
                 pads.push(i);
-            } else if matches!(parts[i].prefix(), "Y" | "XTAL" | "Q") {
-                crystals.push(i);
+            } else if parts[i].is_companion() {
+                companions.push(i);
             } else {
                 owner.insert(i, groups.len());
                 let title = if parts[i].value.trim().is_empty() {
@@ -1038,7 +1077,7 @@ impl<'a> Composer<'a> {
             }
         }
         // A small companion joins the largest part it is wired to.
-        for i in crystals {
+        for i in companions {
             let nets = parts[i].nets();
             let partner = nets
                 .iter()
@@ -1087,7 +1126,7 @@ impl<'a> Composer<'a> {
             }
             let rank = |p: &usize| {
                 let kind = match parts[*p].prefix() {
-                    "Y" | "XTAL" | "Q" => 0,
+                    _ if parts[*p].is_companion() => 0,
                     "U" | "IC" => 1,
                     _ => 2,
                 };

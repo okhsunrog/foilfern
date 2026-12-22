@@ -36,6 +36,7 @@ use crate::editor::{Command, Transaction};
 use crate::error::{Error, Result};
 
 mod readability;
+pub(crate) use readability::polish;
 pub use readability::slide_new_labels;
 
 /// Placement grid of the symbols.
@@ -226,7 +227,7 @@ impl Command for TidySchematic {
             result.labels += drawn.labels;
             result.warnings.extend(drawn.warnings);
         }
-        result.artwork_symbols = readability::polish(tx, schematic)?;
+        result.artwork_symbols = polish(tx, schematic)?;
         if !result.artwork_symbols.is_empty() {
             result.warnings.push(format!(
                 "Adjusted pin-name artwork of {} embedded symbol(s), shared by all their project instances.",

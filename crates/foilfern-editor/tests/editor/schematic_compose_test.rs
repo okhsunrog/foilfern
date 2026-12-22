@@ -6,6 +6,7 @@ use foilfern_core::project::{ComponentInstanceId, ComponentSignalRef, NetSignalI
 use foilfern_core::types::{CircuitIdentifier, ElementName, Layer, Uuid};
 use foilfern_editor::ProjectEditor;
 use foilfern_editor::commands::*;
+use foilfern_scene::{ColorScheme, SchematicScene, annotation_overlaps};
 
 use crate::helpers::{create_editor, lib, mm, run_cli_erc};
 
@@ -114,6 +115,8 @@ fn a_page_is_drawn_from_its_circuit_with_supply_symbols() {
         grounds > 0 && done.supplies > grounds,
         "{grounds} grounds of {done:?}"
     );
+    let scene = SchematicScene::build(p, sheet.id(), &ColorScheme::SCHEMATIC_LIGHT).unwrap();
+    assert!(annotation_overlaps(&scene, None).is_empty());
     // Parts on one supply share a block.
     let block = |name: &str| {
         done.blocks
