@@ -21,6 +21,7 @@ pub mod part;
 pub mod project;
 pub mod requirements;
 pub mod schematic_edit;
+pub mod texts;
 pub mod write;
 
 pub mod routing;

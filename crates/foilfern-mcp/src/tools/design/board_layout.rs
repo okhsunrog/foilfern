@@ -10,6 +10,7 @@ use foilfern_core::types::{Angle, Point, Uuid};
 use foilfern_editor::board_requirements::RoutingGuard;
 use foilfern_editor::commands::{AddDevice, MoveDevice};
 use foilfern_editor::design_preview::DesignPreview;
+use foilfern_editor::legend_placement::initial::{self, InitialLegendStatus};
 use foilfern_editor::routing_validation::{RoutingValidation, capture_placement_state};
 use foilfern_editor::{ProjectEditor, Transaction};
 use schemars::JsonSchema;
@@ -26,6 +27,8 @@ use crate::{resolve, views};
 
 pub(super) mod legend;
 mod repair;
+
+use legend::designators;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -753,18 +756,33 @@ impl AppliedLayout {
             validation.board_requirements_after = guard.findings_after(proposed)?;
         }
         legend::review(proposed, self.board, &mut self.legend, checkpoint)?;
-        foilfern_editor::legend_placement::initial::review(proposed, &mut self.initial_legend);
+        initial::review(proposed, &mut self.initial_legend);
         let mut blockers = Vec::new();
-        if self.packed
-            && self.initial_legend.iter().any(|report| {
-                use foilfern_editor::legend_placement::initial::InitialLegendStatus::{
-                    Moved, Unchanged,
-                };
-                self.new_devices.contains(&report.component)
-                    && (!matches!(report.status, Moved | Unchanged) || !report.verified_clear())
-            })
-        {
-            blockers.push("no verified compact placement for a new name field".to_owned());
+        // An area estimated from the pads of a part without courtyard is
+        // reported, but only a real conflict stops the placement.
+        let mut estimated = BTreeSet::new();
+        if self.packed {
+            let mut unplaced = BTreeSet::new();
+            for report in &self.initial_legend {
+                if !self.new_devices.contains(&report.component) {
+                    continue;
+                }
+                estimated.extend(designators(proposed, &report.estimated_courtyards));
+                if !matches!(
+                    report.status,
+                    InitialLegendStatus::Moved | InitialLegendStatus::Unchanged
+                ) || report.has_unresolved()
+                    || !report.unknown_devices.is_empty()
+                {
+                    unplaced.extend(designators(proposed, &[report.component.0]));
+                }
+            }
+            if !unplaced.is_empty() {
+                blockers.push(format!(
+                    "no clear compact placement for the name of {} (see initial_legend)",
+                    unplaced.into_iter().collect::<Vec<_>>().join(", ")
+                ));
+            }
         }
         if self
             .legend
@@ -840,6 +858,12 @@ impl AppliedLayout {
             "regions":self.regions,"new_devices":self.new_devices,"changed_traces":traces,
             "unrouted_after":opened,"validation":validation,
         });
+        if !estimated.is_empty() {
+            evidence["estimated_courtyards"] = json!({
+                "components":estimated,
+                "note":"These footprints have no courtyard. Names were packed around an area estimated from their pads; check them in the image.",
+            });
+        }
         if let Some(repair) = repair_evidence {
             evidence["repair"] = repair;
         }

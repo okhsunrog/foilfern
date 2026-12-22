@@ -957,7 +957,7 @@ async fn stdio_server_info_reports_embedded_build_identity() {
     cmd.current_dir(tmp.path()).env_remove("PATH");
     let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
     let info = call_ok(&client, "server_info", json!({})).await;
-    assert_eq!(info["api_capability_version"], 94);
+    assert_eq!(info["api_capability_version"], 95);
     let build = &info["build"];
     let commit = env!("FOILFERN_SOURCE_COMMIT");
     assert_eq!(
@@ -1568,6 +1568,8 @@ async fn stdio_end_to_end() {
         "jobs_run",
         "schematic_compose",
         "schematic_tidy",
+        "schematic_note_edit",
+        "board_text_edit",
     ] {
         assert!(
             names.contains(&expected),

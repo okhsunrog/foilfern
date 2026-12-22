@@ -21,6 +21,7 @@ use foilfern_editor::commands::{
     WireWaypoint, assembly_with_population, connect_design_pin, is_populated, new_schematic,
 };
 use foilfern_editor::design_preview::{DesignEdit, DesignPreview, DesignPreviewJob};
+use foilfern_editor::legend_placement::LegendCheck;
 use foilfern_editor::{LibraryElementSource, OpenProject, Transaction};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -468,7 +469,7 @@ struct InitialField {
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct FieldAlign {
+pub struct FieldAlign {
     h: Option<HorizontalAlign>,
     v: Option<VerticalAlign>,
 }
@@ -490,7 +491,10 @@ enum VerticalAlign {
 }
 
 impl FieldAlign {
-    fn apply(self, current: foilfern_core::types::Alignment) -> foilfern_core::types::Alignment {
+    pub(crate) fn apply(
+        self,
+        current: foilfern_core::types::Alignment,
+    ) -> foilfern_core::types::Alignment {
         use foilfern_core::types::{HAlign, VAlign};
         foilfern_core::types::Alignment {
             h: self.h.map_or(current.h, |h| match h {
@@ -647,7 +651,16 @@ pub struct DesignPreviewArgs {
 }
 
 /// Arguments accepted by `design_apply`.
-pub type DesignApplyArgs = DesignPreviewArgs;
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DesignApplyArgs {
+    /// The ID returned by design_preview in this open project.
+    preview: String,
+    /// Refuse a preview that adds text overlaps to the sheet. Set it in a
+    /// batch, where nobody looks at the preview in between.
+    #[serde(default)]
+    refuse_overlaps: bool,
+}
 
 #[derive(Clone, Copy)]
 enum PreviewImages {
@@ -1050,6 +1063,14 @@ fn near_pin_point(
     };
     let reach = Length::new(10_160_000);
     Ok(Some(view.position() + Point::new(reach * dx, reach * dy)))
+}
+
+/// Reasons why a legend text is not clear, for other tool modules.
+pub(crate) fn legend_blocked_by(
+    check: &LegendCheck,
+    unknown_devices: &[Uuid],
+) -> Vec<&'static str> {
+    board_layout::legend::blocked_by(check, unknown_devices)
 }
 
 /// Designators for legend diagnostics in other tool modules.
@@ -1922,6 +1943,7 @@ fn prepare_one(
     let introduced_overlaps = payload["annotation_changes"]["introduced"]
         .as_array()
         .map_or(0, Vec::len);
+    preview.new_overlaps = introduced_overlaps;
     let annotation_overlaps = payload["annotation_overlaps"]
         .as_array()
         .map_or(0, Vec::len);
@@ -2669,6 +2691,15 @@ pub fn apply(session: &mut Session, args: DesignApplyArgs) -> ToolResult<ToolOut
             "Recompute the design preview.",
         ));
     }
+    let overlaps = preview.new_overlaps;
+    if args.refuse_overlaps && overlaps > 0 {
+        return Err(ToolError::new(
+            ErrorKind::Refused,
+            format!(
+                "The preview adds {overlaps} text overlap(s), see its annotation_changes.introduced. Move the texts in a new design_preview or omit refuse_overlaps."
+            ),
+        ));
+    }
     let count = preview.mutation_count();
     let operations = preview.operation_count();
     let revision_before = preview.revision;
@@ -2677,15 +2708,22 @@ pub fn apply(session: &mut Session, args: DesignApplyArgs) -> ToolResult<ToolOut
         .take()
         .ok_or_else(|| ToolError::not_found("Unknown design preview."))?;
     preview.apply(&mut open.editor)?;
-    Written {
+    let output = Written {
         value: (),
         revision_before,
     }
     .output(
         open,
         format!("Applied {operations} design operations."),
-        json!({"mutation_count": count, "operation_count": operations}),
-    )
+        json!({"mutation_count": count, "operation_count": operations, "new_overlaps": overlaps}),
+    )?;
+    Ok(if overlaps == 0 {
+        output
+    } else {
+        output.warn(format!(
+            "The applied preview added {overlaps} text overlap(s) to the sheet. Check design_review and move the texts."
+        ))
+    })
 }
 
 pub fn discard(session: &mut Session, args: DesignPreviewArgs) -> ToolResult<ToolOutput> {

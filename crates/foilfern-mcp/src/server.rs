@@ -50,9 +50,11 @@ use crate::tools::schematic_edit::{
     NetClassSetArgs, NetRenameArgs, SchematicAddArgs, SchematicComposeArgs, SchematicTidyArgs,
     SymbolMoveArgs,
 };
+use crate::tools::texts::{BoardTextEditArgs, NoteEditArgs};
 use crate::tools::write::UndoArgs;
 use crate::tools::{
-    board_edit, circuit, import, layout, library, mutation, output, project, schematic_edit, write,
+    board_edit, circuit, import, layout, library, mutation, output, project, schematic_edit, texts,
+    write,
 };
 
 /// Instructions sent to the client on initialization (the agent's
@@ -1083,7 +1085,27 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Move an existing board or footprint text by its scoped target (or legacy UUID plus component), without moving its device or copper. Use board_legend_list to inspect silkscreen text."
+        description = "Add, change and remove board texts in one undo step: silkscreen labels such as pin names, a title or a revision, and names of placed parts. New texts take text and position in mm (default top_legend, 1 mm high, centered); change takes targets from board_legend_list. Every printed text is checked against mask openings, courtyards, other texts and the board edge."
+    )]
+    async fn board_text_edit(
+        &self,
+        Parameters(args): Parameters<BoardTextEditArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| texts::board_text_edit(s, args)).await
+    }
+
+    #[tool(
+        description = "Add, move, rewrite and remove page notes of a schematic in one undo step. Name a note by its UUID or its exact text."
+    )]
+    async fn schematic_note_edit(
+        &self,
+        Parameters(args): Parameters<NoteEditArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| texts::schematic_note_edit(s, args)).await
+    }
+
+    #[tool(
+        description = "Move an existing board or footprint text by its scoped target (or legacy UUID plus component), without moving its device or copper. Use board_legend_list to inspect silkscreen text and board_text_edit for several texts."
     )]
     async fn board_text_move(
         &self,

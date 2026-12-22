@@ -53,6 +53,8 @@ pub struct DesignPreview {
     requirements: Requirements,
     requirement_findings: Vec<Finding>,
     board_review: Option<BoardReview>,
+    /// Text overlaps the review found that the live sheet does not have.
+    pub new_overlaps: usize,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -129,6 +131,7 @@ impl DesignPreviewJob {
                 requirements,
                 requirement_findings,
                 board_review: None,
+                new_overlaps: 0,
             },
             detached.into_project(),
             preview_project,

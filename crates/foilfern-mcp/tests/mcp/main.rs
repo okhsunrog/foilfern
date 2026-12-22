@@ -13,4 +13,5 @@ mod part;
 mod routing;
 mod routing_candidates;
 mod stdio_e2e;
+mod texts;
 mod tools;

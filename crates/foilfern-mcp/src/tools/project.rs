@@ -133,7 +133,7 @@ pub struct ProjectCloseArgs {
 /// `server_info`.
 pub fn server_info(session: &Session) -> ToolResult<ToolOutput> {
     // Increment when callers need to distinguish changes in the tool contract.
-    const API_CAPABILITY_VERSION: u32 = 94;
+    const API_CAPABILITY_VERSION: u32 = 95;
     let commit = env!("FOILFERN_SOURCE_COMMIT");
     let source_state = env!("FOILFERN_TRACKED_SOURCE_STATE");
     let cargo_profile = env!("FOILFERN_CARGO_PROFILE");
@@ -185,6 +185,8 @@ pub fn server_info(session: &Session) -> ToolResult<ToolOutput> {
             // `null`: the resources embedded into the binary are used.
             "resources_dir": session.resources_dir.as_ref().map(|p| p.to_native()),
             "host_tools": host_tools,
+            // Datasheets and recognized pages shared by all workspaces.
+            "docs_cache": session.docs_cache,
         }),
     )?;
     Ok(
@@ -194,7 +196,7 @@ pub fn server_info(session: &Session) -> ToolResult<ToolOutput> {
             output
         } else {
             output.warn(
-                "Datasheet text is unavailable on this host: Poppler (pdftotext, pdftoppm) is not on PATH and OCR is not enabled. docs_query and part_validate cannot read new datasheets; install Poppler (poppler-utils) to extract them.",
+                "Datasheet text is unavailable on this host, so docs_query and part_validate cannot read new datasheets. Recognition needs mistral_ocr on PATH and MISTRAL_API_KEY; the text layer alone needs Poppler (pdftotext, pdftoppm), with Nix also as `nix shell nixpkgs#poppler-utils --command foilfern-mcp`.",
             )
         },
     )

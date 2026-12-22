@@ -24,6 +24,8 @@ pub struct DesignPatch {
     requirements: Requirements,
     blockers: Vec<String>,
     board_review: Option<BoardReview>,
+    #[serde(default)]
+    new_overlaps: usize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,6 +55,7 @@ impl DesignPreview {
                 .map(|f| f.requirement.id.clone())
                 .collect(),
             board_review: self.board_review,
+            new_overlaps: self.new_overlaps,
         })
     }
 }
@@ -83,6 +86,7 @@ impl DesignPatch {
             requirements: self.requirements,
             requirement_findings: Vec::new(),
             board_review: self.board_review,
+            new_overlaps: self.new_overlaps,
         })
     }
 }
