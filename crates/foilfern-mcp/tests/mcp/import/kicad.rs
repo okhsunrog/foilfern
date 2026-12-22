@@ -1561,6 +1561,32 @@ fn automatic_setup_follows_geometry_and_preserves_explicit_requests() {
     );
     assert!(local["automatic"].get("inferred").is_none());
     assert_eq!(board(&session), initial);
+
+    // Finished copper, like a printed antenna with its feed, is an obstacle.
+    // A partly routed net shows that routing has begun.
+    let trace = |session: &mut Session, from: &str, to: Value| {
+        foilfern_mcp::tools::board_edit::trace_add(
+            session,
+            serde_json::from_value(json!({"from":from,"to":to,"layer":"top","width":0.2})).unwrap(),
+        )
+        .unwrap();
+    };
+    trace(&mut session, "J1.4", json!("J2.4"));
+    let (kept, request) = compare(&mut session, json!({}), json!({"max_trials":1}));
+    assert_eq!(kept["automatic"]["inferred"]["reference_net"], "GND");
+    assert_eq!(request["negotiated"], true);
+    let pad = initial["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|d| d["pads"].as_array().unwrap())
+        .find(|pad| pad["pad"] == "J1.3")
+        .unwrap();
+    let mut end = pad["position"].clone();
+    end["x"] = json!(end["x"].as_f64().unwrap() + 2.0);
+    trace(&mut session, "J1.3", end);
+    let (begun, _) = compare(&mut session, json!({}), json!({"max_trials":1}));
+    assert!(begun["automatic"].get("inferred").is_none());
 }
 
 #[test]

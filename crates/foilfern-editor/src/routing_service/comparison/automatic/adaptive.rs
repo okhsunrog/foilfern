@@ -112,11 +112,42 @@ fn rows(lands: &mut [Land], space: i64) -> Pressure {
 
 // A KiCad placement can contain coincident pad links, internal land
 // connections or a retained thermal via. A trace between two parts or a
-// routed branch takes the board out of the automatic placement path.
-fn placement(board: &Board) -> bool {
-    board.net_segments().values().all(|seg| {
-        seg.junctions().is_empty()
+// routed branch takes the board out of the automatic placement path,
+// unless its net is finished: a printed antenna with its feed or a fixed
+// power path is an obstacle like any footprint copper.
+fn placement(project: &Project, board: &Board) -> bool {
+    let mut open: Vec<(NetSignalId, BTreeSet<TraceAnchor>)> = Vec::new();
+    for seg in board.net_segments().values() {
+        if seg.junctions().is_empty()
             && local_links(seg.traces().values().map(|trace| [trace.p1(), trace.p2()]))
+        {
+            continue;
+        }
+        let Some(net) = seg.net() else { continue };
+        let anchors = seg
+            .traces()
+            .values()
+            .flat_map(|trace| [trace.p1(), trace.p2()])
+            .collect();
+        open.push((net, anchors));
+    }
+    if open.is_empty() {
+        return true;
+    }
+    // Every land of the net is reached by this one copper segment.
+    board.devices().iter().all(|(id, device)| {
+        let Ok(pads) = device.pads(project.library(), project.circuit()) else {
+            return false;
+        };
+        pads.into_iter().all(|pad| {
+            open.iter().all(|(net, anchors)| {
+                pad.net() != Some(*net)
+                    || anchors.contains(&TraceAnchor::FootprintPad {
+                        device: id.0,
+                        pad: pad.uuid(),
+                    })
+            })
+        })
     })
 }
 
@@ -161,7 +192,12 @@ fn companion(name: &str) -> Option<String> {
     None
 }
 
-pub(super) fn eligible(options: &AutomaticRouting, request: &Autoroute, board: &Board) -> bool {
+pub(super) fn eligible(
+    options: &AutomaticRouting,
+    request: &Autoroute,
+    project: &Project,
+    board: &Board,
+) -> bool {
     if !options.adapt
         || request.nets.is_some()
         || request.region.is_some()
@@ -179,7 +215,7 @@ pub(super) fn eligible(options: &AutomaticRouting, request: &Autoroute, board: &
     {
         return false;
     }
-    placement(board)
+    placement(project, board)
 }
 
 pub(super) fn configure(
@@ -189,7 +225,7 @@ pub(super) fn configure(
     request: &mut Autoroute,
 ) -> Result<Option<InferredSettings>, RoutingError> {
     let board = resolve_board(project, Some(id))?;
-    if !eligible(options, request, board) {
+    if !eligible(options, request, project, board) {
         return Ok(None);
     }
     let pours = Pours::inspect(board);

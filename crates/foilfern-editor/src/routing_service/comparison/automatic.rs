@@ -424,8 +424,8 @@ impl Search {
         } else {
             None
         };
-        let surfaces =
-            board.copper_layers().len() == 2 && adaptive::eligible(&options, request, board);
+        let surfaces = board.copper_layers().len() == 2
+            && adaptive::eligible(&options, request, project, board);
         let relief = if surfaces {
             relief::Plan::capture(project, board)?
         } else {
