@@ -957,7 +957,7 @@ async fn stdio_server_info_reports_embedded_build_identity() {
     cmd.current_dir(tmp.path()).env_remove("PATH");
     let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
     let info = call_ok(&client, "server_info", json!({})).await;
-    assert_eq!(info["api_capability_version"], 93);
+    assert_eq!(info["api_capability_version"], 94);
     let build = &info["build"];
     let commit = env!("FOILFERN_SOURCE_COMMIT");
     assert_eq!(
@@ -1566,6 +1566,7 @@ async fn stdio_end_to_end() {
         "autoroute",
         "drc_run",
         "jobs_run",
+        "schematic_compose",
         "schematic_tidy",
     ] {
         assert!(
@@ -7801,4 +7802,94 @@ async fn stdio_auto_layout_anchors_support_parts_at_each_fixed_part() {
         "{message}"
     );
     client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_schematic_compose_draws_a_page_from_connections() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
+    cmd.arg("--workspace").arg(tmp.path().join("ws"));
+    let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    let info = call_ok(&client, "server_info", json!({})).await;
+    crate::common::install_populated_library(Path::new(
+        info["workspace"]["libraries_path"].as_str().unwrap(),
+    ));
+    call_ok(&client, "library_rescan", json!({})).await;
+    call_ok(
+        &client,
+        "project_create",
+        json!({"name":"Composed","create_board":false}),
+    )
+    .await;
+    let find = |query: &'static str| {
+        let client = &client;
+        async move {
+            call_ok(
+                client,
+                "library_search",
+                json!({"query":query,"kind":"device"}),
+            )
+            .await["elements"][0]
+                .clone()
+        }
+    };
+    let (demo, cap) = (find("Demo Device").await, find("C-0805").await);
+    let part = |device: &Value, name: &str, connections: Value| {
+        json!({"designator":name,"library_component":device["component"]["uuid"],
+            "device":device["uuid"],"value":"x","connections":connections})
+    };
+    // No positions anywhere.
+    let preview = call_ok(
+        &client,
+        "design_preview",
+        json!({"version":1,"schematic":"Main","add_components":{
+            "u":part(&demo,"U1",json!({"1":"VBUS","2":"OUT"})),
+            "c1":part(&cap,"C1",json!({"1":"VBUS","2":"GND"})),
+            "c2":part(&cap,"C2",json!({"1":"OUT","2":"GND"})),
+            "c3":part(&cap,"C3",json!({"1":"RAIL_A","2":"GND"})),
+            "c4":part(&cap,"C4",json!({"1":"RAIL_A","2":"GND"}))}}),
+    )
+    .await;
+    call_ok(
+        &client,
+        "design_apply",
+        json!({"preview":preview["preview"]}),
+    )
+    .await;
+    let composed = call_ok(
+        &client,
+        "schematic_compose",
+        json!({"rails":["RAIL_A"],
+            "blocks":[{"title":"Converter","components":["U1","C1","C2"]},
+                {"title":"Storage","components":["C3"]}]}),
+    )
+    .await;
+    // C4 joins no block by wire except through the rail; it is still drawn.
+    let drawn: Vec<&str> = composed["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|b| b["components"].as_array().unwrap())
+        .map(|c| c.as_str().unwrap())
+        .collect();
+    assert_eq!(drawn.len(), 5, "{composed}");
+    assert!(composed["supplies"].as_u64().unwrap() >= 4, "{composed}");
+    let review = call_ok(&client, "design_review", json!({"schematic":"Main"})).await;
+    assert_eq!(review["annotation_overlaps"], json!([]), "{review}");
+    assert_eq!(review["metrics"]["defect_count"], 0, "{review}");
+    assert_eq!(review["metrics"]["nets"]["unwired_pins"], 0, "{review}");
+    assert_eq!(review["metrics"]["wires"]["crossings"], 0, "{review}");
+
+    let twice = call(
+        &client,
+        "schematic_compose",
+        json!({"blocks":[{"title":"A","components":["U1"]},{"title":"B","components":["U1"]}]}),
+    )
+    .await;
+    assert_eq!(twice.is_error, Some(true));
+    let error = twice.structured_content.unwrap()["error"]["message"].to_string();
+    assert!(
+        error.contains("U1 is listed in more than one block"),
+        "{error}"
+    );
 }

@@ -19,9 +19,9 @@ use foilfern_core::types::{
 use foilfern_core::workspace::{ElementKind, SearchQuery};
 use foilfern_editor::commands::{
     AddComponent, AddNetClass, AddSchematic, ApplyMutations, AssignNet, AutoPlaceSymbols,
-    ConnectNet, DisconnectSignals, EditComponent, EditNet, EditNetClass, LibraryPartSelector,
-    MoveSymbol, NetRef, RemoveComponent, SelectComponentPart, SymbolPlacement, TidySchematic,
-    assembly_with_population,
+    ComposeBlock, ComposeSchematic, ConnectNet, DisconnectSignals, EditComponent, EditNet,
+    EditNetClass, LibraryPartSelector, MoveSymbol, NetRef, RemoveComponent, SelectComponentPart,
+    SymbolPlacement, TidySchematic, assembly_with_population,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -263,6 +263,46 @@ pub struct SchematicTidyArgs {
     /// Schematic page name, index or UUID (default: first page).
     #[serde(default)]
     pub schematic: Option<String>,
+    /// Fail with `stale_revision` if the project revision differs.
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+}
+
+/// A titled group of components for `schematic_compose`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComposeBlockArgs {
+    /// Title above the block, for example "3.3 V regulator".
+    pub title: String,
+    /// Designators or UUIDs of its components.
+    pub components: Vec<String>,
+}
+
+/// Arguments of `schematic_compose`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SchematicComposeArgs {
+    /// Schematic page name, index or UUID (default: first page).
+    #[serde(default)]
+    pub schematic: Option<String>,
+    /// Functional blocks in reading order, usually from the power input to
+    /// the outputs. List each part with the circuit it serves, for example
+    /// a regulator with its capacitors. Parts not listed join the block they
+    /// are wired to.
+    #[serde(default)]
+    pub blocks: Vec<ComposeBlockArgs>,
+    /// Further nets to draw as supplies. Names such as +3V3, 5V, VBUS, VCC,
+    /// VBAT and GND are recognized.
+    #[serde(default)]
+    pub rails: Vec<String>,
+    /// Group the pins of plain rectangular symbols by function in the
+    /// project's copy of the symbol (default true). Symbols used by several
+    /// components and symbols with real artwork are kept.
+    #[serde(default)]
+    pub arrange_pins: Option<bool>,
+    /// Draw a frame around each block (default true).
+    #[serde(default)]
+    pub frames: Option<bool>,
     /// Fail with `stale_revision` if the project revision differs.
     #[serde(default)]
     pub expected_revision: Option<u64>,
@@ -1109,6 +1149,67 @@ pub fn schematic_add(session: &mut Session, args: SchematicAddArgs) -> ToolResul
         format!("Added schematic page {index} \"{}\".", args.name.trim()),
         json!({ "index": index, "uuid": done.value.0, "name": args.name.trim() }),
     )
+}
+
+/// `schematic_compose`.
+pub fn schematic_compose(
+    session: &mut Session,
+    args: SchematicComposeArgs,
+) -> ToolResult<ToolOutput> {
+    let p = session.project()?.project();
+    let (index, id, _) = resolve::schematic(p, args.schematic.as_deref())?;
+    let blocks = args
+        .blocks
+        .into_iter()
+        .map(|block| {
+            Ok(ComposeBlock {
+                title: block.title,
+                components: block
+                    .components
+                    .iter()
+                    .map(|key| Ok(resolve::component(p, key)?.0))
+                    .collect::<ToolResult<_>>()?,
+            })
+        })
+        .collect::<ToolResult<Vec<_>>>()?;
+    let rails = args
+        .rails
+        .iter()
+        .map(|key| Ok(resolve::net(p, key)?.0))
+        .collect::<ToolResult<Vec<_>>>()?;
+    let done = write(session, "schematic_compose", args.expected_revision, |tx| {
+        Ok(tx.run(ComposeSchematic {
+            schematic: Some(id),
+            blocks,
+            rails,
+            arrange_pins: args.arrange_pins.unwrap_or(true),
+            frames: args.frames.unwrap_or(true),
+        })?)
+    })?;
+    let open = session.project()?;
+    let r = &done.value;
+    done.output(
+        open,
+        format!(
+            "Composed schematic page {index}: {} block(s), {} supply symbol(s), {} label(s).",
+            r.blocks.len(),
+            r.supplies,
+            r.labels
+        ),
+        json!({
+            "index": index,
+            "blocks": r.blocks.iter().map(|(title, components)| json!({
+                "title": title,
+                "components": components,
+            })).collect::<Vec<_>>(),
+            "supplies": r.supplies,
+            "labels": r.labels,
+            "arranged_symbols": r.arranged_symbols,
+            "size_mm": { "width": r.size.0.to_mm(), "height": r.size.1.to_mm() },
+            "connectivity_preserved": true,
+        }),
+    )
+    .map(|out| out.warnings(r.warnings.clone()))
 }
 
 /// `schematic_tidy`.

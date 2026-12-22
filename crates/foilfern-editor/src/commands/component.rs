@@ -36,7 +36,7 @@ use crate::error::{Error, Result};
 use crate::undo_stack::LibraryElement;
 
 /// Adds an element from the source if missing and records it.
-fn ensure(
+pub(crate) fn ensure(
     tx: &mut Transaction<'_>,
     kind: LibraryElementKind,
     uuid: Uuid,

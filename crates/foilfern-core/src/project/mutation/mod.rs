@@ -37,7 +37,7 @@ use super::id::{
 };
 use super::project::{ProjectMetadata, ProjectSettings};
 use super::schematic::{Schematic, SchematicProperties};
-use crate::geometry::PolygonList;
+use crate::geometry::{CircleList, PolygonList};
 use crate::job::OutputJobList;
 use crate::library::LibraryBaseElement;
 use crate::library::cmp::Component;
@@ -45,7 +45,7 @@ use crate::library::dev::Device;
 use crate::library::pkg::Package;
 use crate::library::sym::Symbol;
 use crate::serialization::SExpression;
-use crate::types::{MaskConfig, Point, Uuid};
+use crate::types::{Alignment, Angle, MaskConfig, Point, UnsignedLength, Uuid};
 
 pub use board::BoardMutation;
 pub use schematic::SchematicMutation;
@@ -76,6 +76,38 @@ pub struct SymbolArtwork {
     pub pin_name_positions: BTreeMap<Uuid, Point>,
 }
 
+/// Placement of one pin within its symbol.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SymbolPinGeometry {
+    /// Connection point.
+    pub position: Point,
+    /// Direction from the connection point to the body.
+    pub rotation: Angle,
+    /// Length of the pin line.
+    pub length: UnsignedLength,
+    /// Position of the name relative to the connection point.
+    pub name_position: Point,
+    /// Rotation of the name relative to the pin.
+    pub name_rotation: Angle,
+    /// Alignment of the name.
+    pub name_alignment: Alignment,
+}
+
+/// Rearranged pins and outlines of one symbol in the project library.
+/// Pin identities, names and the signal mapping stay intact. Wires follow
+/// their pins, so redraw the wiring of placed symbols afterwards.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SymbolGeometry {
+    /// The embedded symbol.
+    pub symbol: Uuid,
+    /// The pins to move.
+    pub pins: BTreeMap<Uuid, SymbolPinGeometry>,
+    /// All polygons of the symbol.
+    pub polygons: PolygonList,
+    /// All circles of the symbol.
+    pub circles: CircleList,
+}
+
 /// A modification of the project model, see the module documentation.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
@@ -103,6 +135,8 @@ pub enum Mutation {
     },
     /// Replaces the outlines and optionally repositions pin name labels.
     SetLibrarySymbolArtwork(SymbolArtwork),
+    /// Moves pins and replaces the outlines of an embedded symbol.
+    SetLibrarySymbolGeometry(SymbolGeometry),
     /// Changes mask and paste settings in a project-local footprint.
     SetLibraryPadApertures(FootprintApertures),
 
@@ -207,6 +241,11 @@ impl Project {
                     self.record(Change::LibrarySymbolArtworkChanged(previous.symbol));
                 }
                 Ok(Mutation::SetLibrarySymbolArtwork(previous))
+            }
+            Mutation::SetLibrarySymbolGeometry(geometry) => {
+                let previous = self.library.set_symbol_geometry(geometry)?;
+                self.record(Change::LibrarySymbolArtworkChanged(previous.symbol));
+                Ok(Mutation::SetLibrarySymbolGeometry(previous))
             }
             Mutation::SetLibraryPadApertures(patch) => {
                 let inverse = self.library.set_pad_apertures(patch)?;

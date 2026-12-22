@@ -5,7 +5,7 @@ use crate::serialization::{self, DeserializeObject, List, SExpression, Serialize
 use crate::types::{Layer, Point, PositiveLength, UnsignedLength, Uuid};
 
 /// A circle on a layer (outline and/or filled).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Circle {
     uuid: Uuid,
     layer: Layer,

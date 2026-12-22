@@ -45,6 +45,7 @@ pub(crate) use resolve::{board as resolve_board, net_name, required_net as resol
 pub mod schematic;
 pub mod schematic_anchor;
 pub mod schematic_block;
+pub mod schematic_compose;
 pub mod schematic_tidy;
 pub mod specctra;
 pub mod symbol_style;
@@ -67,6 +68,7 @@ pub use project::*;
 pub use schematic::*;
 pub use schematic_anchor::{AnchorOrientation, PinPlacement, PlaceAtPin};
 pub use schematic_block::{BlockDirection, PlaceSchematicBlock};
+pub use schematic_compose::{ComposeBlock, ComposeSchematic, ComposedSchematic};
 pub use schematic_tidy::*;
 pub use specctra::*;
 pub use symbol_style::SymbolStyle;

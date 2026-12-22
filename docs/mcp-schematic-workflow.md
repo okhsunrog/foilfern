@@ -6,13 +6,37 @@ and a saved native project. Initial free-space placement is a draft.
 
 ## Start with the connections
 
-For a whole new board, give the components coarse positions and
-`connections` by physical pad number. Leave the initial labeled stubs.
-On an empty sheet without an explicit `add_nets` list or renames, the
-preview creates missing nets from those connections. On a populated
-sheet declare new nets in `add_nets` to catch typos. Review `design_preview`, use `design_apply`,
-then run `schematic_tidy` and `design_review`. Tidy rearranges the whole
-page and redraws its wiring.
+For a whole new page, describe the circuit and let the tool draw it:
+
+1. Add all parts with `connections` by physical pad number in one
+   `design_preview` and apply it. Omit positions; they do not matter. On an
+   empty sheet without an explicit `add_nets` list or renames, the preview
+   creates missing nets from those connections. On a populated sheet declare
+   new nets in `add_nets` to catch typos. Mark unused pins in `no_connects`.
+2. Call `schematic_compose` with the functional blocks in reading order:
+
+   ```json
+   {"blocks":[
+     {"title":"USB-C input, ESD protection","components":["J1","U2","R1","R2"]},
+     {"title":"3.3 V regulator, power LED","components":["U3","C1","C2","R6","D1"]},
+     {"title":"MCU","components":["U1","C3","C4","C5","SW1","R7","D2"]}
+   ]}
+   ```
+
+   Put each part into the block of the circuit it serves: a regulator with
+   its input and output capacitors, a pull-up with the connector or IC it
+   belongs to. Parts you omit join the block they are wired to.
+3. Check the page with `design_review` and open the PNG.
+
+`schematic_compose` draws rails and grounds with supply symbols, hangs
+support parts at their pins, puts decoupling capacitors on common rails and
+groups the pins of plain rectangular symbols by function. It needs the
+"LibrePCB Base" library for the supply symbols. The circuit stays the same,
+and one `undo` restores the previous drawing. Call it again after adding
+parts or with other blocks; it replaces its own frames and titles and moves
+other notes on the page below the drawing. Name a supply net it does not
+recognize in `rails`. Do not combine it with coordinates, anchors or
+`schematic_tidy` on the same page: those are for local edits.
 
 For one local IC circuit, try `"auto_layout":true` with only the IC fixed.
 Omit other positions, rotations, anchors, blocks and wire groups. Shunts

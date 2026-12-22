@@ -47,7 +47,8 @@ use crate::tools::project::{
 };
 use crate::tools::schematic_edit::{
     ComponentAddArgs, ComponentRemoveArgs, ComponentUpdateArgs, ConnectArgs, DisconnectArgs,
-    NetClassSetArgs, NetRenameArgs, SchematicAddArgs, SchematicTidyArgs, SymbolMoveArgs,
+    NetClassSetArgs, NetRenameArgs, SchematicAddArgs, SchematicComposeArgs, SchematicTidyArgs,
+    SymbolMoveArgs,
 };
 use crate::tools::write::UndoArgs;
 use crate::tools::{
@@ -88,6 +89,7 @@ Each anchor identifies a component, its pin and a target such as u1.VDD. \
 Repeat the target for a capacitor bank. Leave assign_only false for labeled stubs on remaining pins. \
 For a shared branch list the net and pins in wire_groups alongside the anchor. \
 Try automatic wiring first. Reserve paths and label coordinates for custom geometry. \
+For a new page add all parts with their connections, then call schematic_compose with functional blocks; it needs no coordinates. \
 Use schematic_tidy \
 for checked whole-page relayout and overlap repair with circuit assignments preserved.\n\
 Use no_connects in a design document to mark explicitly unused pins. \
@@ -971,6 +973,22 @@ impl FoilfernMcp {
         Parameters(args): Parameters<SchematicAddArgs>,
     ) -> Result<CallToolResult, McpError> {
         self.run(move |s| schematic_edit::schematic_add(s, args))
+            .await
+    }
+
+    #[tool(
+        description = "Draw a whole schematic page from its connections: titled functional blocks, \
+                       supply symbols, support parts at their pins, capacitor banks and pins \
+                       grouped by function. No coordinates are needed. Add the parts with their \
+                       connections first (design_preview, positions are irrelevant), then call \
+                       this with blocks. Replaces the placement and wiring of the page, keeps the \
+                       circuit and is one undo step. Check the result with design_review."
+    )]
+    async fn schematic_compose(
+        &self,
+        Parameters(args): Parameters<SchematicComposeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| schematic_edit::schematic_compose(s, args))
             .await
     }
 

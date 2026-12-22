@@ -22,7 +22,8 @@ use foilfern_core::project::schematic::{
 };
 use foilfern_core::project::{
     BusId, BusSegmentRef, Change, ChangesSince, ComponentSignalRef, EntityKind, Error,
-    NetSegmentRef, SchematicId, SchematicMutation, SymbolArtwork, SymbolId, SymbolRef,
+    NetSegmentRef, SchematicId, SchematicMutation, SymbolArtwork, SymbolGeometry, SymbolId,
+    SymbolPinGeometry, SymbolRef,
 };
 use foilfern_core::types::{
     Alignment, Angle, BusName, FileProofName, HAlign, Layer, Length, Point, PositiveLength,
@@ -99,6 +100,48 @@ fn library_symbol_polygons_are_snapshot_safe_and_reversible() {
     assert_eq!(project.directory().read(&path).unwrap(), before);
     project.apply(redo).unwrap();
     assert_eq!(project.directory().read(&path).unwrap(), edited);
+}
+
+#[test]
+fn library_symbol_pins_move_and_return_with_undo() {
+    let mut project = new_project();
+    add_gated_library_component(&mut project, 1);
+    let (uuid, symbol) = project.library().symbols().first_key_value().unwrap();
+    let uuid = *uuid;
+    let before = symbol.pins().clone();
+    let pin = before.first().unwrap().uuid();
+    let path = format!("library/sym/{uuid}/symbol.lp");
+    let file = project.directory().read(&path).unwrap();
+    let geometry = |pin| {
+        Mutation::SetLibrarySymbolGeometry(SymbolGeometry {
+            symbol: uuid,
+            pins: [(
+                pin,
+                SymbolPinGeometry {
+                    position: pt(-10.16, 5.08),
+                    rotation: Angle::DEG180,
+                    length: width(),
+                    name_position: pt(3.302, 0.0),
+                    name_rotation: Angle::DEG0,
+                    name_alignment: SymbolPin::default_name_alignment(),
+                },
+            )]
+            .into(),
+            polygons: Default::default(),
+            circles: Default::default(),
+        })
+    };
+    assert!(project.apply(geometry(Uuid::new_random())).is_err());
+    assert_eq!(project.directory().read(&path).unwrap(), file);
+    let inverse = project.apply(geometry(pin)).unwrap();
+    let symbol = project.library().symbol(&uuid).unwrap();
+    let moved = symbol.pins().by_uuid(&pin).unwrap();
+    assert_eq!(moved.position(), pt(-10.16, 5.08));
+    assert_eq!(moved.rotation(), Angle::DEG180);
+    assert_eq!(moved.name(), before.first().unwrap().name());
+    project.apply(inverse).unwrap();
+    assert_eq!(project.library().symbol(&uuid).unwrap().pins(), &before);
+    assert_eq!(project.directory().read(&path).unwrap(), file);
 }
 
 // --- Fixture ---

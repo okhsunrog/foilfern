@@ -105,6 +105,10 @@ const VARIANTS: &[(&str, &str)] = &[
         "{symbol, polygons, pin_name_positions?}: replace an embedded symbol's artwork",
     ),
     (
+        "SetLibrarySymbolGeometry",
+        "{symbol, pins, polygons, circles}: move pins and replace all outlines of an embedded symbol; redraw its wiring afterwards",
+    ),
+    (
         "SetLibraryPadApertures",
         "{package, footprint, pads}: set stop_mask and/or solder_paste MaskConfig by footprint pad UUID for all uses of this embedded footprint",
     ),

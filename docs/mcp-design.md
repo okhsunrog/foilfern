@@ -208,7 +208,7 @@ set and the OCR program path). It only searches `PATH`; nothing runs. When
 neither is available, `server_info` warns that new datasheets cannot be read.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `93`, including thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `94`, including whole-page schematic composition, thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -1012,6 +1012,10 @@ and explicit model availability. Source JSON and STEP snapshots are retained for
 offline replay. Unsupported geometry or incomplete mapping fails; an unavailable
 or invalid STEP gives a partial result unless `require_model` is true.
 
+EasyEDA stores lands in 10 mil units with three decimals. Since API 94 land
+positions, sizes and drills within 0.2 µm of a whole micrometer become that
+micrometer, so a 0.5 mm row keeps its pitch and a 0.6 mm slot its width.
+
 EasyEDA Standard polygon pads preserve the supplied contour relative
 to the pad origin. A fully contracted pad aperture contributes no paste.
 Separate paste polygons remain active. Multi-unit symbols with individual
@@ -1136,7 +1140,8 @@ devices and the `selected_device` UUID used for default placement),
 draws wires or net labels on the schematic), `disconnect` (pins),
 `net_rename`, `net_list` (nets with pins and pads), `netlist`,
 `schematic_add`, `schematic_list`, `schematic_get` (all items with
-coordinates), `net_class_set`, `schematic_tidy` (re-arrange a page by
+coordinates), `net_class_set`, `schematic_compose` (draw a page from its
+circuit in titled blocks), `schematic_tidy` (re-arrange a page by
 connectivity and redraw its nets).
 
 `component_list` returns the usual compact records by default.
@@ -1506,6 +1511,22 @@ too:
   net weights 1/(n-1), supply nets less) and draws all nets again with
   `ConnectNet` (shortest nets first, direct wires up to 38.1 mm); supply
   symbols end up next to a pin of their net. Deterministic.
+- `ComposeSchematic` (tool `schematic_compose`, API 94): replaces the
+  drawing of a page, keeping circuit, nets and boards. Nets are rails (by
+  name or `rails`), grounds or signals. Two-terminal parts are drawn on
+  lanes, horizontal wires from a pin of a larger part with pull-ups above,
+  loads below and series parts inline. Lanes are stacked in pin order and
+  joined by nested bends, so they never cross; a lane that needs a bend
+  over 22.86 mm is drawn apart and joined by its label, together with its
+  equals. Neighboring lanes hanging to one side keep the pin pitch. Rail
+  capacitors form a bank with common rails, or stay at the pins of a part
+  with up to eight pins. Tiles are packed per block, and blocks in rows of
+  columns in the proportions of the sheet frame. `arrange_pins` moves the
+  pins of plain rectangular symbols used by one component (rails on top,
+  grounds at the bottom, buses together) in the project's copy of the
+  symbol; connectors with numbered contacts keep their order. Pages with
+  buses are rejected. Without "LibrePCB Base" supplies become labels with a
+  warning. Deterministic.
 
 ## Resources
 
@@ -1709,6 +1730,9 @@ a whole-board request with no order override or with `regional`,
 `joint_escapes` or `deferred_repair`.
 Automatic comparison enables negotiation on bare boards. It may also
 select it on dense multilayer placements or for the two-layer retry above.
+Copper of finished nets (one piece reaching every land, such as a printed
+antenna with its feed) does not take a board out of the dense placement
+path; copper of a partly routed net does.
 Use `negotiated: false` to opt out. Explicit comparison
 trials and routing subsets keep the earlier manual default. A negotiated
 search charges 3 mm per via by default. An explicit `via_cost`, including

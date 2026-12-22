@@ -153,6 +153,27 @@ the next task merely because their last paragraph once said "next".
   move left off the board; `erc_run` and `design_review` report `clean`
   and the reason for a partial outcome; a path vertex on a pin names that
   pin; and the board guide no longer points at repository scripts.
+- **Schematic composition (2026-12-22, API 94):** `schematic_compose` draws
+  a page from its connections and functional blocks without coordinates; see
+  the [workflow](mcp-schematic-workflow.md#start-with-the-connections). A
+  blind review of a prototype with the same rules rated it 8.5 against 6.3
+  for the fourth autonomous run's page and 7.0 against 1.8 on a
+  95-symbol board. ESD arrays are still joined by labels rather than drawn
+  in line, and a sheet that is too small only gets a warning.
+- **Fifth autonomous run (2026-12-22, API 93):** 306 calls in 22 minutes;
+  LibrePCB 2.1.1 reopened the board with ERC 0 and DRC 0. It exposed a
+  panic in `auto_layout` when a part of one fixed symbol found no room
+  beside it and another fixed symbol was present, and the sheet frame
+  counted as an overlap with every part. Both are fixed. Open: an error
+  naming the part that blocks `pack_legend`, a tool for board text, and
+  progress output of `parts_acquire`.
+- **Rerouting a dense nRF52840 board (2026-12-22):** EasyEDA footprints
+  carried the rounding of their source units (0.250012 mm lands on a
+  0.499872/0.500126 mm pitch), which closed gaps that fit a trace exactly.
+  Lands within 0.2 µm of a whole micrometer are now that micrometer. A kept
+  printed antenna no longer disables the dense placement strategy. With
+  defaults 14 of 205 connections still stay open; a manual run closed all
+  with thinner necks, 0.56 mm vias and thermal vias placed first.
 - **Fourth autonomous run (2026-12-21, API 93):** the same board took about
   170 calls in 38 minutes; LibrePCB 2.1.1 reopened it with ERC 0 and DRC 0
   and nothing approved. The agent used `--patch` across processes and

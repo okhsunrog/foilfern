@@ -14,7 +14,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::error::{EntityKind, Error, Result};
-use super::mutation::{FootprintApertures, PadApertures, SymbolArtwork};
+use super::mutation::{
+    FootprintApertures, PadApertures, SymbolArtwork, SymbolGeometry, SymbolPinGeometry,
+};
 use crate::fileio::TransactionalDirectory;
 use crate::library::LibraryBaseElement;
 use crate::library::cmp::Component;
@@ -188,6 +190,29 @@ impl ProjectLibrary {
         Ok((previous, changed))
     }
 
+    /// Applies `geometry` and returns the previous one.
+    pub(crate) fn set_symbol_geometry(
+        &mut self,
+        geometry: SymbolGeometry,
+    ) -> Result<SymbolGeometry> {
+        let symbol = self
+            .symbols
+            .get_mut(&geometry.symbol)
+            .ok_or(Error::MissingLibrarySymbol(geometry.symbol))?;
+        for pin in geometry.pins.keys() {
+            symbol.pins().required_by_uuid(pin)?;
+        }
+        let fs = Arc::clone(symbol.directory().file_system());
+        let overlay = fs.snapshot_overlay();
+        let previous = swap_symbol_geometry(symbol, geometry);
+        if let Err(error) = symbol.save() {
+            swap_symbol_geometry(symbol, previous);
+            fs.restore_overlay(overlay);
+            return Err(error.into());
+        }
+        Ok(previous)
+    }
+
     pub(crate) fn add_package(&mut self, package: Package) -> Result<()> {
         add_element(&mut self.directory, &mut self.packages, package)
     }
@@ -297,6 +322,38 @@ fn apply_pad_apertures(package: &mut Package, patch: &FootprintApertures) {
             pad.set_solder_paste_config(config);
         }
     }
+}
+
+fn swap_symbol_geometry(symbol: &mut Symbol, geometry: SymbolGeometry) -> SymbolGeometry {
+    let mut previous = SymbolGeometry {
+        symbol: geometry.symbol,
+        pins: BTreeMap::new(),
+        polygons: std::mem::replace(symbol.polygons_mut(), geometry.polygons),
+        circles: std::mem::replace(symbol.circles_mut(), geometry.circles),
+    };
+    for pin in symbol.pins_mut().iter_mut() {
+        let Some(next) = geometry.pins.get(&pin.uuid()) else {
+            continue;
+        };
+        previous.pins.insert(
+            pin.uuid(),
+            SymbolPinGeometry {
+                position: pin.position(),
+                rotation: pin.rotation(),
+                length: pin.length(),
+                name_position: pin.name_position(),
+                name_rotation: pin.name_rotation(),
+                name_alignment: pin.name_alignment(),
+            },
+        );
+        pin.set_position(next.position);
+        pin.set_rotation(next.rotation);
+        pin.set_length(next.length);
+        pin.set_name_position(next.name_position);
+        pin.set_name_rotation(next.name_rotation);
+        pin.set_name_alignment(next.name_alignment);
+    }
+    previous
 }
 
 fn set_pin_name_positions(symbol: &mut Symbol, positions: &BTreeMap<Uuid, Point>) {
