@@ -10,6 +10,7 @@ mod import;
 mod local_calls;
 mod official;
 mod part;
+mod pours;
 mod routing;
 mod routing_candidates;
 mod stdio_e2e;

@@ -16,7 +16,10 @@ use crate::commands::{
 };
 use crate::{Command, Error, ProjectEditor, Result};
 
-use super::{CopperAddition, RoutingCandidateDetails, RoutingEditTrial, RoutingError, region};
+use super::{
+    CopperAddition, PlannedStitching, RoutingCandidateDetails, RoutingEditTrial, RoutingError,
+    region,
+};
 
 #[derive(Debug, Clone)]
 pub enum CopperEndpoint {
@@ -250,6 +253,8 @@ pub struct CopperPlan {
     pub pad_fanouts: Vec<PlannedPadFanout>,
     pub vias: Vec<AddVia>,
     pub traces: Vec<PlannedTrace>,
+    /// Joins the finished pours of these nets, after everything else.
+    pub stitching: Vec<PlannedStitching>,
 }
 
 pub(super) struct StagedCopper {
@@ -422,6 +427,7 @@ pub(super) fn finish_copper(
     counts: PlanCounts,
     added: StagedCopper,
     route: Option<Autoroute>,
+    stitching: Vec<PlannedStitching>,
     cancelled: impl Fn() -> bool,
 ) -> std::result::Result<RoutingCandidateDetails, RoutingError> {
     let route = if let Some(mut request) = route {
@@ -442,6 +448,13 @@ pub(super) fn finish_copper(
     } else {
         None
     };
+    let mut stitched = Vec::with_capacity(stitching.len());
+    for plan in stitching {
+        sandbox
+            .update_derived_data(|project| project.rebuild_planes(board, None))?
+            .map_err(Error::from_export)?;
+        stitched.push(plan.run(sandbox, board)?);
+    }
     Ok(RoutingCandidateDetails::Copper {
         copper: CopperAddition {
             base_candidate,
@@ -451,7 +464,8 @@ pub(super) fn finish_copper(
             pad_fanouts: counts.pad_fanouts,
             pad_apertures: counts.pad_apertures,
             planes: added.planes,
-            vias: added.vias.len(),
+            vias: added.vias.len() + stitched.iter().map(|s| s.vias).sum::<usize>(),
+            stitching: stitched,
             trace_segments: added.trace_segments,
         },
         route,

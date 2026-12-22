@@ -16,9 +16,10 @@ use foilfern_core::types::Uuid;
 use serde::Serialize;
 
 use crate::ProjectEditor;
+use crate::commands::autoroute::critical_returns;
 use crate::commands::{
-    Autoroute, AutorouteResult, ConnectLocalVia, EditRoutingGeometry, LocalViaConnection,
-    PlaneStitch, StitchPlaneIsland,
+    Autoroute, AutorouteResult, ConnectLocalVia, CriticalReturn, EditRoutingGeometry,
+    LocalViaConnection, PlaneStitch, StitchPlaneIsland,
 };
 use crate::routing_validation::{
     RoutingSnapshot, RoutingValidation, capture_routing_state, capture_routing_state_with_cancel,
@@ -33,6 +34,7 @@ mod refill;
 pub(crate) mod region;
 mod repair_search;
 mod staged;
+mod stitching;
 pub use comparison::{
     AutomaticRouting, RoutingComparison, RoutingComparisonJob, RoutingTrial, RoutingTrials,
     TracePreference,
@@ -55,6 +57,7 @@ pub use repair_search::{
     RepairSearchStatus,
 };
 pub use staged::StagedRoutingRequest;
+pub use stitching::{PlannedStitching, Stitching};
 
 /// Bounded session-local storage; callers explicitly discard unwanted candidates.
 pub const MAX_CANDIDATES: usize = 8;
@@ -98,6 +101,10 @@ pub struct RoutingCandidateInfo {
     /// Recomputed on the final, refilled copper, before freezing the patch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_path: Option<Box<crate::commands::ReturnPathReview>>,
+    /// Pour below the critical nets and pairs, if no return_path was asked
+    /// for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub critical_return: Vec<CriticalReturn>,
     #[serde(flatten)]
     pub details: RoutingCandidateDetails,
     pub mutation_count: usize,
@@ -164,6 +171,8 @@ pub struct CopperAddition {
     pub planes: Vec<PlaneFill>,
     pub vias: usize,
     pub trace_segments: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stitching: Vec<Stitching>,
 }
 
 /// Result of routing selected nets on the edited snapshot.
@@ -420,6 +429,8 @@ impl RoutingJob {
                     }
                     None => (None, Vec::new()),
                 };
+                let mut plan = plan;
+                let stitching = std::mem::take(&mut plan.stitching);
                 let plan_counts = copper::PlanCounts::from(&plan);
                 let mut added = plan.run(sandbox)?;
                 if !planes.is_empty() {
@@ -433,6 +444,7 @@ impl RoutingJob {
                     plan_counts,
                     added,
                     route.map(|request| *request),
+                    stitching,
                     || false,
                 )?
             }
@@ -572,7 +584,7 @@ impl RoutingSource {
             refill,
             ..
         } = self;
-        let return_path = match &details {
+        let request = match &details {
             RoutingCandidateDetails::Builtin { request, .. } => Some(request.as_ref()),
             RoutingCandidateDetails::Copper { route, .. }
             | RoutingCandidateDetails::Edit { route, .. } => route.as_ref().map(|r| &r.request),
@@ -581,14 +593,21 @@ impl RoutingSource {
             RoutingCandidateDetails::Repair { repair } => Some(&repair.route),
             RoutingCandidateDetails::LocalVia { .. }
             | RoutingCandidateDetails::PlaneStitch { .. } => None,
-        }
-        .and_then(|request| request.return_path.as_deref())
-        .map(|target| {
+        };
+        let (return_path, critical_return) = {
             let p = sandbox.project();
             let b = crate::commands::resolve_board(p, Some(board))?;
-            target.review(p, b).map(Box::new)
-        })
-        .transpose()?;
+            match request.and_then(|request| request.return_path.as_deref()) {
+                Some(target) => (Some(Box::new(target.review(p, b)?)), Vec::new()),
+                None => {
+                    let default = Autoroute::default();
+                    let request = request.unwrap_or(&default);
+                    let mut critical = request.critical_net_ids(p, board)?;
+                    critical.extend(request.pair_preferences.iter().flat_map(|pair| pair.nets));
+                    (None, critical_returns(p, b, &critical)?)
+                }
+            }
+        };
         let mut details = details;
         // The search reported air wires before planes were refilled.
         // Report the open connections of the copper actually frozen.
@@ -624,6 +643,7 @@ impl RoutingSource {
                 refill,
                 details,
                 return_path,
+                critical_return,
                 mutation_count: mutations.len(),
                 validation,
             },

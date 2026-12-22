@@ -149,6 +149,10 @@ pub struct ComparisonEntry {
     pub thermal_relief: Option<relief::Review>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_path: Option<crate::commands::ReturnPathSummary>,
+    /// Pour below the critical nets and pairs without a return_path request.
+    /// It does not change the ranking.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub critical_return: Vec<crate::commands::CriticalReturn>,
     /// Nets still open after the final plane fill, with sampled connections.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub open_connections: Vec<crate::routing_validation::RoutingRegression>,
@@ -518,6 +522,7 @@ impl RoutingComparisonJob {
                 thermal_relief,
                 candidate: info.candidate,
                 return_path: info.return_path.as_ref().map(|r| r.summary.clone()),
+                critical_return: info.critical_return.clone(),
                 pair_results: match &info.details {
                     RoutingCandidateDetails::Builtin { routing, .. } => {
                         routing.pair_results.clone()

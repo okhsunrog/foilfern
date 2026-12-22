@@ -6,8 +6,8 @@ use foilfern_core::project::{BoardId, PadApertures, Project};
 use foilfern_core::types::MaskConfig;
 use foilfern_editor::commands::{AddVia, Autoroute, NetRef};
 use foilfern_editor::routing_service::{
-    CopperEndpoint, CopperPlan, PlannedPadFanout, PlannedPlacement, PlannedPlane, PlannedTrace,
-    RoutingJob,
+    CopperEndpoint, CopperPlan, PlannedPadFanout, PlannedPlacement, PlannedPlane, PlannedStitching,
+    PlannedTrace, RoutingJob,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -16,6 +16,7 @@ use super::{RoutingEditRouteArgs, board_edit, candidate_id, routing_error, write
 use crate::error::{ToolError, ToolResult};
 use crate::resolve;
 use crate::session::Session;
+use crate::tools::output::SchematicRegion;
 use crate::tools::trace_path::{PadAddress, footprint_pad_id};
 use crate::units::{PointMm, angle, length};
 
@@ -56,9 +57,58 @@ pub struct RoutingCopperArgs {
     /// Moves and rotations of explicitly selected, unlocked board devices.
     #[serde(default)]
     pub placements: Vec<PlannedPlacementArg>,
+    /// Vias that join the pours of a net on all its layers, placed evenly in
+    /// the free copper after all other edits, e.g. [{"net":"GND"}].
+    #[serde(default)]
+    pub stitching: Vec<StitchingArg>,
     /// Continue builtin routing on the staged copper for these explicit target nets.
     pub route: Option<RoutingEditRouteArgs>,
     pub expected_revision: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StitchingArg {
+    /// Net with pours on two or more copper layers.
+    pub net: String,
+    /// No free place of the pours stays farther than this from a via or
+    /// plated pad of the net, in mm (default 5).
+    pub reach_mm: Option<f64>,
+    /// Drill and copper diameter in mm (default: the board's automatic via).
+    pub drill: Option<f64>,
+    pub size: Option<f64>,
+    /// Limit to a rectangle in board mm.
+    pub region: Option<SchematicRegion>,
+    /// Allow vias inside courtyards (default false). Mask openings, print
+    /// and other holes are always avoided.
+    #[serde(default)]
+    pub under_parts: bool,
+    /// Most vias to add (default 100, at most 400).
+    pub max_vias: Option<usize>,
+}
+
+impl StitchingArg {
+    fn plan(self, project: &Project) -> ToolResult<PlannedStitching> {
+        let limit = self.max_vias.unwrap_or(100);
+        if !(1..=400).contains(&limit) {
+            return Err(ToolError::invalid("max_vias must be 1-400."));
+        }
+        let dimension =
+            |value: Option<f64>, name| value.map(|v| board_edit::positive(v, name)).transpose();
+        let reach = self.reach_mm.unwrap_or(5.0);
+        if !(0.5..=100.0).contains(&reach) {
+            return Err(ToolError::invalid("reach_mm must be 0.5-100."));
+        }
+        Ok(PlannedStitching {
+            net: resolve::net(project, &self.net)?.0,
+            reach: board_edit::positive(reach, "reach_mm")?,
+            drill: dimension(self.drill, "drill")?,
+            size: dimension(self.size, "size")?,
+            area: self.region.map(SchematicRegion::points).transpose()?,
+            under_parts: self.under_parts,
+            limit,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -206,6 +256,7 @@ pub fn prepare_copper_job(session: &Session, args: RoutingCopperArgs) -> ToolRes
         && plan.remove_vias.is_empty()
         && plan.remove_traces.is_empty()
         && plan.placements.is_empty()
+        && plan.stitching.is_empty()
         && (base_candidate.is_none() || route.is_none())
     {
         return Err(ToolError::invalid(
@@ -458,6 +509,11 @@ impl RoutingCopperArgs {
                 pad_fanouts,
                 vias,
                 traces,
+                stitching: args
+                    .stitching
+                    .into_iter()
+                    .map(|s| s.plan(project))
+                    .collect::<ToolResult<_>>()?,
             },
             route,
         ))

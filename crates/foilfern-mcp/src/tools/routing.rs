@@ -8,7 +8,7 @@ use foilfern_core::project::{BoardId, Mutation, PlaneId, Project};
 use foilfern_core::types::{Point, Uuid};
 use foilfern_editor::ProjectEditor;
 use foilfern_editor::commands::{
-    Autoroute, ComponentRef, ConnectLocalVia, NetRef, PadNeckDown, RoutingOrder,
+    Autoroute, ComponentRef, ConnectLocalVia, CriticalReturn, NetRef, PadNeckDown, RoutingOrder,
     RoutingPairPreference, RuleAdjustment, StitchPlaneIsland,
 };
 use foilfern_editor::routing_service::{
@@ -972,6 +972,9 @@ pub fn finish_comparison(session: &mut Session, trials: RoutingTrials) -> ToolRe
                     .unwrap_or_else(|| "See candidates[].open_connections.".to_owned())
             ));
         }
+        if let Some(warning) = return_path_warning(&entry.critical_return) {
+            output = output.warn(warning);
+        }
     } else if comparison.automatic.is_some() {
         output = output
             .partial()
@@ -982,6 +985,23 @@ pub fn finish_comparison(session: &mut Session, trials: RoutingTrials) -> ToolRe
             .warn("No acceptable candidate without connectivity regressions.");
     }
     Ok(output)
+}
+
+/// Names critical nets whose return current has to leave their path. DRC does
+/// not see this.
+fn return_path_warning(nets: &[CriticalReturn]) -> Option<String> {
+    let exposed: Vec<String> = nets
+        .iter()
+        .filter(|net| net.is_exposed())
+        .map(ToString::to_string)
+        .collect();
+    let reference = &nets.first()?.reference_net;
+    (!exposed.is_empty()).then(|| {
+        format!(
+            "Interrupted return path: {}. Move the crossing copper or route again with return_path {{\"reference_net\":{reference:?},\"full_width\":true}}.",
+            exposed.join("; ")
+        )
+    })
 }
 
 /// Explains each board-wide dimension the router raised to a rule minimum.
@@ -1044,6 +1064,9 @@ fn open_connection_summary(
 
 fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<ToolOutput> {
     let mut out = ToolOutput::new(summary, info)?;
+    if let Some(warning) = return_path_warning(&info.critical_return) {
+        out = out.warn(warning);
+    }
     if let RoutingCandidateDetails::Builtin { routing, .. } = &info.details {
         for warning in rule_adjustment_warnings(&routing.rule_adjustments) {
             out = out.warn(warning);

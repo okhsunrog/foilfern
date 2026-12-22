@@ -10,11 +10,11 @@ use foilfern_mcp::tools::{board_edit, circuit, library, project, routing, schema
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-fn args<T: DeserializeOwned>(value: Value) -> T {
+pub(crate) fn args<T: DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).unwrap()
 }
 
-fn board_session(dir: &Path) -> Session {
+pub(crate) fn board_session(dir: &Path) -> Session {
     let mut session = Session::new();
     let ws =
         project::workspace_open(&mut session, args(json!({"path": dir.join("ws")})), true).unwrap();
@@ -61,7 +61,7 @@ fn edit_author(session: &mut Session) {
         .unwrap();
 }
 
-fn board_value(session: &Session) -> Value {
+pub(crate) fn board_value(session: &Session) -> Value {
     serde_json::to_value(session.project().unwrap().project().boards()).unwrap()
 }
 

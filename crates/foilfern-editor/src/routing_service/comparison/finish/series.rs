@@ -310,6 +310,7 @@ impl Layout<'_> {
             pad_fanouts: vec![],
             vias: vec![via],
             traces,
+            stitching: vec![],
         };
         Some(Proposal {
             plan,

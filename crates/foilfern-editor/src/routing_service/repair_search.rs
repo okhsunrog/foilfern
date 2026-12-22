@@ -879,6 +879,7 @@ impl RepairLaunch {
                 segment_widths: Vec::new(),
                 net: Some(NetRef::Id(net)),
             }],
+            stitching: Vec::new(),
         };
         let added = plan.run(editor)?;
         Ok(added.vias[0]) // The plan adds exactly one via.

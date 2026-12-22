@@ -55,8 +55,10 @@ mod hints;
 pub(crate) use hints::hints as placement_hints;
 pub use hints::{PlacementRole, RoutingPlacementHint};
 mod reference;
+pub(crate) use reference::critical_returns;
 pub use reference::{
-    ReturnGap, ReturnPathPreference, ReturnPathReview, ReturnPathSummary, ReturnTransition,
+    CriticalReturn, ReturnGap, ReturnPathPreference, ReturnPathReview, ReturnPathSummary,
+    ReturnTransition,
 };
 mod rules;
 pub use rules::RuleAdjustment;

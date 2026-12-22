@@ -8,7 +8,7 @@ use foilfern_autoroute::{ReferencePlane, ReturnPath};
 use foilfern_core::geometry::TraceAnchor;
 use foilfern_core::project::board::{Board, ReferenceSelection};
 use foilfern_core::project::{NetSignalId, Project};
-use foilfern_core::types::{Layer, Point, PositiveLength, Uuid};
+use foilfern_core::types::{Layer, Length, Point, PositiveLength, Uuid};
 
 use super::polygon_points;
 use crate::commands::resolve;
@@ -301,4 +301,155 @@ impl ReturnPathPreference {
         }
         Ok(output)
     }
+}
+
+/// How a critical net runs over the pour that carries its return current.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct CriticalReturn {
+    pub net: String,
+    pub reference_net: String,
+    /// Share of the length with the pour under the full trace width.
+    pub covered_percent: f64,
+    pub uncovered_mm: f64,
+    /// Nets whose traces open the pour under this net.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opened_by: Vec<String>,
+    /// Middle of the longest opening.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_mm: Option<(f64, f64)>,
+}
+
+impl CriticalReturn {
+    /// Worth a warning. Pads and escapes always expose some length.
+    pub fn is_exposed(&self) -> bool {
+        self.covered_percent < 80. && self.uncovered_mm >= 1.
+    }
+}
+
+impl std::fmt::Display for CriticalReturn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} has {} under {:.0}% of its length",
+            self.net, self.reference_net, self.covered_percent
+        )?;
+        if !self.opened_by.is_empty() {
+            write!(f, ", opened by {}", self.opened_by.join(", "))?;
+        }
+        if let Some((x, y)) = self.at_mm {
+            write!(f, " near ({x:.1}, {y:.1})")?;
+        }
+        Ok(())
+    }
+}
+
+fn distance_mm(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = dx * dx + dy * dy;
+    let t = if length > 0. {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length).clamp(0., 1.)
+    } else {
+        0.
+    };
+    libm::hypot(p.0 - a.0 - t * dx, p.1 - a.1 - t * dy)
+}
+
+/// Measures critical nets on the finished copper, whether or not the search
+/// was asked to care. The reference is the net with the most pours; a board
+/// without pours has none.
+pub(crate) fn critical_returns(
+    p: &Project,
+    b: &Board,
+    critical: &BTreeSet<NetSignalId>,
+) -> Result<Vec<CriticalReturn>> {
+    let mut pours: BTreeMap<NetSignalId, BTreeSet<Layer>> = BTreeMap::new();
+    for plane in b.planes().values() {
+        if let Some(net) = plane.net() {
+            pours.entry(net).or_default().insert(plane.layer());
+        }
+    }
+    let ground = |net: NetSignalId| {
+        resolve::net_name(p, Some(net))
+            .to_ascii_uppercase()
+            .contains("GND")
+    };
+    let Some((reference_net, reference_layers)) = pours
+        .into_iter()
+        .max_by_key(|(net, layers)| (layers.len(), ground(*net)))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut signal_nets = critical.clone();
+    signal_nets.remove(&reference_net);
+    if signal_nets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let review = ReturnPathPreference {
+        reference_net,
+        reference_layers,
+        signal_nets,
+        contact_radius: PositiveLength::new(Length::new(1_500_000))?,
+        full_width: true,
+        guide: Some(false),
+    }
+    .review(p, b)?;
+    // Foreign traces with room for their clearance and half a signal trace.
+    let mut others = Vec::new();
+    for segment in b.net_segments().values() {
+        if segment.net() == Some(reference_net) {
+            continue;
+        }
+        let name = resolve::net_name(p, segment.net());
+        for trace in segment.traces().values() {
+            let at = |anchor| b.anchor_position(segment, anchor, p.library(), p.circuit());
+            if let (Some(from), Some(to)) = (at(trace.p1()), at(trace.p2())) {
+                others.push((
+                    name.clone(),
+                    trace.layer(),
+                    from.to_mm(),
+                    to.to_mm(),
+                    trace.width().to_mm() / 2. + 0.45,
+                ));
+            }
+        }
+    }
+    let round = |value: f64, digits: f64| (value * digits).round() / digits;
+    let mut out = Vec::new();
+    for (net, summary) in &review.by_net {
+        if summary.total_nm == 0 {
+            continue;
+        }
+        let mut opened_by = BTreeSet::new();
+        let mut longest: Option<(f64, (f64, f64))> = None;
+        for gap in review.gaps.iter().filter(|gap| gap.net == *net) {
+            let (from, to) = (gap.from.to_mm(), gap.to.to_mm());
+            let length = libm::hypot(to.0 - from.0, to.1 - from.1);
+            if longest.is_none_or(|(known, _)| length > known) {
+                longest = Some((length, ((from.0 + to.0) / 2., (from.1 + to.1) / 2.)));
+            }
+            let steps = (length / 0.2).ceil().max(1.) as usize;
+            for (name, layer, a, b, reach) in &others {
+                if Some(*layer) == gap.reference
+                    && name != net
+                    && (0..=steps).any(|i| {
+                        let t = i as f64 / steps as f64;
+                        let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                        distance_mm(at, *a, *b) <= *reach
+                    })
+                {
+                    opened_by.insert(name.clone());
+                }
+            }
+        }
+        let share = 1. - summary.uncovered_nm as f64 / summary.total_nm as f64;
+        out.push(CriticalReturn {
+            net: net.clone(),
+            reference_net: review.reference_net.clone(),
+            covered_percent: round(share * 100., 10.),
+            uncovered_mm: round(summary.uncovered_nm as f64 / 1e6, 1000.),
+            opened_by: opened_by.into_iter().collect(),
+            at_mm: longest.map(|(_, (x, y))| (round(x, 1000.), round(y, 1000.))),
+        });
+    }
+    Ok(out)
 }
