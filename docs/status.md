@@ -160,6 +160,18 @@ the next task merely because their last paragraph once said "next".
   for the fourth autonomous run's page and 7.0 against 1.8 on a
   95-symbol board. ESD arrays are still joined by labels rather than drawn
   in line, and a sheet that is too small only gets a warning.
+- **Sixth autonomous run (2026-12-22, API 94):** 247 calls in 22 minutes
+  with 7 tool errors (run 5: 304 logged calls, 26 errors). LibrePCB 2.1.1
+  reopened the board with ERC 0 and no DRC errors; the agent approved 23
+  warnings about 0.12 mm library silkscreen. It found `schematic_compose`
+  from the catalog and drew the page with two calls, the second after
+  replacing a connector symbol; the schematic took 30 calls instead of 68.
+  The first automatic routing trial closed the board. Open: tools for page
+  notes and board text; `pack_legend` refusing a placement over an estimated
+  courtyard without naming the part; `schematic_compose` regrouping a symbol
+  whose pin names are hidden; a report, not yet reproduced, that a trace
+  from the centre of a doubled pad did not join it; and `design_apply`
+  accepting a preview with new text overlaps in a batch.
 - **Fifth autonomous run (2026-12-22, API 93):** 306 calls in 22 minutes;
   LibrePCB 2.1.1 reopened the board with ERC 0 and DRC 0. It exposed a
   panic in `auto_layout` when a part of one fixed symbol found no room
