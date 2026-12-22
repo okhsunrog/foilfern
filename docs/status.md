@@ -153,6 +153,16 @@ the next task merely because their last paragraph once said "next".
   move left off the board; `erc_run` and `design_review` report `clean`
   and the reason for a partial outcome; a path vertex on a pin names that
   pin; and the board guide no longer points at repository scripts.
+- **Texts and datasheets (2026-12-22, API 95):** `board_text_edit` and
+  `schematic_note_edit` write silkscreen labels and page notes;
+  `pack_legend` accepts parts without a courtyard and names the parts whose
+  names do not fit; `schematic_compose` leaves symbols with hidden pin names
+  alone; a planned trace that starts at a pad center joins the pad; and
+  `design_apply` reports new text overlaps or refuses them on request.
+  [Datasheets](mcp-design.md#api-74--project-datasheets) are now recognized
+  with `mistral_ocr` by default where it is installed, by page in documents
+  over 150 pages, and every recognized page is kept in a cache shared by all
+  workspaces, the CLI and the desktop app.
 - **Schematic composition (2026-12-22, API 94):** `schematic_compose` draws
   a page from its connections and functional blocks without coordinates; see
   the [workflow](mcp-schematic-workflow.md#start-with-the-connections). A
@@ -166,19 +176,14 @@ the next task merely because their last paragraph once said "next".
   warnings about 0.12 mm library silkscreen. It found `schematic_compose`
   from the catalog and drew the page with two calls, the second after
   replacing a connector symbol; the schematic took 30 calls instead of 68.
-  The first automatic routing trial closed the board. Open: tools for page
-  notes and board text; `pack_legend` refusing a placement over an estimated
-  courtyard without naming the part; `schematic_compose` regrouping a symbol
-  whose pin names are hidden; a report, not yet reproduced, that a trace
-  from the centre of a doubled pad did not join it; and `design_apply`
-  accepting a preview with new text overlaps in a batch.
+  The first automatic routing trial closed the board. Its five findings are
+  closed in API 95.
 - **Fifth autonomous run (2026-12-22, API 93):** 306 calls in 22 minutes;
   LibrePCB 2.1.1 reopened the board with ERC 0 and DRC 0. It exposed a
   panic in `auto_layout` when a part of one fixed symbol found no room
   beside it and another fixed symbol was present, and the sheet frame
-  counted as an overlap with every part. Both are fixed. Open: an error
-  naming the part that blocks `pack_legend`, a tool for board text, and
-  progress output of `parts_acquire`.
+  counted as an overlap with every part. Both are fixed. Open: progress
+  output of `parts_acquire`.
 - **Rerouting a dense nRF52840 board (2026-12-22):** EasyEDA footprints
   carried the rounding of their source units (0.250012 mm lands on a
   0.499872/0.500126 mm pitch), which closed gaps that fit a trace exactly.
@@ -246,8 +251,8 @@ the next task merely because their last paragraph once said "next".
   page PNGs. Both sync and batch acquisition reuse indexed pages and distinguish
   empty text layers from exhausted render budgets. Direct page previews
   use a verified PDF, including diagrams with no text. Queries withhold
-  changed figure previews. Paid OCR needs a separate
-  opt-in, an external CLI and an explicit host page budget.
+  changed figure previews. Paid OCR needs the external `mistral_ocr` and an
+  API key; since API 95 it is the recommended way to read a datasheet.
 - **Checked copper pours (2026-12-14, API 79)** —
   [Prepare planes alongside routing](mcp-design.md#check-a-plane-against-the-finished-copper).
   Optional pad lists require one continuous fragment even if other copper

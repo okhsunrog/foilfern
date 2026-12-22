@@ -206,9 +206,11 @@ datasheet text: `pdf_extraction` (`available`, the `pdftotext` and
 Poppler) and `ocr` (`available`, `max_pages`, whether `MISTRAL_API_KEY` is
 set and the OCR program path). It only searches `PATH`; nothing runs. When
 neither is available, `server_info` warns that new datasheets cannot be read.
+Since API 95 `docs_cache` is the datasheet cache shared by all workspaces, or
+`null` without one.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `94`, including whole-page schematic composition, thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `95`, including board text and page note editing, page-wise datasheet recognition with a shared cache, whole-page schematic composition, thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -500,6 +502,10 @@ The templates move pin names that sit on the lead axis away from the lead.
 Call `design_apply` with the latest preview ID in the same open project to
 apply the rendered patch in one undo group. An edit or save invalidates the
 preview, and applying an empty diff leaves the revision and history intact.
+Since API 95 the result counts `new_overlaps`, the text overlaps listed in the
+preview's `annotation_changes.introduced`, and warns about them. In a batch
+nobody looks at the preview in between: set `refuse_overlaps:true` there, and
+such a preview is refused and stays available.
 Use `design_discard` with that ID to release a completed preview while keeping
 the revision and undo history. A new completed preview replaces the previous
 one. `design_preview_cancel` acts on an active job UUID.
@@ -762,8 +768,11 @@ keep their original ink. `gap_mm` is a spacing preference for the boxes. Mask op
 curved edges, cutouts, other text and bodies are checked again with the
 native ink geometry. As with ordinary placement, inspect the preview to
 confirm that the selected labels are easy to associate with their pads.
-This bounded search may miss a feasible layout. A missing or unverified
-packed pose blocks apply. Inspect `initial_legend.texts`, adjust fixed centers
+This bounded search may miss a feasible layout. A name without a clear pose
+blocks apply, and the blocker lists the parts concerned. A footprint without a
+courtyard does not block by itself (API 95): its name is packed around an area
+estimated from the pads, and `estimated_courtyards.components` lists such parts
+for a look at the image. Inspect `initial_legend.texts`, adjust fixed centers
 or device placements, and preview again. Changed text, alignment and dimensions
 appear alongside the pose in the scoped edit.
 
@@ -1142,7 +1151,8 @@ draws wires or net labels on the schematic), `disconnect` (pins),
 `schematic_add`, `schematic_list`, `schematic_get` (all items with
 coordinates), `net_class_set`, `schematic_compose` (draw a page from its
 circuit in titled blocks), `schematic_tidy` (re-arrange a page by
-connectivity and redraw its nets).
+connectivity and redraw its nets), `schematic_note_edit` (add, change and
+remove page notes, named by UUID or exact text).
 
 `component_list` returns the usual compact records by default.
 `{"components":["R1","U3"],"include_details":true}` reads the same records as
@@ -1524,7 +1534,9 @@ too:
   columns in the proportions of the sheet frame. `arrange_pins` moves the
   pins of plain rectangular symbols used by one component (rails on top,
   grounds at the bottom, buses together) in the project's copy of the
-  symbol; connectors with numbered contacts keep their order. Crystals take
+  symbol; connectors with numbered contacts keep their order, and a symbol
+  with a connected pin whose name is hidden is left alone, since only the
+  place tells such pins apart. Crystals take
   their load capacitors before the part they clock. Last, text which still
   touches in the rendered page is moved like in `schematic_tidy`; what
   cannot be solved stays for the review. Pages with buses are rejected. Without "LibrePCB Base" supplies become labels with a
@@ -2112,8 +2124,10 @@ counts before and after, so a caller can tell whether the target net improved.
 
 `routing_copper_prepare` previews an explicit batch of planes, vias and trace paths.
 Give each new via a label and use `{"via":"label"}` as a trace endpoint;
-pad names, existing anchor UUIDs and coordinates also work. The whole batch
-is checked against the board as one candidate and applies in one undo step.
+pad names, existing anchor UUIDs and coordinates also work. A coordinate at
+the exact center of a pad, via or junction of the net joins it, as in
+`trace_add` (API 95; before, it made a separate junction on the pad). The whole
+batch is checked against the board as one candidate and applies in one undo step.
 Use `remove_traces` to replace selected existing traces by UUID in the
 same candidate. Use `remove_vias` to replace selected vias by UUID and list
 all their attached traces in `remove_traces`. The other copper keeps its
@@ -2966,6 +2980,19 @@ edit journals `DeviceTextsChanged {component,texts}` rather than `DeviceChanged`
 mixed device/property edits still use `DeviceChanged`. Scene consumers refresh
 the owning device's text without treating it as a moved device.
 
+`board_text_edit` (API 95) adds, changes and removes up to 256 board texts in
+one undo step. A new text needs `text` and `position` (its center unless
+`align` is given); the defaults are `top_legend`, 1 mm height and a 0.15 mm
+stroke, or the board's silkscreen minimum if that is larger. Bottom layers are
+mirrored. `change` takes targets from `board_legend_list`, including footprint
+texts; `remove` takes UUIDs of board texts only. Each printed text returns
+`check` with `clear`, `blocked_by` and the overlapped `courtyards`; texts that
+are not clear are applied and named in a warning.
+
+```json
+{"add":[{"text":"3V3","position":{"x":22,"y":15}},{"text":"GND","position":{"x":22,"y":5},"layer":"bot_legend"}]}
+```
+
 A board layout can contain `legend_placements` without device `placements`.
 Each entry contains a complete `target` from `board_legend_list` and `candidates`
 (an ordered list of `{position:{x,y}, rotation?}` in board mm). Up to 16 texts and
@@ -3796,22 +3823,33 @@ rows such as the following.
 | LMR36510ADDAR | [PDF](docs/datasheets/lmr36510/lmr36510.pdf) | [OCR](docs/ocr/lmr36510.md) | [TI](https://www.ti.com/lit/ds/symlink/lmr36510.pdf) |
 ```
 
-For a new part, give a stable ID and a direct public PDF URL. API 77 adds
-local extraction for documents containing selectable text.
+For a new part, give a stable ID and a direct public PDF URL. `ocr_missing`
+recognizes the pages with `mistral_ocr` as Markdown with separate images. It
+keeps tables, symbols and figures that a PDF text layer loses, so it is the
+normal way to read a datasheet.
 
 ```json
-{"documents":[{"id":"lmr36510","parts":["LMR36510ADDAR"],"url":"https://www.ti.com/lit/ds/symlink/lmr36510.pdf"}],"download_missing":true,"extract_missing":true,"details":true}
+{"documents":[{"id":"lmr36510","parts":["LMR36510ADDAR"],"url":"https://www.ti.com/lit/ds/symlink/lmr36510.pdf"}],"download_missing":true,"ocr_missing":true,"details":true}
 ```
 
-Omit `download_missing` for local files and workspace cache only. When the
-original and all indexed pages are present, this same request performs no
-PDF extraction, download or OCR. To handle scans, inspect the pending pages
-first. A **separate** request can send just the missing pages to paid OCR
-when the host permits uploads.
+Recognition is paid per page, so it happens once per page and PDF (API 95).
+Every recognized page goes to the user's cache by the PDF's SHA-256, and any
+project with the same PDF takes it from there. Documents up to 150 pages are
+recognized as a whole. In a larger one, such as a reference manual, the same
+request indexes only the text layer for searching. Find the pages with
+`docs_query`, then recognize just those:
 
 ```json
-{"documents":[{"id":"lmr36510"}],"ocr_missing":true,"max_ocr_pages":5}
+{"ocr_pages":{"rm0091":"512-530,540"}}
 ```
+
+`extract_missing` (API 77) uses only the text layer and page images through
+local Poppler, for hosts without OCR. Recognized pages replace the text layer
+later: `docs_query` prefers them and marks each hit with `source` `ocr` or
+`text_layer`.
+
+Omit `download_missing` for local files and caches only. When the original and
+all pages are present, the same request performs no download, extraction or OCR.
 
 - The default paths are `datasheets/<id>/<id>.pdf` and `ocr/<id>.md`.
   To bind a new orderable MPN, pass just `id` and `parts`. Omitted paths
@@ -3827,10 +3865,15 @@ when the host permits uploads.
   and numbered split manuals with corresponding PDFs in `ocr/chunks/`
   can be adopted. Check legacy pairings against the originals. The first
   index records the files as found and cannot prove their provenance.
-- Local files take precedence. An open workspace shares originals and
-  complete OCR by PDF checksum in `data/cache/datasheets/v1/` with lookup
-  keys for URLs and part names. Cache hits do not check for new online
-  revisions. Existing originals, text and figures are never overwritten.
+- Local files take precedence. The caches hold originals, complete page sets
+  and, since API 95, single recognized pages by PDF checksum, with lookup keys
+  for URLs and part names. The user's cache is `foilfern/datasheets/v1/` in
+  the user cache directory (`~/.cache` on Linux). `FOILFERN_DOCS_CACHE`
+  replaces the `foilfern` directory; an empty value disables this cache. The
+  `data/cache/datasheets/v1/` of an open workspace is read as well, and written
+  only without a user cache. `stats.restored_pages` counts recognized pages
+  that came from a cache. Cache hits do not check for new online revisions.
+  Existing originals, text and figures are never overwritten.
 - Both online options default to false. `download_missing` allows direct
   HTTPS downloads on port 443 (128 MiB maximum). A product page needs a
   direct PDF link. There is no general web search. Inspect `missing` for
@@ -3857,9 +3900,9 @@ when the host permits uploads.
   `stats.extract_deferred` counts documents with work left due to the local
   cap, including partially processed ones. Repeat local extraction while
   this count is positive and the call made progress. `stats.ocr_deferred`
-  counts documents affected by the OCR cap or a disabled host budget.
-  `stats.needs_ocr` counts documents with that final status. A partial
-  result alone is insufficient reason to retry or enable paid OCR.
+  counts documents affected by the OCR cap or a disabled host budget, and
+  `stats.text_layer_only` those over 150 pages with pages not yet recognized.
+  `stats.needs_ocr` counts documents with that final status.
 - `details[].missing_page_count` and `missing_pages` give the total and
   first 20 unindexed page numbers. `needs_ocr` means a completed local
   pass found no text for the remaining pages. An unchanged document will
@@ -3868,14 +3911,15 @@ when the host permits uploads.
   The two extraction flags are mutually exclusive. Missing executables,
   malformed output or blank pages never trigger an upload. A text layer
   containing only a page number can still count as nonblank.
-- `ocr_missing` requires the host to set a positive per-call
-  `FOILFERN_DOCS_OCR_MAX_PAGES` and supply `MISTRAL_API_KEY` to the process.
-  Only enable this for trusted projects and clients. The local
-  `mistral_ocr` CLI must support
-  `--pages`, `--images separate` and `--output`. Put it on PATH or set
-  `FOILFERN_MISTRAL_OCR` to its absolute path. It uploads selected pages to
-  the paid Mistral service. The request can reduce the cap. A new call gets
-  a fresh budget. Never put credentials in the project or tool arguments.
+- OCR is available when `mistral_ocr` is on PATH (or `FOILFERN_MISTRAL_OCR`
+  is its absolute path) and the process has `MISTRAL_API_KEY`. The program must
+  support `--pages`, `--images separate` and `--output`. It uploads the
+  selected pages to the paid Mistral service, so give the key only to servers
+  with trusted projects and clients. A call recognizes up to 300 pages;
+  `FOILFERN_DOCS_OCR_MAX_PAGES` changes this limit and `0` disables uploads.
+  `max_ocr_pages` can only lower it. When the budget is short, pages without
+  any text come first. A new call gets a fresh budget. Never put credentials
+  in the project or tool arguments.
 - Each OCR invocation selects up to 500 missing pages and publishes validated
   Markdown with separate `<stem>_images/` files. Later batches add
   `<id>-pages-<first>-<last>.md` without rewriting earlier pages. Missing
@@ -3883,10 +3927,12 @@ when the host permits uploads.
   Otherwise `missing_images` signals a manual repair, avoiding new charges
   for already transcribed pages.
 
-`parts_acquire` accepts `docs:"extract"` or `docs:"ensure"` and an optional
+`parts_acquire` accepts `docs:"ensure"` or `docs:"extract"` and an optional
 `docs_directory`. Both allow PDF downloads for the batch, including failed
-CAD rows. `extract` uses local Poppler and never requests paid OCR.
-`ensure` requests host-enabled OCR. `cache:"offline"` forbids downloads
+CAD rows. `ensure` is the usual choice: it recognizes the datasheets like
+`ocr_missing`, and falls back to the text layer with a warning on a host
+without OCR. `extract` uses local Poppler only and never requests paid OCR.
+`cache:"offline"` forbids downloads
 and paid OCR and still allows explicit local extraction. Supply a
 `datasheet_url` per row when there is no project binding, cached MPN or
 device/component PDF resource. See `result.docs` independently of CAD
@@ -3901,7 +3947,7 @@ or the PDF of another part that shares the footprint. A part that ends
 without any known URL is named in a warning asking for its `datasheet_url`.
 
 ```json
-{"parts":[{"mpn":"LMR36510ADDAR","datasheet_url":"https://www.ti.com/lit/ds/symlink/lmr36510.pdf"}],"docs":"extract"}
+{"parts":[{"mpn":"LMR36510ADDAR","datasheet_url":"https://www.ti.com/lit/ds/symlink/lmr36510.pdf"}],"docs":"ensure"}
 ```
 
 `docs_query` reads only local files. Exact part bindings take priority over

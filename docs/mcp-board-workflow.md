@@ -26,10 +26,11 @@ interfaces, component constraints, dimensions, layer count and fabrication
 rules. Ask for missing electrical requirements before making consequential
 choices. Derive pin functions and ratings from the part's datasheet;
 matching a library name is not evidence that the part fits the circuit.
-`server_info.host_tools.pdf_extraction` tells whether this host can turn
-downloaded datasheets into text for `docs_query` and `part_validate`; it
-needs Poppler (`pdftotext` and `pdftoppm`). Without it, say which pin facts
-were not checked against a datasheet.
+`server_info.host_tools` tells whether this host can turn downloaded
+datasheets into text for `docs_query` and `part_validate`: `ocr` recognizes
+them with `mistral_ocr` (use `parts_acquire` with `docs:"ensure"`), and
+`pdf_extraction` reads the text layer and page images with Poppler. Without
+both, say which pin facts were not checked against a datasheet.
 
 ## Start from a KiCad design
 

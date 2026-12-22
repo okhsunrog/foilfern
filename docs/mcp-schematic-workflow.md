@@ -151,13 +151,16 @@ The selected library must contain the required symbol variant and dependencies.
 A symbol-variant UUID identifies an entry inside its component. To read pin
 geometry with `library_element`, use that variant gate's symbol UUID.
 
-Use `parts_acquire` with `docs:"extract"` for exact parts and their
-datasheets together. This allows PDF downloads and local Poppler extraction.
-Use `cache:"offline"` to avoid downloads, or `docs:"ensure"` only when
-host-enabled paid OCR is intended. For an existing folder,
-run [`docs_sync`](mcp-design.md#api-74--project-datasheets) once. Inspect
-`missing` and incomplete documents. Repeat local extraction only when
-`stats.extract_deferred` and previous progress indicate more work.
+Use `parts_acquire` with `docs:"ensure"` for exact parts and their
+datasheets together. It downloads the PDFs and recognizes them with
+`mistral_ocr` as Markdown with images. New pages are paid; pages any project
+of the user has read come from the shared cache. `docs:"extract"` takes only the
+PDF text layer through local Poppler, and `cache:"offline"` avoids downloads
+and uploads. For an existing folder, run
+[`docs_sync`](mcp-design.md#api-74--project-datasheets) with `ocr_missing`
+once. Documents over 150 pages get their text layer: find the pages with
+`docs_query` and recognize them with `ocr_pages`. Inspect `missing` and
+incomplete documents.
 Use `docs_query` by part or phrase before selecting a package.
 For a drawing, use `render_pages:true` with the exact `document` and
 one to four PDF page numbers, even when those pages have no text.
