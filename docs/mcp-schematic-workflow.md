@@ -372,15 +372,16 @@ PNG attachments are under `response.content` with `type:"image"` and base64
 and open them for visual review.
 
 `call` returns one record with the same `index`, `tool` and `response` envelope.
-Revision history starts again with each CLI process; preview IDs and revision
-checks belong to that process.
+Revision numbers start again with each CLI process; preview IDs and revision
+checks belong to that process. The undo history of a saved project and its
+checkpoints stay, so `call undo` takes back a step of an earlier call.
 Read one tool schema with `foilfern-mcp tools design_preview`. Its catalog
 envelope contains the starting instructions and the selected tool.
 For independent calls, `batch calls.json --continue-on-error` runs later calls
 after a failure and retains a failing exit status.
 
-Replace the first call's arguments with your actual document. Preview IDs and
-undo history belong to that session. The `rc-lowpass` guide is an executable
+Replace the first call's arguments with your actual document. Preview IDs
+belong to that session. The `rc-lowpass` guide is an executable
 example document once its library parts are available. Save local edits before
 exiting so they persist when the process closes.
 

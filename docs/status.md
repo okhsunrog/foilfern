@@ -158,13 +158,24 @@ the next task merely because their last paragraph once said "next".
   DRC 0 and nothing approved. The schematic took one `schematic_compose`
   call; 143 datasheet pages were recognized and 18 came from the shared
   cache. `reference_coverage` found VBUS under USB D+, which DRC does not
-  see. Open: routing candidates do not report the return path of critical
-  nets unless asked; a refused placement gives only a DRC error count;
-  `library_install` downloads installed dependencies again; `USBLC6-2SC6`
-  is not found by MPN although C7519 carries it; no tool for ground
-  stitching; no named checkpoints between CLI sessions; imported 3D models
-  are not checked against their pads (C7519 sits 1.3 mm off) and parts
-  without a model are not listed.
+  see. The seven findings of the run are closed in API 96:
+  - `project_save` keeps the undo history in `.foilfern/`, so undo works
+    across command-line calls; `checkpoint_create` and `checkpoint_restore`
+    name and restore states.
+  - Every routing candidate reports the return path of critical nets and
+    warns about openings, with the net that causes them and the place.
+  - A refused placement names the DRC errors, parts and positions.
+  - `stitching` in `routing_copper_prepare` joins ground pours with evenly
+    spread vias. On the board of this run one call places 23.
+  - The import moves 3D models which stand beside their pads. Of 32 parts of
+    earlier boards two were wrong: C7519 by 1.3 mm and C160404 by 1.5 mm.
+    `board_assembly_review` lists such models and parts without one;
+    `library_edit_preview` corrects them, also in the open project.
+  - `library_install` skips libraries which are up to date.
+  - `USBLC6-2SC6` is found by MPN through a second index, and `manufacturer`
+    selects among makers of one part number.
+  STEP files which color single edges, such as the THT LEDs of the LibrePCB
+  libraries, were refused as a whole and now load.
   [`spikes/film`](../spikes/film/README.md) turns the recorded states of
   this run into a video.
 - **Texts and datasheets (2026-12-22, API 95):** `board_text_edit` and

@@ -210,7 +210,7 @@ Since API 95 `docs_cache` is the datasheet cache shared by all workspaces, or
 `null` without one.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `95`, including board text and page note editing, page-wise datasheet recognition with a shared cache, whole-page schematic composition, thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `96`, including undo history and named checkpoints across processes, ground stitching, return path warnings for critical nets, 3D model placement checks, library edits in the open project, board text and page note editing, page-wise datasheet recognition with a shared cache, whole-page schematic composition, thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -238,7 +238,24 @@ Session / project:
 `server_info`, `workspace_open`, `workspace_create`, `project_create`,
 `project_open`, `project_save`, `project_close`, `project_summary`
 (metadata, pages, boards, counts, revision, unsaved changes), `undo`, `redo`,
-`history`.
+`history`, `checkpoint_create`, `checkpoint_restore`, `checkpoint_remove`.
+
+#### Undo history and checkpoints on disk (API 96)
+
+`project_save` writes the undo history next to the project, so `undo` and
+`redo` go on in the next server session or command-line call. The files are in
+`.foilfern/` in the project directory, which has its own `.gitignore`. LibrePCB
+ignores the directory. The history keeps the last 200 steps, at most 64 MB.
+Changes which are not saved are not in it. When another program changed the
+project files in between, the history no longer fits. It is then dropped, and
+`project_open` says so.
+
+`checkpoint_create {"name":"before-routing","note":"placement checked"}` keeps
+the current state, saved or not, under a name. It is on disk at once and does
+not depend on the undo history. `checkpoint_restore {"name":"before-routing"}`
+returns to it as one undo step, and that step can be undone. `history` lists
+the checkpoints. `replace:true` overwrites a name, `checkpoint_remove` forgets
+one. Use them instead of copies of the project directory to compare variants.
 
 ### Declarative schematic updates
 
@@ -999,6 +1016,9 @@ produces `outcome:partial`, including an all-failed batch. Successful native fil
 are retained and rescanned. A downloaded library can be listed under `installed`
 while its request is partial because a dependency failed; the dependency report
 must be checked before using it. A failed list fetch remains a tool error.
+Since API 96 a requested library or dependency whose installed copy came from
+the same source is reported under `up_to_date` instead of downloaded again.
+The sources are kept in `data/cache/library-downloads.json` of the workspace.
 
 `library_element` accepts one `uuid` or 1–64 distinct `uuids`. Use the latter
 for an ordered snapshot, e.g. `{"kind":"device","uuids":["<id1>","<id2>"]}`.
@@ -1069,6 +1089,21 @@ four elements and (when needed) containing library in one filesystem transaction
 MPN resolution uses the tscircuit JLC index, retains its source snapshot, refuses
 fuzzy/ambiguous/possibly truncated results, and independently checks the MPN in
 the authoritative CAD source. Candidate LCSC IDs are reported on ambiguity.
+Since API 96 a part missing from that index is looked up in the product search
+of EasyEDA as well. Several makers often sell one part number: candidates name
+`manufacturer` and stock, and the argument `manufacturer` (also in rows of
+`parts_acquire`) selects one of them.
+
+Since API 96 the import checks whether the 3D model stands on the pads. The
+supplier's position stays while every pad has a lead or the body above it.
+Otherwise three other readings are tried: the center of the model at that
+position, and the origin or the center of the model at the footprint origin. If
+one of them covers more pads, the model moves there and a warning gives both
+counts. Rotation and height never change. `model.placement` reports `pads`,
+`pads_with_model` and `moved_from_supplier_position`. For a part imported
+earlier it holds the `library_edit_preview` arguments which correct it. This
+finds models beside their pads. It does not prove the right orientation or
+size, so `model.alignment_verified` stays false.
 `dry_run:true` converts and returns symbol/footprint PNGs and mappings without
 installing native elements; verified cache snapshots are retained. Its `install`
 object is a ready `part_import` request using offline snapshots and
@@ -1312,6 +1347,13 @@ change. The review does not gate apply.
   contact flags. `introduced` compares legend and opening IDs on that layer.
   Incomplete comparisons omit deltas. Contact counts alone cannot determine
   whether assembly requires filled or capped vias.
+- `models` (API 96) checks the 3D models of all mounted parts. `missing` lists
+  parts without one, which 3D views and STEP exports show as bare pads.
+  `off_pads` lists models which leave pads free, with `pads`,
+  `pads_with_model` and, where a better position is known, the
+  `library_edit_preview` arguments which correct library and project.
+  `unreadable` lists files the STEP reader refuses. Test points and bare
+  copper are not counted.
 - `offset` and `limit` (1–200, default 32) page each list independently.
   Each list has a count, items and a nullable next offset. The review caps
   stored contacts and legend pairs at 4096 each. Truncation makes the
@@ -1971,6 +2013,15 @@ are geometric results. Impedance and electrical delay remain unmeasured.
 
 #### Prefer a continuous reference under selected signals
 
+Every candidate measures its critical nets on the finished copper, also when
+`return_path` was not requested (API 96). The reference is the net with the
+most pours. `critical_return` gives per net the share of its length over that
+pour, the nets whose traces open the pour and the middle of the longest
+opening. Below 80 % and with at least 1 mm open the tool warns, e.g.
+`Interrupted return path: USB_DP has GND under 55% of its length, opened by
+VBUS near (9.7, 11.9)`. DRC does not see this. The report does not rank or
+reject candidates.
+
 On `routing_prepare` or `routing_compare.options` specify the reference
 net and either signal names or critical nets and pair preferences.
 
@@ -2267,6 +2318,28 @@ for a miss. Fragment numbers are local to one fill. A continuation rechecks
 the inherited planes and lists them first. The check is scoped to the
 candidate. Later independent edits can change the fill. Inspect necks,
 current paths, solder-mask openings and stencil data separately.
+
+#### Stitch the pours of a net
+
+API 96 accepts `stitching` in `routing_copper_prepare`. It joins the pours of a
+net on all their layers with vias, after all other edits of the request.
+
+```json
+{"stitching": [{"net": "GND", "reach_mm": 5}]}
+```
+
+Vias go only where the pours of all these layers have copper, so none splits a
+pour or ends in a gap. One via after the other takes the free place farthest
+from the next via or plated pad of the net, until no free place is farther than
+`reach_mm` (default 5). A second identical request adds nothing. Vias avoid
+courtyards unless `under_parts` is set, and always mask openings, print and
+holes. `drill` and `size` replace the automatic via of the board, `region`
+limits the area and `max_vias` the number (default 100, at most 400).
+
+`copper.stitching` reports layers, `vias`, `positions_mm` and the largest
+distance before and after. `limited:true` means that `max_vias` stopped it.
+The candidate gets the usual DRC and connectivity checks. Use
+`plane_stitch_prepare` instead to connect one certain island.
 
 #### Adjust SMT apertures alongside a pour
 
@@ -4048,17 +4121,28 @@ shape with illustrative pad-local dimensions, in mm:
 Only local workspace devices with a component and package in that same
 library are editable. Inspect `changes` and `affected_devices`. Existing
 project copies remain unchanged, including those of the open project
-(`embedded_copy_unchanged`). Apply the exact returned `apply` object with
-`library_edit_apply`. It includes a digest of the request, library path,
-native files and sharing context, checked again under write locks.
-No changes means no apply object. Applying saves both elements in one
-library transaction outside project undo. Library edits remain visible
-on subsequent supplier replay. For embedded copies use the desktop
-project library updater separately. Close the project before using
+(`embedded_copy_unchanged`), unless `update_project` is set. Apply the exact
+returned `apply` object with `library_edit_apply`. It includes a digest of the
+request, library path, native files and sharing context, checked again under
+write locks. No changes means no apply object. Applying saves both elements in
+one library transaction outside project undo. Library edits remain visible
+on subsequent supplier replay. Close the project before using
 `library_element` to inspect the workspace if a project copy shadows it.
 
+With `update_project:true` (API 96) the edited element also replaces its copy
+in the open project, as one undo step. The whole element is replaced, so the
+project gets every other library change of it too. A preview is bound to the
+project revision. Without any other edit, component and package of the device
+are taken over as they are in the library. If the project does not load with
+the new element, it keeps the old one and the result is partial.
+
+`model` (API 96) moves the 3D model of a footprint. `{"on_pads":true}` runs the
+check of the import on the stored position. `position` and `rotation` set
+single axes, e.g. `{"position":{"x":0,"y":-1.2}}`. The change lists how many
+pads have the model above them before and after.
+
 Use exact signal names and unique package pad numbers. Multiple footprints
-require `footprint` UUID for pad edits. Sizes precede rotation. Positions
+require `footprint` UUID for pad and model edits. Sizes precede rotation. Positions
 are in the footprint frame. Only standard non-custom SMT pad geometries
 are supported. `corner_radius_ratio` is in [0,1]. Roles use native tokens
 `passive`, `power`, `input`, `output`, `inout`, `opendrain`. Imported

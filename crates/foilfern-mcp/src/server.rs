@@ -79,7 +79,8 @@ board_set_outline (width/height mm) -> design_preview (board_layout.placements w
 design_apply -> board_get and render -> \
 routing_prepare, routing_compare or routing_staged_prepare -> routing_preview -> routing_apply \
 (reviewed builtin; autoroute is direct) -> \
-plane_add (net \"GND\", bottom) -> drc_run -> export_fabrication / jobs_run -> project_save.\n\
+plane_add (net \"GND\", bottom) -> routing_copper_prepare (stitching joins ground pours) -> drc_run -> \
+board_assembly_review -> export_fabrication / jobs_run -> project_save.\n\
 Use parts_acquire for exact batches. For datasheets, use docs_sync once, then docs_query locally by part and PDF page. \
 If no device exists, use part_create_preview and part_create_apply for ball grids or explicit land patterns. \
 Extract the selected variant and pin map from the original. Use part_validate to compare and replay that evidence after edits. \
@@ -600,7 +601,7 @@ impl FoilfernMcp {
     #[tool(
         description = "Install official libraries from api.librepcb.org into the workspace \
                        (with dependencies) and rescan; without names, list the available \
-                       libraries. Named requests settle independently; partial results retain \
+                       libraries. Libraries that are up to date are not downloaded again. Named requests settle independently; partial results retain \
                        successful installations and report per-request and dependency failures. \
                        Falls back to a git clone of the library repository if the \
                        ZIP download fails (result: method zip|git)."
@@ -657,7 +658,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Import an exact LCSC ID (e.g. C8734) or unique exact MPN into a local workspace library: symbol, signal/pad mapping, footprint, MPN/manufacturer/LCSC and referenced STEP model. Returns device/component details and add_component arguments usable directly with component_add (optional designator/position). Exact native purchasing identity is selected without a design document. Ambiguous MPNs fail with candidate LCSC IDs; source MPN is independently checked. Snapshots support offline replay; existing native elements are preserved. Missing/invalid models produce an explicit partial result unless require_model=true."
+        description = "Import an exact LCSC ID (e.g. C8734) or unique exact MPN into a local workspace library: symbol, signal/pad mapping, footprint, MPN/manufacturer/LCSC and referenced STEP model. Returns device/component details and add_component arguments usable directly with component_add (optional designator/position). Exact native purchasing identity is selected without a design document. Ambiguous MPNs fail with candidate LCSC IDs, makers and stock; manufacturer narrows them down. Source MPN is independently checked. Snapshots support offline replay; existing native elements are preserved. Missing/invalid models produce an explicit partial result unless require_model=true. A 3D model beside its pads is moved onto them with a warning (result.model.placement)."
     )]
     async fn part_import(
         &self,
@@ -678,7 +679,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Acquire 1–64 exact parts (mpn, lcsc, official kicad Library:Symbol or installed native device). Parallel preparation, ordered independent installs. Repeated identifiers share work. Supply designators to get design_preview.add_components. Inspect row outcomes, warnings and orderable_part. Unresolved MPNs can include candidate package variants for review only. Partial results retain successful rows. Set docs=ensure to get their datasheets as recognized Markdown with images (cached per page, new pages are paid OCR), or docs=extract for the PDF text layer only. Both include unresolved rows and allow downloads unless offline. No circuit edits."
+        description = "Acquire 1–64 exact parts (mpn with optional manufacturer, lcsc, official kicad Library:Symbol or installed native device). Parallel preparation, ordered independent installs. Repeated identifiers share work. Supply designators to get design_preview.add_components. Inspect row outcomes, warnings and orderable_part. Unresolved MPNs can include candidate package variants for review only. Partial results retain successful rows. Set docs=ensure to get their datasheets as recognized Markdown with images (cached per page, new pages are paid OCR), or docs=extract for the PDF text layer only. Both include unresolved rows and allow downloads unless offline. No circuit edits."
     )]
     async fn parts_acquire(
         &self,
@@ -783,7 +784,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Preview signal roles/required flags and SMT footprint pad edits on a local workspace device UUID before placing it. Units mm, degrees, pad-local sizes. Lists shared devices and embedded copies. Does not edit existing projects. Pass result.apply unchanged to library_edit_apply after review."
+        description = "Preview signal roles/required flags, SMT footprint pad edits and the 3D model position on a local workspace device UUID. model {\"on_pads\":true} moves a model that stands beside its pads. Units mm, degrees, pad-local sizes. Lists shared devices and embedded copies. update_project:true also replaces the copy in the open project. Pass result.apply unchanged to library_edit_apply after review."
     )]
     async fn library_edit_preview(
         &self,
@@ -794,7 +795,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Apply reviewed library_edit_preview result.apply to the same local library. Rechecks the digest and writes component and package together. Affects shared library elements, not existing project copies. No project undo."
+        description = "Apply reviewed library_edit_preview result.apply to the same local library. Rechecks the digest and writes component and package together. Affects shared library elements. The open project changes only with update_project, as one undo step; the library itself has no undo."
     )]
     async fn library_edit_apply(
         &self,
@@ -1065,7 +1066,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Review both board faces for via drills intersecting pad lands, mask or stencil openings and for legend ink clipped by mask openings. Optionally compare a retained routing candidate without applying it. Reports contact locations separately from DRC."
+        description = "Review both board faces for via drills intersecting pad lands, mask or stencil openings and for legend ink clipped by mask openings. Also lists parts without a 3D model and models beside their pads, with the correcting call. Optionally compare a retained routing candidate without applying it. Reports contact locations separately from DRC."
     )]
     async fn board_assembly_review(
         &self,
@@ -1375,7 +1376,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Prepare planes, traces, through vias, pad_fanouts and embedded pad_apertures as a checked routing candidate. Set require_pads on a plane to check that pad centers share one filled fragment. Escape SMT pads through centered or offset vias. Confirm via-in-pad fabrication separately. Optionally replace traces by UUID and continue builtin routing for selected nets. Traces can refer to new vias by label. Dimensions in mm. Review with routing_preview and apply in one undo step with routing_apply."
+        description = "Prepare planes, traces, through vias, pad_fanouts and embedded pad_apertures as a checked routing candidate. Set require_pads on a plane to check that pad centers share one filled fragment. Escape SMT pads through centered or offset vias. Confirm via-in-pad fabrication separately. stitching joins the pours of a net on all layers with evenly spread vias, e.g. [{\"net\":\"GND\"}]. Optionally replace traces by UUID and continue builtin routing for selected nets. Traces can refer to new vias by label. Dimensions in mm. Review with routing_preview and apply in one undo step with routing_apply."
     )]
     async fn routing_copper_prepare(
         &self,

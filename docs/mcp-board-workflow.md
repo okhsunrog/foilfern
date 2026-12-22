@@ -286,6 +286,11 @@ areas at the site before and after, plus full DRC and connectivity checks.
 Use `routing_preview` to inspect the exact copper edits and `routing_apply`
 to commit an acceptable candidate as a single undo step.
 
+To join ground pours all over the board, call `routing_copper_prepare` with
+`{"stitching":[{"net":"GND"}]}` after routing. It spreads vias evenly over the
+copper all pours share. `reach_mm` sets how far a free place may be from the
+next connection.
+
 Leave unused islands discarded. Use a stitch when the recovered copper
 serves a specific connection or return path. Inspect both layers around a
 critical signal before and after the edit. The stitch check confirms the
@@ -519,7 +524,9 @@ in mm, using the same net-class and board rules as DRC. The `drill` and
 
 ## Save and deliver
 
-After the final edits, rerun ERC, DRC and `unrouted`. Export fabrication
+After the final edits, rerun ERC, DRC and `unrouted`. `board_assembly_review`
+adds what DRC does not check: vias in lands, print cut by mask openings, parts
+without a 3D model and models beside their pads. Export fabrication
 files with `export_fabrication`, plus `export_bom` and `export_pick_place`
 when needed. `jobs_list` and `jobs_run` run configured output jobs, including
 graphics and STEP. Check the returned files and warnings; an absent job is
@@ -547,6 +554,10 @@ Pass the most recently observed project `revision` as `expected_revision`
 on writes when working alongside the user. On `stale_revision`, re-read
 the affected entities and revise the operation before retrying. Do not
 blindly repeat a write after a lost connection: inspect current state first.
-Use `history`, `undo` and `redo` to recover whole tool steps. Prefer the
+Use `history`, `undo` and `redo` to recover whole tool steps. They also work
+in a later session or command-line call, as `project_save` keeps the history.
+Call `checkpoint_create` before you try variants, such as before routing, and
+`checkpoint_restore` to return. Do not copy the project directory for that.
+Prefer the
 intent tools over `mutation_apply`; use `mutation_schema` before the raw
 mutation escape hatch (its length fields use integer nanometers).
