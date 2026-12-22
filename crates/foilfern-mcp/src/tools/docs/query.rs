@@ -1,7 +1,7 @@
 //! Page-level local search. No downloads, OCR calls or project writes.
 use super::{
-    Deserialize, Index, JsonSchema, Path, ToolError, ToolOutput, ToolResult, catalog, conflict,
-    json, store,
+    BTreeSet, Deserialize, Index, JsonSchema, Path, ToolError, ToolOutput, ToolResult, catalog,
+    conflict, json, store,
 };
 
 /// Search indexed Markdown and optionally read linked illustrations.
@@ -198,9 +198,19 @@ pub fn run(root: &Path, args: Query) -> ToolResult<ToolOutput> {
         if entry.status != "ready" {
             warnings.push(format!("{id}: {}", entry.status));
         }
+        // A recognized page replaces the text layer of the same page.
+        let mut recognized = BTreeSet::new();
+        for (file, md) in &files {
+            if !catalog::is_text_layer(md) {
+                recognized.extend(catalog::pages(md, file.offset)?.iter().map(|p| p.number));
+            }
+        }
         for (file, md) in files {
+            let layer = catalog::is_text_layer(&md);
             for page in catalog::pages(&md, file.offset)? {
-                if !args.pages.is_empty() && !args.pages.contains(&page.number) {
+                if (!args.pages.is_empty() && !args.pages.contains(&page.number))
+                    || (layer && recognized.contains(&page.number))
+                {
                     continue;
                 }
                 let lower = page.text.to_lowercase();
@@ -214,7 +224,9 @@ pub fn run(root: &Path, args: Query) -> ToolResult<ToolOutput> {
                 total += 1;
                 let rank = (std::cmp::Reverse(score), id, page.number);
                 if results.len() == limit
-                    && results.last().is_some_and(|(key, _, _, _, _)| *key <= rank)
+                    && results
+                        .last()
+                        .is_some_and(|(key, _, _, _, _, _)| *key <= rank)
                 {
                     continue;
                 }
@@ -236,6 +248,7 @@ pub fn run(root: &Path, args: Query) -> ToolResult<ToolOutput> {
                     entry,
                     snippet.to_owned(),
                     catalog::images(&file.markdown, page.text)?,
+                    layer,
                 ));
                 results.sort_by_key(|r| r.0);
                 results.truncate(limit);
@@ -245,8 +258,8 @@ pub fn run(root: &Path, args: Query) -> ToolResult<ToolOutput> {
 
     let mut hits = Vec::new();
     let mut images = Vec::new();
-    let mut checked = std::collections::BTreeSet::new();
-    for ((_, id, page), file, entry, text, paths) in results {
+    let mut checked = BTreeSet::new();
+    for ((_, id, page), file, entry, text, paths, layer) in results {
         if checked.insert(id) {
             verified_pdf(root, entry)?;
         }
@@ -267,6 +280,7 @@ pub fn run(root: &Path, args: Query) -> ToolResult<ToolOutput> {
         }
         hits.push(
             json!({"id":id,"page":page,"pdf":entry.source.pdf(),"sha256":entry.sha256,"revision":entry.source.revision,
+            "source":if layer { "text_layer" } else { "ocr" },
             "ocr":file.markdown,"text":text.trim(),"images":paths,"previews":previews}),
         );
     }

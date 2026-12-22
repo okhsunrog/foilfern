@@ -45,6 +45,7 @@ use foilfern_i18n::tr;
 use foilfern_mcp::transport::{self, HttpServerHandle};
 use foilfern_mcp::{
     ChangeNotice, HostDecision, McpHost, McpState, ProjectCreateRequest, SharedProject,
+    user_docs_cache,
 };
 use slint::ComponentHandle;
 
@@ -241,6 +242,7 @@ impl State {
             workspace: Arc::clone(&self.workspace),
         });
         let state = McpState::new(host);
+        state.set_docs_cache(user_docs_cache());
         state.set_workspace(Some(Arc::clone(&self.workspace)));
         state.set_project(self.active_project().map(|p| Arc::clone(p.shared())));
         let handle = transport::start_http(state.clone(), addr, runtime.handle())

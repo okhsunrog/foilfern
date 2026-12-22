@@ -78,7 +78,7 @@ plane_add (net \"GND\", bottom) -> drc_run -> export_fabrication / jobs_run -> p
 Use parts_acquire for exact batches. For datasheets, use docs_sync once, then docs_query locally by part and PDF page. \
 If no device exists, use part_create_preview and part_create_apply for ball grids or explicit land patterns. \
 Extract the selected variant and pin map from the original. Use part_validate to compare and replay that evidence after edits. \
-Use docs_sync with extract_missing or parts_acquire with docs=extract for local text layers and page images. parts_acquire with docs=ensure can download PDFs and run host-enabled paid OCR. Use cache=offline for local reuse only.\n\
+Read datasheets with parts_acquire docs=ensure: it downloads the PDFs and recognizes them with mistral_ocr as Markdown with images, reusing pages the user's cache already has. Documents over 150 pages get only their text layer; find pages with docs_query, then recognize them with docs_sync ocr_pages. docs=extract is the text layer alone. Use cache=offline for local reuse only.\n\
 With existing pours, use routing_staged_prepare with explicit ordinary nets to check each batch before keeping it.\n\
 Use device_place for a single device. Choose and check the placement of each functional group before routing.\n\
 For local device moves, use routing_placement_start for an allowed region, poll routing_placement_status, then review the checked patch.\n\
@@ -635,7 +635,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Acquire 1–64 exact parts (mpn, lcsc, official kicad Library:Symbol or installed native device). Parallel preparation, ordered independent installs. Repeated identifiers share work. Supply designators to get design_preview.add_components. Inspect row outcomes, warnings and orderable_part. Unresolved MPNs can include candidate package variants for review only. Partial results retain successful rows. Optional docs=extract uses local PDF text and images. docs=ensure allows host-enabled Mistral OCR unless offline. Both include unresolved rows and allow downloads unless offline. No circuit edits."
+        description = "Acquire 1–64 exact parts (mpn, lcsc, official kicad Library:Symbol or installed native device). Parallel preparation, ordered independent installs. Repeated identifiers share work. Supply designators to get design_preview.add_components. Inspect row outcomes, warnings and orderable_part. Unresolved MPNs can include candidate package variants for review only. Partial results retain successful rows. Set docs=ensure to get their datasheets as recognized Markdown with images (cached per page, new pages are paid OCR), or docs=extract for the PDF text layer only. Both include unresolved rows and allow downloads unless offline. No circuit edits."
     )]
     async fn parts_acquire(
         &self,
@@ -687,7 +687,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Maintain project docs/index.json, PDF originals and page-numbered OCR with separate images. Reuse local files and workspace cache. Supply a Markdown catalog or exact documents for a selected subset. download_missing opts into public HTTPS downloads. extract_missing uses local Poppler for embedded text and PNGs. Alternatively ocr_missing sends missing pages to Mistral only when the host enables an OCR budget. No deletions."
+        description = "Maintain project docs/index.json, PDF originals and page-numbered OCR with separate images. Reuse local files and the user's cache, which holds every page recognized in any project. Supply a Markdown catalog or exact documents for a selected subset. download_missing opts into public HTTPS downloads. ocr_missing recognizes whole documents up to 150 pages with mistral_ocr (paid per new page) and indexes the text layer of larger ones; ocr_pages recognizes chosen pages, e.g. {\"rm0091\":\"512-530\"}. extract_missing uses only the text layer and page images through local Poppler. No deletions."
     )]
     async fn docs_sync(
         &self,

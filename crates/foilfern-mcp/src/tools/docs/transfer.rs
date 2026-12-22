@@ -3,6 +3,8 @@
 use super::{ErrorKind, ToolError, ToolResult, io, store};
 use reqwest::{Client, Url};
 use std::{
+    env,
+    ffi::OsString,
     net::{IpAddr, SocketAddr},
     path::Path,
     process::Stdio,
@@ -108,14 +110,36 @@ pub fn download(url: &str) -> ToolResult<Vec<u8>> {
         .map_err(network)?
 }
 
-/// No capability to select an executable, credentials or a higher budget
-/// from project files or tool arguments. A zero budget disables uploads.
+/// Pages recognized per call unless the host sets another limit.
+const DEFAULT_BUDGET: u32 = 300;
+
+/// The OCR program. The host can select another one, projects and tool
+/// arguments cannot.
+pub fn program() -> OsString {
+    env::var_os("FOILFERN_MISTRAL_OCR").unwrap_or_else(|| "mistral_ocr".into())
+}
+
+pub fn has_key() -> bool {
+    env::var_os("MISTRAL_API_KEY").is_some_and(|key| !key.is_empty())
+}
+
+/// Pages a call may upload. An installed OCR program with an API key is
+/// the host's consent to use it; `FOILFERN_DOCS_OCR_MAX_PAGES` changes the
+/// limit, and 0 disables uploads. Requests can only lower it.
 pub fn budget(requested: Option<u32>) -> u32 {
-    std::env::var("FOILFERN_DOCS_OCR_MAX_PAGES")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0)
-        .min(requested.unwrap_or(u32::MAX))
+    let host = match env::var("FOILFERN_DOCS_OCR_MAX_PAGES") {
+        Ok(limit) => limit.trim().parse().unwrap_or(0),
+        Err(_) if has_key() && which::which(program()).is_ok() => DEFAULT_BUDGET,
+        Err(_) => 0,
+    };
+    host.min(requested.unwrap_or(u32::MAX))
+}
+
+/// The end of a program's error output, for messages.
+fn tail(output: &[u8]) -> String {
+    let text = String::from_utf8_lossy(output);
+    let text = text.trim();
+    text[text.floor_char_boundary(text.len().saturating_sub(400))..].to_owned()
 }
 
 pub fn recognize(
@@ -125,8 +149,7 @@ pub fn recognize(
     pages: &[u32],
     started: impl FnOnce(),
 ) -> ToolResult<()> {
-    let binary = std::env::var_os("FOILFERN_MISTRAL_OCR").unwrap_or_else(|| "mistral_ocr".into());
-    if std::env::var_os("MISTRAL_API_KEY").is_none_or(|key| key.is_empty()) {
+    if !has_key() {
         return Err(ToolError::new(
             ErrorKind::NotAvailable,
             "MISTRAL_API_KEY is unset.",
@@ -140,14 +163,14 @@ pub fn recognize(
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let status = Handle::current().block_on(async {
-        let mut child = Command::new(binary)
+    let output = Handle::current().block_on(async {
+        let child = Command::new(program())
             .arg(&input)
             .args(["--images", "separate", "--pages", &selection, "--output"])
             .arg(&dest)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| {
@@ -157,15 +180,19 @@ pub fn recognize(
                 )
             })?;
         started();
-        timeout(Duration::from_secs(1000), child.wait())
+        timeout(Duration::from_secs(1000), child.wait_with_output())
             .await
             .map_err(|_| ToolError::new(ErrorKind::Cancelled, "OCR timed out."))?
             .map_err(io)
     })?;
-    if !status.success() {
+    if !output.status.success() {
         return Err(ToolError::new(
             ErrorKind::Io,
-            format!("mistral_ocr exited with {status}."),
+            format!(
+                "mistral_ocr exited with {}: {}",
+                output.status,
+                tail(&output.stderr)
+            ),
         ));
     }
     Ok(())

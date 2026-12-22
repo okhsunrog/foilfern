@@ -150,3 +150,4 @@ pub use host::{
 pub use outcome::ToolOutput;
 pub use server::FoilfernMcp;
 pub use session::{OpenProject, Session, SharedProject, SharedWorkspace};
+pub use tools::docs::user_docs_cache;

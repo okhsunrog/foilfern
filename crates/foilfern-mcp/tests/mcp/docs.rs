@@ -25,10 +25,15 @@ pub(super) fn pdf(root: &Path, id: &str, count: usize) {
 }
 
 pub(super) fn call(base: &Path, tool: &str, args: Value, budget: u32) -> Value {
-    raw_response(base, tool, args, budget)["structuredContent"].clone()
+    raw_response(base, "ws", tool, args, budget)["structuredContent"].clone()
 }
 
-fn raw_response(base: &Path, tool: &str, args: Value, budget: u32) -> Value {
+/// As [`call`], with another workspace of the same user.
+pub(super) fn call_in(base: &Path, workspace: &str, tool: &str, args: Value, budget: u32) -> Value {
+    raw_response(base, workspace, tool, args, budget)["structuredContent"].clone()
+}
+
+fn raw_response(base: &Path, workspace: &str, tool: &str, args: Value, budget: u32) -> Value {
     let mut command = Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"));
     if base.join("bin").is_dir() {
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -39,9 +44,10 @@ fn raw_response(base: &Path, tool: &str, args: Value, budget: u32) -> Value {
         .env("MISTRAL_API_KEY", "fake")
         .env("FOILFERN_DOCS_OCR_MAX_PAGES", budget.to_string())
         .env("FOILFERN_MISTRAL_OCR", base.join("fake-ocr"))
+        .env("FOILFERN_DOCS_CACHE", base.join("user-cache"))
         .env("FIXTURE", base)
         .arg("--workspace")
-        .arg(base.join("ws"))
+        .arg(base.join(workspace))
         .args(["call", tool, &args.to_string()])
         .output()
         .unwrap();
@@ -378,7 +384,7 @@ fn preview_multiple_parts_preserves_single_reviews_and_optional_pngs() {
     let mut lands = leaded_spec(&base.join("other"));
     lands["mpn"] = json!("TEST-6B");
     lands["reference"]["mpn"] = json!("TEST-6B");
-    let preview = |v: Value| raw_response(base, "part_create_preview", v, 0);
+    let preview = |v: Value| raw_response(base, "ws", "part_create_preview", v, 0);
     let pngs = |v: &Value| {
         v["content"]
             .as_array()

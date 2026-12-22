@@ -3,7 +3,10 @@
 //! diagrams and tables. Neither program is an OCR engine. Work only on a
 //! private copy and never pass project-controlled filenames to the programs.
 
-use super::{BTreeSet, ErrorKind, Path, Source, ToolError, ToolResult, conflict, io, store};
+use super::{
+    BTreeSet, ErrorKind, Path, Source, ToolError, ToolResult, catalog::TEXT_LAYER, conflict, io,
+    store,
+};
 use std::{fs, process::Stdio, time::Duration};
 use tokio::{process::Command, runtime::Handle, time::timeout};
 
@@ -167,7 +170,7 @@ pub(super) fn extract(
     let mut limited = false;
     let images = format!("{}_images", source.id);
     let mut out = format!(
-        "<!-- Local PDF text (pdftotext -layout) and page images (pdftoppm), no OCR. PDF SHA-256 {} -->\n",
+        "{TEXT_LAYER} (pdftotext -layout) and page images (pdftoppm), no OCR. PDF SHA-256 {} -->\n",
         store::sha(pdf),
     );
     for (number, page) in (1..=count).zip(layer) {

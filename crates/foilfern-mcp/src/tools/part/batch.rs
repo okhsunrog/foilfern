@@ -38,10 +38,14 @@ pub struct BatchArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DocsMode {
-    /// Download missing originals and use host-enabled Mistral OCR unless offline.
+    /// The usual choice. Download missing PDFs and recognize them with
+    /// mistral_ocr as Markdown with images. Recognized pages come from the
+    /// user's cache when any project has read them. Documents over 150 pages
+    /// get their text layer; recognize the pages you need with docs_sync
+    /// ocr_pages. Uses the text layer when the host has no OCR.
     Ensure,
-    /// Use local Poppler on embedded text, downloading missing PDFs unless
-    /// offline. Up to 500 pages are rendered in the call.
+    /// Only the embedded text and page images with local Poppler, without
+    /// OCR. Tables and symbols suffer. Up to 500 pages per call.
     Extract,
 }
 
@@ -368,7 +372,14 @@ impl Batch {
             let online = !matches!(self.args.cache, PartCache::Offline);
             // The call names its parts, so their datasheets are extracted
             // in full rather than in the default per-call budget.
-            let extract = matches!(self.args.docs, Some(DocsMode::Extract));
+            let ensure = matches!(self.args.docs, Some(DocsMode::Ensure));
+            let recognize = ensure && docs::can_recognize();
+            let extract = !recognize;
+            if ensure && !recognize {
+                out = out.warn(
+                    "This host has no OCR (mistral_ocr on PATH and MISTRAL_API_KEY), so datasheets have only their text layer. Check tables and symbols against the page images.",
+                );
+            }
             let unknown: Vec<String> = bindings
                 .iter()
                 .filter(|(_, url)| url.is_none())
@@ -378,7 +389,7 @@ impl Batch {
                 download_missing: online,
                 extract_missing: extract,
                 max_extract_pages: extract.then_some(docs::MAX_EXTRACT_PAGES),
-                ocr_missing: online && matches!(self.args.docs, Some(DocsMode::Ensure)),
+                ocr_missing: online && recognize,
                 details: true,
                 ..Default::default()
             };

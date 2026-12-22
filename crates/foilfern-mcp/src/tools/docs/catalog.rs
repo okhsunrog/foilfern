@@ -75,13 +75,19 @@ impl Entry {
         {
             return Err(conflict("Invalid PDF hash or page count."));
         }
-        for f in &self.files {
-            store::relative(&f.markdown, "ocr", "md")?;
-            for key in f.images.keys() {
-                image_path(key)?;
-            }
-        }
-        Ok(())
+        self.files.iter().try_for_each(Output::validate)
+    }
+}
+impl Output {
+    pub fn validate(&self) -> ToolResult<()> {
+        store::relative(&self.markdown, "ocr", "md")?;
+        self.images.keys().try_for_each(|key| image_path(key))
+    }
+
+    /// Original page numbers in the Markdown, read from `root`.
+    pub fn pages(&self, root: &Path) -> ToolResult<BTreeSet<u32>> {
+        let md = store::text(root, &self.markdown)?;
+        Ok(pages(&md, self.offset)?.iter().map(|p| p.number).collect())
     }
 }
 
@@ -319,9 +325,40 @@ pub fn images(file: &str, text: &str) -> ToolResult<Vec<String>> {
         .collect()
 }
 
+/// First line of Markdown generated from the text layer of a PDF.
+pub const TEXT_LAYER: &str = "<!-- Local PDF text";
+
+/// Whether Markdown holds the text layer rather than recognized or
+/// reviewed pages. Recognized pages of the same document take precedence.
+pub fn is_text_layer(md: &str) -> bool {
+    md.starts_with(TEXT_LAYER)
+}
+
+/// Page selection such as `3-7,10`, numbered from 1.
+pub fn selection(text: &str, count: u32) -> ToolResult<BTreeSet<u32>> {
+    let invalid = || {
+        ToolError::invalid(format!(
+            "Invalid page selection {text:?}. Use numbers and ranges such as 3-7,10 within 1-{count}."
+        ))
+    };
+    let mut pages = BTreeSet::new();
+    for item in text.split(',').map(str::trim) {
+        let (first, last) = item.split_once('-').unwrap_or((item, item));
+        let first: u32 = first.trim().parse().map_err(|_| invalid())?;
+        let last: u32 = last.trim().parse().map_err(|_| invalid())?;
+        if first == 0 || first > last || last > count {
+            return Err(invalid());
+        }
+        pages.extend(first..=last);
+    }
+    Ok(pages)
+}
+
 pub struct Scan {
     pub files: Vec<Output>,
     pub covered: BTreeSet<u32>,
+    /// Pages which are more than the text layer of the PDF.
+    pub recognized: BTreeSet<u32>,
     pub missing_images: usize,
     pub modified: bool,
 }
@@ -334,9 +371,11 @@ pub fn scan(
     let mut scan = Scan {
         files: Vec::new(),
         covered: BTreeSet::new(),
+        recognized: BTreeSet::new(),
         missing_images: 0,
         modified: false,
     };
+    let mut layer = BTreeSet::new();
     for (markdown, offset) in files {
         let md = store::text(root, &markdown)?;
         if md.trim().is_empty() {
@@ -348,8 +387,13 @@ pub fn scan(
             offset,
             images: BTreeMap::new(),
         };
+        let known = if is_text_layer(&md) {
+            &mut layer
+        } else {
+            &mut scan.recognized
+        };
         for page in pages(&md, offset)? {
-            if page.number > count || !scan.covered.insert(page.number) {
+            if page.number > count || !known.insert(page.number) {
                 return Err(conflict(format!(
                     "Unexpected or duplicate page {} in {}",
                     page.number, output.markdown
@@ -379,7 +423,22 @@ pub fn scan(
         }
         scan.files.push(output);
     }
+    scan.covered = scan.recognized.union(&layer).copied().collect();
     scan.files
         .sort_by(|a, b| (a.offset, &a.markdown).cmp(&(b.offset, &b.markdown)));
     Ok(scan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_selections_name_ranges_within_the_document() {
+        let pages = |text| selection(text, 20).map(|p| p.into_iter().collect::<Vec<_>>());
+        assert_eq!(pages("3-5, 10").unwrap(), [3, 4, 5, 10]);
+        for bad in ["", "0", "5-3", "19-21", "a", "1,,2"] {
+            assert!(pages(bad).is_err(), "{bad}");
+        }
+    }
 }

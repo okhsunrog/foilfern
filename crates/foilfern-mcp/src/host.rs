@@ -22,6 +22,7 @@
 //! notified. Host callbacks run on a blocking thread without any lock held
 //! and must not wait for a thread which is waiting for a project lock.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use foilfern_core::fileio::FilePath;
@@ -309,6 +310,12 @@ impl McpState {
     /// Sets the resources directory (stroke fonts of new projects).
     pub fn set_resources_dir(&self, dir: Option<FilePath>) {
         self.inner.slots.lock().resources_dir = dir;
+    }
+
+    /// Sets the datasheet cache shared by all workspaces, usually
+    /// [`user_docs_cache()`](crate::user_docs_cache).
+    pub fn set_docs_cache(&self, dir: Option<PathBuf>) {
+        self.inner.slots.lock().docs_cache = dir;
     }
 
     /// A channel whose value (the sequence number of the last

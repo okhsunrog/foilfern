@@ -11,6 +11,7 @@
 //! workspace replace the guards; the server writes the new handles back
 //! into the slots.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use foilfern_core::fileio::{FilePath, TransactionalFileSystem};
@@ -41,6 +42,8 @@ pub struct SessionSlots {
     pub project: Option<SharedProject>,
     /// See [`Session::resources_dir`].
     pub resources_dir: Option<FilePath>,
+    /// See [`Session::docs_cache`].
+    pub docs_cache: Option<PathBuf>,
 }
 
 impl SessionSlots {
@@ -51,6 +54,7 @@ impl SessionSlots {
             workspace: self.workspace.as_ref().map(Mutex::lock_arc),
             project: self.project.as_ref().map(Mutex::lock_arc),
             resources_dir: self.resources_dir.clone(),
+            docs_cache: self.docs_cache.clone(),
         }
     }
 }
@@ -70,6 +74,10 @@ pub struct Session {
     /// for the stroke fonts of new projects; `None`: the fonts embedded
     /// into the binary are used (see [`foilfern_scene::resources`]).
     pub resources_dir: Option<FilePath>,
+    /// Directory of the datasheet cache shared by all workspaces of the
+    /// user (see [`user_docs_cache()`](crate::user_docs_cache)); `None`:
+    /// only the cache of the open workspace is used.
+    pub docs_cache: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Session {
@@ -81,6 +89,7 @@ impl std::fmt::Debug for Session {
             )
             .field("project", &self.project.as_ref().map(|p| p.file_path()))
             .field("resources_dir", &self.resources_dir)
+            .field("docs_cache", &self.docs_cache)
             .finish()
     }
 }
@@ -96,6 +105,7 @@ impl Session {
             workspace: None,
             project: None,
             resources_dir,
+            docs_cache: None,
         }
     }
 
@@ -105,6 +115,7 @@ impl Session {
             workspace: self.shared_workspace(),
             project: self.shared_project(),
             resources_dir: self.resources_dir,
+            docs_cache: self.docs_cache,
         }
     }
 

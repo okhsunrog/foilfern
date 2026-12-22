@@ -4,7 +4,10 @@ use super::docs::call;
 use serde_json::json;
 use std::fs;
 #[cfg(unix)]
-use {super::docs::pdf, std::path::Path};
+use {
+    super::docs::{call_in, pdf},
+    std::path::Path,
+};
 
 #[cfg(unix)]
 fn fake_extractors(base: &Path, text: &str) {
@@ -112,8 +115,10 @@ fn local_text_skips_existing_and_empty_pages_and_does_not_fall_back_to_ocr() {
         json!({"directory":root,"ocr_missing":true}),
         1,
     );
+    // The page without text comes before better text for the others.
     assert_eq!(paid["result"]["stats"]["ocr_pages"], 1, "{paid}");
-    assert_eq!(paid["outcome"], "complete");
+    assert_eq!(paid["result"]["stats"]["ready"], 1, "{paid}");
+    assert_eq!(paid["result"]["stats"]["ocr_deferred"], 1, "{paid}");
     let other = base.join("second");
     fs::create_dir(&other).unwrap();
     let reused = call(
@@ -498,6 +503,7 @@ fn missing_poppler_is_reported_once_with_a_reason_per_document() {
         "extract_missing":true});
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"))
         .env("PATH", &empty)
+        .env("FOILFERN_DOCS_CACHE", base.join("user-cache"))
         .arg("--workspace")
         .arg(base.join("ws"))
         .args(["call", "docs_sync", &args.to_string()])
@@ -524,4 +530,130 @@ fn missing_poppler_is_reported_once_with_a_reason_per_document() {
         );
     }
     assert_eq!(result["result"]["stats"]["extract_calls"], 1, "{result}");
+}
+
+#[cfg(unix)]
+#[test]
+fn recognized_pages_replace_the_text_layer_and_serve_other_workspaces() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let first = base.join("first");
+    pdf(&first, "vendor", 3);
+    fake_extractors(base, "Raw A\x0cRaw B\x0cRaw C\x0c");
+    let document = json!([{"id":"vendor","pdf":"datasheets/vendor.pdf","parts":["ABC-1"]}]);
+    let text = call(
+        base,
+        "docs_sync",
+        json!({"directory":first,"documents":document,"extract_missing":true}),
+        99,
+    );
+    assert_eq!(text["result"]["stats"]["ready"], 1, "{text}");
+    let source = |directory: &Path, workspace: &str| {
+        let found = call_in(
+            base,
+            workspace,
+            "docs_query",
+            json!({"directory":directory,"document":"vendor","pages":[2]}),
+            0,
+        );
+        assert_eq!(found["result"]["total"], 1, "{found}");
+        found["result"]["hits"][0]["source"].clone()
+    };
+    assert_eq!(source(&first, "ws"), "text_layer");
+
+    // The text layer does not keep a page from being recognized.
+    let paid = call(
+        base,
+        "docs_sync",
+        json!({"directory":first,"ocr_missing":true}),
+        99,
+    );
+    assert_eq!(paid["result"]["stats"]["ocr_pages"], 3, "{paid}");
+    assert_eq!(paid["outcome"], "complete", "{paid}");
+    assert_eq!(source(&first, "ws"), "ocr");
+
+    // Another project in another workspace has the same PDF.
+    let second = base.join("second");
+    pdf(&second, "vendor", 3);
+    let reused = call_in(
+        base,
+        "other-ws",
+        "docs_sync",
+        json!({"directory":second,"documents":document}),
+        0,
+    );
+    assert_eq!(reused["result"]["stats"]["restored_pages"], 3, "{reused}");
+    assert_eq!(reused["result"]["stats"]["ready"], 1);
+    assert_eq!(source(&second, "other-ws"), "ocr");
+    let calls = fs::read_to_string(base.join("calls")).unwrap();
+    assert_eq!(calls.matches("ocr ").count(), 1, "{calls}");
+}
+
+#[cfg(unix)]
+#[test]
+fn large_documents_are_searched_first_and_recognized_by_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let first = base.join("first");
+    pdf(&first, "manual", 151);
+    let layer: String = (1..=151).map(|n| format!("Section {n}\x0c")).collect();
+    fake_extractors(base, &layer);
+    let document = json!([{"id":"manual","pdf":"datasheets/manual.pdf","parts":["ABC-1"]}]);
+    let indexed = call(
+        base,
+        "docs_sync",
+        json!({"directory":first,"documents":document,"ocr_missing":true}),
+        999,
+    );
+    assert_eq!(indexed["result"]["stats"]["ocr_pages"], 0, "{indexed}");
+    assert_eq!(indexed["result"]["stats"]["text_layer_only"], 1);
+    let found = call(
+        base,
+        "docs_query",
+        json!({"directory":first,"query":"section 77"}),
+        0,
+    );
+    assert_eq!(found["result"]["hits"][0]["page"], 77, "{found}");
+    let pages = |directory: &Path, workspace: &str, selection: &str| {
+        call_in(
+            base,
+            workspace,
+            "docs_sync",
+            json!({"directory":directory,"ocr_pages":{"manual":selection}}),
+            999,
+        )
+    };
+    let picked = pages(&first, "ws", "77-78,90");
+    assert_eq!(picked["result"]["stats"]["ocr_pages"], 3, "{picked}");
+    let again = pages(&first, "ws", "77-79");
+    assert_eq!(again["result"]["stats"]["ocr_pages"], 1, "{again}");
+
+    // Single pages are shared as well.
+    let second = base.join("second");
+    pdf(&second, "manual", 151);
+    call_in(
+        base,
+        "other-ws",
+        "docs_sync",
+        json!({"directory":second,"documents":document}),
+        0,
+    );
+    let shared = pages(&second, "other-ws", "77,90");
+    assert_eq!(shared["result"]["stats"]["ocr_calls"], 0, "{shared}");
+    let calls = fs::read_to_string(base.join("calls")).unwrap();
+    assert!(calls.ends_with("ocr 77,78,90\nocr 79\n"), "{calls}");
+
+    for (id, selection) in [("manual", "150-152"), ("unknown", "1")] {
+        let bad = call(
+            base,
+            "docs_sync",
+            json!({"directory":first,"ocr_pages":{id:selection}}),
+            999,
+        );
+        let text = bad.to_string();
+        assert!(
+            text.contains("Invalid page selection") || text.contains("Unknown document"),
+            "{bad}"
+        );
+    }
 }

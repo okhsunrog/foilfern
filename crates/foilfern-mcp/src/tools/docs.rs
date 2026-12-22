@@ -4,6 +4,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    env,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -38,11 +39,9 @@ pub fn host_tools() -> Value {
     };
     let pdftotext = program("pdftotext".as_ref());
     let pdftoppm = program("pdftoppm".as_ref());
-    let ocr_program =
-        std::env::var_os("FOILFERN_MISTRAL_OCR").unwrap_or_else(|| "mistral_ocr".into());
     let ocr_pages = transfer::budget(None);
-    let ocr_key = std::env::var_os("MISTRAL_API_KEY").is_some_and(|key| !key.is_empty());
-    let ocr_path = program(&ocr_program);
+    let ocr_key = transfer::has_key();
+    let ocr_path = program(&transfer::program());
     json!({
         "pdf_extraction": {
             "available": pdftotext.is_some() && pdftoppm.is_some(),
@@ -56,9 +55,26 @@ pub fn host_tools() -> Value {
             "max_pages": ocr_pages,
             "api_key": ocr_key,
             "program": ocr_path,
-            "used_by": ["docs_sync ocr_missing", "parts_acquire docs \"ensure\""],
+            "used_by": ["docs_sync ocr_missing and ocr_pages", "parts_acquire docs \"ensure\""],
         },
     })
+}
+
+/// Whether this host recognizes pages (see [`transfer::budget`]).
+pub(crate) fn can_recognize() -> bool {
+    transfer::budget(None) > 0
+}
+
+/// The datasheet cache shared by all workspaces of the user:
+/// `FOILFERN_DOCS_CACHE`, or `foilfern` in the user's cache directory. PDFs
+/// and recognized pages are stored by the hash of the PDF, so a page is
+/// uploaded once however many projects cite it.
+pub fn user_docs_cache() -> Option<PathBuf> {
+    match env::var_os("FOILFERN_DOCS_CACHE") {
+        Some(dir) if dir.is_empty() => None,
+        Some(dir) => Some(dir.into()),
+        None => dirs::cache_dir().map(|dir| dir.join("foilfern")),
+    }
 }
 
 /// A single document can cover several orderable variants. All paths are
@@ -136,8 +152,14 @@ pub struct SyncArgs {
     pub extract_missing: bool,
     /// Cap new local page renders across the call (1–500, default 128).
     pub max_extract_pages: Option<u32>,
-    /// Run the installed Mistral CLI on missing pages if enabled on the host.
+    /// Recognize pages with the installed mistral_ocr as Markdown with
+    /// images, also where only the text layer is present. Documents over 150
+    /// pages get their text layer for searching; pick their pages with
+    /// ocr_pages. Recognized pages are cached and never uploaded again.
     pub ocr_missing: bool,
+    /// Pages to recognize by document ID, such as {"rm0091":"512-530,540"}.
+    /// Find them with docs_query first.
+    pub ocr_pages: BTreeMap<String, String>,
     /// Additional per-call cap (cannot raise the configured host limit).
     pub max_ocr_pages: Option<u32>,
     /// Return per-document paths and status in addition to the summary.
@@ -147,7 +169,8 @@ pub struct SyncArgs {
 /// Paths captured from a project; no references to live model objects.
 pub(crate) struct Target {
     root: PathBuf,
-    cache: Option<PathBuf>,
+    /// Cache directories. All are read, the first one is written.
+    caches: Vec<PathBuf>,
     parts: BTreeMap<String, Option<String>>,
     batch_only: bool,
 }
@@ -233,10 +256,17 @@ pub(crate) fn lookup_target(session: &Session, directory: Option<&str>) -> ToolR
     Ok(Target {
         root,
         batch_only: false,
-        cache: session
-            .workspace
-            .as_ref()
-            .map(|w| w.data_path().as_path().to_path_buf()),
+        caches: session
+            .docs_cache
+            .iter()
+            .cloned()
+            .chain(
+                session
+                    .workspace
+                    .as_ref()
+                    .map(|w| w.data_path().as_path().join("cache")),
+            )
+            .collect(),
         parts: BTreeMap::new(),
     })
 }

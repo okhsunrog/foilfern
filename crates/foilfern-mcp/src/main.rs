@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use std::sync::Arc;
 
-use foilfern_mcp::{McpState, Session, StandaloneHost};
+use foilfern_mcp::{McpState, Session, StandaloneHost, user_docs_cache};
 
 mod local_cli;
 
@@ -82,6 +82,7 @@ struct Args {
 
 fn setup(args: &Args) -> Result<Session, String> {
     let mut session = Session::new();
+    session.docs_cache = user_docs_cache();
     if let Some(ws) = &args.workspace {
         session
             .open_workspace(ws, true)
