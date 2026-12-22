@@ -82,6 +82,6 @@ pub use output_job_runner::{
     graphics_job_pages, plan_graphics_job, plan_interactive_bom_job, plan_step_job,
     select_job_boards, select_job_variants,
 };
-pub use project::{Project, ProjectMetadata, ProjectSettings, ProjectView};
+pub use project::{Project, ProjectFiles, ProjectMetadata, ProjectSettings, ProjectView};
 pub use ref_index::{ComponentUses, NetUse, Reference};
 pub use schematic::SchematicChange;

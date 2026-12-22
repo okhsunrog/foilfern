@@ -263,6 +263,9 @@ pub enum Error {
         )
     )]
     ProjectDirectoryNotEmpty(Option<FilePath>),
+    /// Replacement files belong to another project.
+    #[error("The files belong to another project ({0}).")]
+    DifferentProject(Uuid),
     /// The circuit file contains no assembly variant.
     #[error("Project has no assembly variants.")]
     NoAssemblyVariants,

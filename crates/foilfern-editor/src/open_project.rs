@@ -18,7 +18,8 @@ use foilfern_core::fileio::{
 use foilfern_core::project::loader::MigrationLog;
 use foilfern_core::project::{Project, ProjectLoader};
 
-use crate::{LibraryElementSource, ProjectEditor, Result};
+use crate::history::{Checkpoint, ProjectHistory};
+use crate::{Error, LibraryElementSource, Operation, ProjectEditor, Result};
 
 /// An open project shared between threads (UI, MCP server, workers).
 pub type SharedProject = Arc<parking_lot::Mutex<OpenProject>>;
@@ -54,6 +55,13 @@ pub struct OpenProject {
     /// The log of the file format upgrade (if [`upgraded`](Self::upgraded)
     /// by [`open_with()`](Self::open_with)).
     pub migration_log: Option<MigrationLog>,
+    /// The undo history and checkpoints on disk, `None` for a project
+    /// without a writable directory.
+    history: Option<ProjectHistory>,
+    /// What the user should know about the undo history: another program
+    /// changed the project, or it could not be read or written. The project
+    /// itself is not affected.
+    pub history_notice: Option<String>,
 }
 
 static_assertions::assert_impl_all!(OpenProject: Send, Sync);
@@ -66,6 +74,10 @@ impl OpenProject {
         upgraded: bool,
         source: Arc<dyn LibraryElementSource>,
     ) -> Self {
+        let history = project
+            .path()
+            .filter(|_| file_system.is_writable())
+            .map(|path| ProjectHistory::new(&path));
         Self {
             saved_revision: project.revision(),
             editor: ProjectEditor::with_source(project, source),
@@ -74,6 +86,8 @@ impl OpenProject {
             file_system,
             upgraded,
             migration_log: None,
+            history,
+            history_notice: None,
         }
     }
 
@@ -113,7 +127,74 @@ impl OpenProject {
         let migration_log = loader.migration_log().cloned();
         let mut open = Self::new(project, fs, migration_log.is_some(), source);
         open.migration_log = migration_log;
+        open.load_history();
         Ok(open)
+    }
+
+    /// Continues the undo history of the last session. A project opens
+    /// without it if it cannot be read.
+    fn load_history(&mut self) {
+        let Some(history) = &self.history else {
+            return;
+        };
+        match history.load(self.editor.project()) {
+            Ok((stack, notice)) => {
+                self.editor.set_undo_stack(stack);
+                self.history_notice = notice;
+            }
+            Err(error) => {
+                log::warn!("The undo history is not available: {error}");
+                self.history_notice = Some(format!(
+                    "The undo steps of earlier sessions are not available. {error}"
+                ));
+            }
+        }
+    }
+
+    fn checkpoint_store(&self) -> Result<&ProjectHistory> {
+        self.history
+            .as_ref()
+            .ok_or_else(|| Error::History("the project directory is not writable".into()))
+    }
+
+    /// The named states of the project, oldest first.
+    pub fn checkpoints(&self) -> Result<Vec<Checkpoint>> {
+        self.history
+            .as_ref()
+            .map_or_else(|| Ok(Vec::new()), ProjectHistory::checkpoints)
+    }
+
+    /// Keeps the current state, including unsaved changes, under a name.
+    /// It is on disk at once and does not need a save.
+    pub fn create_checkpoint(
+        &mut self,
+        name: &str,
+        note: Option<String>,
+        replace: bool,
+    ) -> Result<Checkpoint> {
+        if self.editor.undo_stack().is_group_active() {
+            return Err(Error::GroupActive);
+        }
+        self.checkpoint_store()?
+            .create_checkpoint(self.project(), name, note, replace)
+    }
+
+    /// Returns to a checkpoint as one undo step with the text `text`.
+    /// Returns how many files changed; without any there is no step.
+    pub fn restore_checkpoint(&mut self, name: &str, text: impl Into<String>) -> Result<usize> {
+        let changes = self.checkpoint_store()?.changes_to(self.project(), name)?;
+        let count = changes.len();
+        if count > 0 {
+            self.editor.execute_atomic(text, |tx| {
+                tx.apply_operation(Operation::ReplaceFiles(changes))
+            })?;
+        }
+        Ok(count)
+    }
+
+    /// Forgets a checkpoint.
+    pub fn remove_checkpoint(&mut self, name: &str) -> Result<()> {
+        self.checkpoint_store()?.remove_checkpoint(name)
     }
 
     /// Moves the project behind a shared mutex.
@@ -142,12 +223,23 @@ impl OpenProject {
             .unwrap_or_default()
     }
 
-    /// Writes all project files and commits them to disk.
+    /// Writes all project files and commits them to disk, then the undo
+    /// history. If only the latter fails, the project is saved and
+    /// [`history_notice`](Self::history_notice) says so.
     pub fn save(&mut self) -> Result<()> {
         self.editor.save()?;
         self.saved_revision = self.project().revision();
         self.upgraded = false;
         self.migration_log = None;
+        self.history_notice = None;
+        if let Some(history) = &self.history
+            && let Err(error) = self.editor.save_history(history)
+        {
+            log::warn!("Cannot save the undo history: {error}");
+            self.history_notice = Some(format!(
+                "The project is saved, but not its undo history. {error}"
+            ));
+        }
         Ok(())
     }
 }

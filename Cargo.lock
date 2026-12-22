@@ -3298,7 +3298,9 @@ name = "foilfern-editor"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
+ "chrono",
  "clipper",
+ "flate2",
  "foilfern-autoroute",
  "foilfern-core",
  "foilfern-i18n",
@@ -3308,6 +3310,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
+ "sha2",
  "static_assertions",
  "tempfile",
  "thiserror 2.0.21",

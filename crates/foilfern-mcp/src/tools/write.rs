@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::error::{ErrorKind, ToolError, ToolResult};
 use crate::outcome::ToolOutput;
 use crate::session::{OpenProject, Session};
+use crate::tools::checkpoints;
 
 /// At most this many change events are returned (the count is always
 /// returned).
@@ -160,6 +161,14 @@ pub fn undo_redo(session: &mut Session, args: UndoArgs, redo: bool) -> ToolResul
     )
 }
 
+/// Adds what the user should know about the undo history to `output`.
+pub(crate) fn with_history_notice(open: &OpenProject, output: ToolOutput) -> ToolOutput {
+    match &open.history_notice {
+        Some(notice) => output.warn(notice.clone()),
+        None => output,
+    }
+}
+
 /// `history`.
 pub fn history(session: &Session) -> ToolResult<ToolOutput> {
     let open = session.project()?;
@@ -175,9 +184,10 @@ pub fn history(session: &Session) -> ToolResult<ToolOutput> {
         .iter()
         .map(|e| format!("{} {}", if e.done { "[x]" } else { "[ ]" }, e.text))
         .collect();
-    ToolOutput::new(
+    let checkpoints = checkpoints::list(open)?;
+    let output = ToolOutput::new(
         format!(
-            "{} undo step(s), {} done{}.\n{}",
+            "{} undo step(s), {} done{}; {} checkpoint(s).\n{}",
             entries.len(),
             stack.index(),
             if open.has_unsaved_changes() {
@@ -185,9 +195,11 @@ pub fn history(session: &Session) -> ToolResult<ToolOutput> {
             } else {
                 ""
             },
+            checkpoints.len(),
             lines.join("\n")
         ),
         json!({
+            "checkpoints": checkpoints,
             "entries": entries,
             "done": stack.index(),
             "can_undo": stack.can_undo(),
@@ -196,5 +208,6 @@ pub fn history(session: &Session) -> ToolResult<ToolOutput> {
             "redo_text": stack.redo_text(),
             "unsaved_changes": open.has_unsaved_changes(),
         }),
-    )
+    )?;
+    Ok(with_history_notice(open, output))
 }

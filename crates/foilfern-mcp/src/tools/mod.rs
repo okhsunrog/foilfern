@@ -5,6 +5,7 @@
 pub mod assembly;
 pub mod board_edit;
 pub mod board_requirements;
+pub mod checkpoints;
 pub mod circuit;
 pub mod design;
 pub mod design_rules;

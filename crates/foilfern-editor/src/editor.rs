@@ -11,6 +11,7 @@ use foilfern_core::project::{LibraryElementKind, Mutation, Project};
 use foilfern_core::types::Uuid;
 
 use crate::error::{Error, Result};
+use crate::history::ProjectHistory;
 use crate::library_source::{LibraryElementSource, NoLibrarySource};
 use crate::undo_stack::{LibraryElement, Operation, UndoStack};
 
@@ -234,6 +235,15 @@ impl ProjectEditor {
     /// Returns the undo stack.
     pub fn undo_stack(&self) -> &UndoStack {
         &self.undo_stack
+    }
+
+    /// Continues with the undo steps of an earlier session.
+    pub(crate) fn set_undo_stack(&mut self, stack: UndoStack) {
+        self.undo_stack = stack;
+    }
+
+    pub(crate) fn save_history(&mut self, history: &ProjectHistory) -> Result<()> {
+        history.save(&self.project, &mut self.undo_stack)
     }
 
     pub(crate) fn take_redo_operations(&mut self) -> Vec<Operation> {

@@ -58,6 +58,12 @@ pub enum Error {
     /// are not possible.
     #[error("{}", tr!("librepcb::editor::UndoStack", "Another command is active at the moment. Please finish that command to continue."))]
     GroupActive,
+    /// Combining or offsetting areas failed.
+    #[error(transparent)]
+    Areas(#[from] foilfern_core::utils::clipper_helpers::Error),
+    /// The undo history or a checkpoint on disk cannot be read or written.
+    #[error("Project history: {0}")]
+    History(String),
     /// No group is active.
     #[error("{}", tr!("librepcb::editor::UndoStack", "No command group active!"))]
     NoGroupActive,

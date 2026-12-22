@@ -827,6 +827,95 @@ fn profile_reports_closed_and_zero_margin_pad_escapes_separately_from_drc() {
 }
 
 #[test]
+fn undo_and_checkpoints_span_command_line_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = crate::common::copy_test_project("Gerber Test", tmp.path());
+    let lpp = project.to_str().unwrap();
+    // Each call is a process of its own.
+    let call = |tool: &str, arguments: Value, save: bool| {
+        let arguments = arguments.to_string();
+        let mut args = vec!["call", tool, &arguments, "--project", lpp];
+        if save {
+            args.push("--save");
+        }
+        let output = run(&args);
+        let mut rows = records(&output);
+        (
+            output.status.code().unwrap(),
+            rows.remove(0)["response"]["structuredContent"].take(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let pages = || {
+        call("project_summary", json!({}), false).1["result"]["schematics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let names = pages();
+    let with = |more: &[&str]| {
+        let mut all = names.clone();
+        all.extend(more.iter().map(|s| (*s).to_owned()));
+        all
+    };
+    assert_eq!(call("schematic_add", json!({"name":"First"}), true).0, 0);
+    let (status, kept, _) = call(
+        "checkpoint_create",
+        json!({"name":"first","note":"One page added"}),
+        false,
+    );
+    // A checkpoint is on disk without a save.
+    assert_eq!(status, 0, "{kept}");
+    assert_eq!(call("schematic_add", json!({"name":"Second"}), true).0, 0);
+    assert_eq!(pages(), with(&["First", "Second"]));
+
+    let history = call("history", json!({}), false).1;
+    let entries = history["result"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{history}");
+    assert_eq!(entries[1]["text"], "AI: schematic_add");
+    assert_eq!(history["result"]["checkpoints"][0]["name"], "first");
+    assert_eq!(
+        history["result"]["checkpoints"][0]["note"],
+        "One page added"
+    );
+
+    // Without a save the undo ends with the process and says so.
+    assert_eq!(call("undo", json!({}), false).0, 3);
+    assert_eq!(pages(), with(&["First", "Second"]));
+    assert_eq!(call("undo", json!({}), true).0, 0);
+    assert_eq!(pages(), with(&["First"]));
+    assert_eq!(call("redo", json!({}), true).0, 0);
+    let (_, restored, _) = call("checkpoint_restore", json!({"name":"first"}), true);
+    assert_eq!(restored["outcome"], "complete", "{restored}");
+    assert_eq!(pages(), with(&["First"]));
+    // Restoring is a step as well.
+    assert_eq!(call("undo", json!({}), true).0, 0);
+    assert_eq!(pages(), with(&["First", "Second"]));
+
+    let (status, missing, _) = call("checkpoint_restore", json!({"name":"other"}), false);
+    assert_eq!(status, 1);
+    let message = missing["error"]["message"].as_str().unwrap();
+    assert!(message.contains("Checkpoints: first"), "{message}");
+
+    // An edit of another program is reported and can be undone.
+    let sheet = project.parent().unwrap().join("project/metadata.lp");
+    let text = std::fs::read_to_string(&sheet).unwrap();
+    std::fs::write(&sheet, text.replace("(author \"", "(author \"Other ")).unwrap();
+    let (_, seen, stderr) = call("history", json!({}), false);
+    assert!(stderr.contains("Another program changed"), "{stderr}");
+    let warning = seen["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("Another program changed 1 file"), "{seen}");
+    assert_eq!(call("undo", json!({}), true).0, 0);
+    assert_eq!(std::fs::read_to_string(&sheet).unwrap(), text);
+    assert_eq!(call("undo", json!({"steps":10}), true).0, 0);
+    assert_eq!(pages(), names);
+    let (_, left, _) = call("checkpoint_remove", json!({"name":"first"}), false);
+    assert_eq!(left["result"]["checkpoints"], json!([]));
+}
+
+#[test]
 fn design_review_one_snapshot_for_ordered_pages_with_geometry_and_optional_images() {
     // Includes an embedded image. The other page uses the canvas renderer.
     let tmp = tempfile::tempdir().unwrap();

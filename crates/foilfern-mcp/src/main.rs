@@ -89,9 +89,12 @@ fn setup(args: &Args) -> Result<Session, String> {
             .map_err(|e| format!("cannot open workspace {ws}: {e}"))?;
     }
     if let Some(p) = &args.project {
-        session
+        let open = session
             .open_project(p)
             .map_err(|e| format!("cannot open project {p}: {e}"))?;
+        if let Some(notice) = &open.history_notice {
+            eprintln!("foilfern-mcp: {notice}");
+        }
     }
     Ok(session)
 }

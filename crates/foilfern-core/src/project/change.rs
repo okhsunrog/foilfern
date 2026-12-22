@@ -36,6 +36,10 @@ pub enum Change {
     ProjectSettings,
     /// A file in the project's asset overlay changed.
     ProjectAsset,
+    /// The whole project was read again from replaced files, e.g. a
+    /// checkpoint. [`ChangeLog::changes_since()`] never returns this change,
+    /// it answers with [`ChangesSince::Resync`].
+    Reloaded,
     /// The output jobs changed.
     OutputJobs,
     /// The ERC message approvals changed.
@@ -190,7 +194,11 @@ impl ChangeLog {
             return ChangesSince::Resync;
         }
         let start = (revision + 1 - self.first_seq) as usize;
-        ChangesSince::Changes(self.entries.get(start..).unwrap_or(&[]))
+        let changes = self.entries.get(start..).unwrap_or(&[]);
+        if changes.contains(&Change::Reloaded) {
+            return ChangesSince::Resync;
+        }
+        ChangesSince::Changes(changes)
     }
 
     /// Forgets all changes but keeps the revision counter.
@@ -250,5 +258,12 @@ mod tests {
         assert_eq!(log.revision(), 5);
         assert_eq!(log.changes_since(5), ChangesSince::Changes(&[]));
         assert_eq!(log.changes_since(4), ChangesSince::Resync);
+        log.push(Change::Reloaded);
+        log.push(Change::ErcApprovals);
+        assert_eq!(log.changes_since(5), ChangesSince::Resync);
+        assert_eq!(
+            log.changes_since(6),
+            ChangesSince::Changes(&[Change::ErcApprovals])
+        );
     }
 }

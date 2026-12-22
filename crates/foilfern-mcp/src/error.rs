@@ -247,6 +247,7 @@ impl From<foilfern_editor::Error> for ToolError {
             }
             E::GroupActive | E::NoGroupActive => ErrorKind::Conflict,
             E::RollbackFailed(..) => ErrorKind::Internal,
+            E::History(..) => ErrorKind::Io,
             E::DeviceNotCompatible | E::AllGatesPlaced(..) | E::NetMismatch(..) => {
                 ErrorKind::Conflict
             }

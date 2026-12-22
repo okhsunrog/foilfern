@@ -9,7 +9,8 @@
 //! `create()` does not copy the stroke fonts of the
 //! application resources yet.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
@@ -19,6 +20,7 @@ use super::circuit::{AssemblyVariant, Circuit, NetClass};
 use super::error::{Error, Result};
 use super::id::{BoardId, BusId, BusSegmentId, ComponentInstanceId, NetSignalId, SchematicId};
 use super::library::ProjectLibrary;
+use super::loader::ProjectLoader;
 use super::ref_index::{ComponentUses, NetUse, RefIndex};
 use super::schematic::Schematic;
 use crate::application;
@@ -33,6 +35,20 @@ use crate::types::{ElementName, FileProofName, Uuid};
 
 /// Content of the `*.lpp` project file.
 const PROJECT_FILE_CONTENT: &[u8] = b"LIBREPCB-PROJECT";
+
+/// Contents of project files by path, `None` for a missing file (see
+/// [`Project::replace_files()`]).
+pub type ProjectFiles = BTreeMap<String, Option<Vec<u8>>>;
+
+/// Directories with the native content of a project.
+const CONTENT_DIRECTORIES: [&str; 6] = [
+    "project",
+    "circuit",
+    "schematics",
+    "boards",
+    "library",
+    "resources",
+];
 
 /// The metadata of a project (`project/metadata.lp` except the UUID).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -493,6 +509,95 @@ impl Project {
         Ok(old)
     }
 
+    /// The native files of the current state, including unsaved changes, by
+    /// path. User settings (`*.user.lp`), outputs and files of other
+    /// programs are not part of a project's content.
+    pub fn content_files(&self) -> Result<BTreeMap<String, Vec<u8>>> {
+        let fs = Arc::clone(self.directory.file_system());
+        let overlay = fs.snapshot_overlay();
+        let mut directory = TransactionalDirectory::new(Arc::clone(&fs), self.directory.path());
+        let result = self
+            .write_to(&mut directory)
+            .and_then(|()| self.read_content(&directory));
+        fs.restore_overlay(overlay);
+        result
+    }
+
+    /// Like [`Self::content_files()`], but as last read or saved.
+    pub fn stored_files(&self) -> Result<BTreeMap<String, Vec<u8>>> {
+        self.read_content(&self.directory)
+    }
+
+    fn read_content(
+        &self,
+        directory: &TransactionalDirectory,
+    ) -> Result<BTreeMap<String, Vec<u8>>> {
+        let mut files = BTreeMap::new();
+        for path in [".librepcb-project", self.file_name.as_str()] {
+            files.insert(path.to_owned(), directory.read(path)?);
+        }
+        let mut pending = CONTENT_DIRECTORIES.map(str::to_owned).to_vec();
+        while let Some(folder) = pending.pop() {
+            for name in directory.files(&folder) {
+                if !name.ends_with(".user.lp") {
+                    let path = format!("{folder}/{name}");
+                    let content = directory.read(&path)?;
+                    files.insert(path, content);
+                }
+            }
+            for name in directory.dirs(&folder) {
+                pending.push(format!("{folder}/{name}"));
+            }
+        }
+        Ok(files)
+    }
+
+    /// Replaces (`Some`) or removes (`None`) native project files and reads
+    /// the whole model from them again, e.g. for a checkpoint. Unsaved
+    /// changes are written into the transactional file system first, so the
+    /// returned previous contents describe the project as it was: replacing
+    /// them again restores it. Paths are relative to the project directory.
+    ///
+    /// The revision continues and all consumers resync. On error nothing
+    /// changed.
+    pub fn replace_files(&mut self, files: ProjectFiles) -> Result<ProjectFiles> {
+        let fs = Arc::clone(self.directory.file_system());
+        let overlay = fs.snapshot_overlay();
+        let result = self.reload_with(files);
+        if result.is_err() {
+            fs.restore_overlay(overlay);
+        }
+        result
+    }
+
+    fn reload_with(&mut self, files: ProjectFiles) -> Result<ProjectFiles> {
+        let mut directory = TransactionalDirectory::new(
+            Arc::clone(self.directory.file_system()),
+            self.directory.path(),
+        );
+        self.write_to(&mut directory)?;
+        let mut old = ProjectFiles::new();
+        for (path, content) in files {
+            let previous = directory.read_if_exists(&path)?;
+            match &content {
+                Some(data) => directory.write(&path, data)?,
+                None if previous.is_some() => directory.remove_file(&path)?,
+                None => {}
+            }
+            old.insert(path, previous);
+        }
+        let mut loaded = ProjectLoader::new().open(directory, &self.file_name)?;
+        if loaded.uuid != self.uuid {
+            return Err(Error::DifferentProject(loaded.uuid));
+        }
+        loaded.attribute_source_paths = self.attribute_source_paths.take();
+        loaded.journal = std::mem::take(&mut self.journal);
+        loaded.pending_changes = self.pending_changes.take();
+        *self = loaded;
+        self.record(Change::Reloaded);
+        Ok(old)
+    }
+
     // --- Saving ---
 
     /// Writes all project files into the transactional file system
@@ -501,7 +606,7 @@ impl Project {
     /// afterwards to commit them to disk.
     pub fn save(&mut self) -> Result<()> {
         let mut directory = TransactionalDirectory::new(
-            std::sync::Arc::clone(self.directory.file_system()),
+            Arc::clone(self.directory.file_system()),
             self.directory.path(),
         );
         self.write_to(&mut directory)?;
@@ -523,7 +628,7 @@ impl Project {
         let mut directory = TransactionalDirectory::new_temporary()?;
         self.directory.copy_to(&mut directory)?;
         self.write_to(&mut directory)?;
-        let mut snapshot = super::loader::ProjectLoader::new().open(directory, &self.file_name)?;
+        let mut snapshot = ProjectLoader::new().open(directory, &self.file_name)?;
         // Board text can expand DATE/TIME and absolute project paths. Reloading
         // must not change that geometry merely because the storage is detached.
         snapshot.date_time = self.date_time;

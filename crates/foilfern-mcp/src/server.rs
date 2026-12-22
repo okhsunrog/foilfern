@@ -32,6 +32,9 @@ use crate::tools::board_edit::{
     DevicePlaceArgs, PlaneAddArgs, SpecctraExportArgs, SpecctraImportArgs, TraceAddArgs,
     TraceRemoveArgs, TraceUpdateArgs, ViaAddArgs,
 };
+use crate::tools::checkpoints::{
+    CheckpointCreateArgs, CheckpointRemoveArgs, CheckpointRestoreArgs,
+};
 use crate::tools::circuit::{ComponentGetArgs, ComponentListArgs, NetListArgs};
 use crate::tools::import::LibraryImportArgs;
 use crate::tools::layout::{BoardGetArgs, DesignReviewArgs, SchematicGetArgs, SchematicReviewArgs};
@@ -53,8 +56,8 @@ use crate::tools::schematic_edit::{
 use crate::tools::texts::{BoardTextEditArgs, NoteEditArgs};
 use crate::tools::write::UndoArgs;
 use crate::tools::{
-    board_edit, circuit, import, layout, library, mutation, output, project, schematic_edit, texts,
-    write,
+    board_edit, checkpoints, circuit, import, layout, library, mutation, output, project,
+    schematic_edit, texts, write,
 };
 
 /// Instructions sent to the client on initialization (the agent's
@@ -110,7 +113,7 @@ entities, the change events and the new revision; pass expected_revision to avoi
 updates. Results: {outcome: complete|partial|failed, revision, result, warnings}; errors have a \
 stable kind (not_found, invalid_argument, conflict, stale_revision, no_project, no_workspace, \
 io, network, not_available, refused, cancelled, budget_exhausted, internal). \
-Nothing is written to disk before project_save. \
+Nothing is written to disk before project_save. It keeps the undo history as well, so undo also works in a later session or command-line run. Use checkpoint_create before trying variants. \
 When the server runs inside the LibrePCB app, the user sees your edits live and shares the undo \
 history; the app may refuse opening or closing projects (kind refused).";
 
@@ -517,7 +520,10 @@ impl FoilfernMcp {
         self.run(|s| project::project_summary(s)).await
     }
 
-    #[tool(description = "Undo the last write step(s) (each write tool is one step).")]
+    #[tool(
+        description = "Undo the last write step(s) (each write tool is one step), also steps \
+                       of earlier sessions and command-line runs: a saved project keeps its history."
+    )]
     async fn undo(
         &self,
         Parameters(args): Parameters<UndoArgs>,
@@ -534,11 +540,46 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "The undo history (\"AI: <tool>\" steps, done or undone) and whether \
-                       there are unsaved changes."
+        description = "The undo history (\"AI: <tool>\" steps, done or undone), the named \
+                       checkpoints and whether there are unsaved changes."
     )]
     async fn history(&self) -> Result<CallToolResult, McpError> {
         self.run(|s| write::history(s)).await
+    }
+
+    #[tool(
+        description = "Keep the current state of the project, including unsaved changes, under \
+                       a name, e.g. before trying another placement or routing. Stored in the \
+                       project directory at once, without project_save. Return to it with \
+                       checkpoint_restore, in this or any later session."
+    )]
+    async fn checkpoint_create(
+        &self,
+        Parameters(args): Parameters<CheckpointCreateArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| checkpoints::checkpoint_create(s, args))
+            .await
+    }
+
+    #[tool(
+        description = "Return the whole project to a named checkpoint. This is one undo step, \
+                       so undo brings the present state back. Save the project to keep it."
+    )]
+    async fn checkpoint_restore(
+        &self,
+        Parameters(args): Parameters<CheckpointRestoreArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| checkpoints::checkpoint_restore(s, args))
+            .await
+    }
+
+    #[tool(description = "Forget a named checkpoint. The project does not change.")]
+    async fn checkpoint_remove(
+        &self,
+        Parameters(args): Parameters<CheckpointRemoveArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| checkpoints::checkpoint_remove(s, args))
+            .await
     }
 
     // --- Library -------------------------------------------------------------

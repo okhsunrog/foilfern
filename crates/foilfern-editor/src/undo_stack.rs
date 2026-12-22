@@ -19,16 +19,21 @@
 //! - If undoing or redoing fails (which violates the model invariant that
 //!   inverses always succeed), the already applied steps are rolled back and
 //!   the whole history is cleared, since it no longer matches the model.
+//! - The history outlives the session (see [`history`](crate::history)).
 
+use std::path::PathBuf;
+
+use chrono::{DateTime, Utc};
 use foilfern_core::library::LibraryBaseElement;
 use foilfern_core::library::cmp::Component;
 use foilfern_core::library::dev::Device;
 use foilfern_core::library::pkg::Package;
 use foilfern_core::library::sym::Symbol;
-use foilfern_core::project::{LibraryElementKind, Mutation, Project};
+use foilfern_core::project::{LibraryElementKind, Mutation, Project, ProjectFiles};
 use foilfern_core::types::Uuid;
 
 use crate::error::{Error, Result};
+use crate::history;
 
 /// A project library element (file backed, owns its directory).
 #[derive(Debug)]
@@ -94,6 +99,9 @@ pub enum Operation {
         /// The new content, `None` to remove the file.
         content: Option<Vec<u8>>,
     },
+    /// Replaces native project files and reads the model again (see
+    /// [`Project::replace_files()`]), e.g. to return to a checkpoint.
+    ReplaceFiles(ProjectFiles),
 }
 
 impl Operation {
@@ -106,6 +114,7 @@ impl Operation {
                 let old = project.replace_asset(&path, content.as_deref())?;
                 Self::WriteFile { path, content: old }
             }
+            Self::ReplaceFiles(files) => Self::ReplaceFiles(project.replace_files(files)?),
             Self::AddLibraryElement(element) => {
                 let (kind, uuid) = (element.kind(), element.uuid());
                 match *element {
@@ -174,13 +183,77 @@ fn rollback(project: &mut Project, inverses: Vec<Operation>) -> Result<()> {
 
 /// A committed group.
 #[derive(Debug)]
-struct Entry {
+pub(crate) struct Entry {
     /// Unique identifier (for [`UndoStack::state_id()`]).
     id: u64,
     text: String,
+    created: DateTime<Utc>,
     /// The operations to apply to undo the group if it is done, or to redo
     /// it if it is undone.
-    ops: Vec<Operation>,
+    ops: Steps,
+    /// File of these operations in the project history.
+    file: Option<String>,
+}
+
+/// The operations of an entry.
+#[derive(Debug)]
+enum Steps {
+    Loaded(Vec<Operation>),
+    /// Saved by an earlier session. Read when needed, most never are.
+    Stored(PathBuf),
+}
+
+/// An entry of the project history on disk.
+#[derive(Debug)]
+pub(crate) struct StoredStep {
+    pub id: u64,
+    pub text: String,
+    pub created: DateTime<Utc>,
+    pub file: String,
+    pub path: PathBuf,
+}
+
+impl Entry {
+    /// Takes the operations; [`Self::replace()`] has to follow.
+    fn take(&mut self) -> Result<Vec<Operation>> {
+        match &mut self.ops {
+            Steps::Loaded(ops) => Ok(std::mem::take(ops)),
+            Steps::Stored(path) => history::read_step(path),
+        }
+    }
+
+    fn replace(&mut self, ops: Vec<Operation>) {
+        self.ops = Steps::Loaded(ops);
+        self.file = None;
+    }
+
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn created(&self) -> DateTime<Utc> {
+        self.created
+    }
+
+    pub(crate) fn file(&self) -> Option<&str> {
+        self.file.as_deref()
+    }
+
+    pub(crate) fn set_file(&mut self, file: String) {
+        self.file = Some(file);
+    }
+
+    /// The operations, if they are not in a file.
+    pub(crate) fn operations(&self) -> &[Operation] {
+        match &self.ops {
+            Steps::Loaded(ops) => ops,
+            Steps::Stored(_) => &[],
+        }
+    }
 }
 
 /// The active (not yet committed) group.
@@ -227,6 +300,53 @@ impl UndoStack {
             clean_index: Some(0),
             ..Self::default()
         }
+    }
+
+    /// Creates a clean stack with the steps of an earlier session, of which
+    /// the first `done` ones are done.
+    pub(crate) fn from_steps(steps: Vec<StoredStep>, done: usize, next_id: u64) -> Self {
+        let entries: Vec<Entry> = steps
+            .into_iter()
+            .map(|step| Entry {
+                id: step.id,
+                text: step.text,
+                created: step.created,
+                ops: Steps::Stored(step.path),
+                file: Some(step.file),
+            })
+            .collect();
+        let index = done.min(entries.len());
+        let next_id = entries.iter().map(|e| e.id).fold(next_id, u64::max);
+        Self {
+            entries,
+            index,
+            clean_index: Some(index),
+            active: None,
+            next_id,
+        }
+    }
+
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
+    pub(crate) fn steps_mut(&mut self) -> std::slice::IterMut<'_, Entry> {
+        self.entries.iter_mut()
+    }
+
+    /// Records a change that happened already, with the operations that
+    /// undo it.
+    pub(crate) fn push_done(&mut self, text: impl Into<String>, undo: Vec<Operation>) {
+        self.next_id += 1;
+        self.entries.truncate(self.index);
+        self.entries.push(Entry {
+            id: self.next_id,
+            text: text.into(),
+            created: Utc::now(),
+            ops: Steps::Loaded(undo),
+            file: None,
+        });
+        self.index += 1;
     }
 
     /// Returns the text of the group which would be undone, if any.
@@ -350,7 +470,9 @@ impl UndoStack {
         self.entries.push(Entry {
             id: active.id,
             text: active.text,
-            ops,
+            created: Utc::now(),
+            ops: Steps::Loaded(ops),
+            file: None,
         });
         self.index += 1;
         Ok(true)
@@ -381,10 +503,10 @@ impl UndoStack {
         if !self.can_undo() {
             return Ok(false);
         }
-        let ops = std::mem::take(&mut self.entries[self.index - 1].ops);
+        let ops = self.entries[self.index - 1].take()?;
         match apply_all(project, ops) {
             Ok(redo_ops) => {
-                self.entries[self.index - 1].ops = redo_ops;
+                self.entries[self.index - 1].replace(redo_ops);
                 self.index -= 1;
                 Ok(true)
             }
@@ -404,7 +526,7 @@ impl UndoStack {
             return Ok(Vec::new());
         };
         entry
-            .ops
+            .operations()
             .iter()
             .map(|op| match op {
                 Operation::Mutation(mutation) => Ok(mutation.clone()),
@@ -419,7 +541,8 @@ impl UndoStack {
     pub(crate) fn take_redo_operations(&mut self) -> Vec<Operation> {
         self.entries
             .get_mut(self.index)
-            .map_or_else(Vec::new, |entry| std::mem::take(&mut entry.ops))
+            .and_then(|entry| entry.take().ok())
+            .unwrap_or_default()
     }
 
     /// Redoes the next undone group. Returns `false` if there is nothing to
@@ -428,10 +551,10 @@ impl UndoStack {
         if !self.can_redo() {
             return Ok(false);
         }
-        let ops = std::mem::take(&mut self.entries[self.index].ops);
+        let ops = self.entries[self.index].take()?;
         match apply_all(project, ops) {
             Ok(undo_ops) => {
-                self.entries[self.index].ops = undo_ops;
+                self.entries[self.index].replace(undo_ops);
                 self.index += 1;
                 Ok(true)
             }

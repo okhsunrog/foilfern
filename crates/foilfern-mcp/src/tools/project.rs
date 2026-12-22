@@ -24,6 +24,7 @@ use crate::error::{ErrorKind, ToolError, ToolResult};
 use crate::outcome::ToolOutput;
 use crate::session::{OpenProject, Session, SharedProject, absolute_path};
 pub use crate::tools::write::check_revision;
+use crate::tools::write::with_history_notice;
 
 /// Arguments of `workspace_open` / `workspace_create`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -491,7 +492,7 @@ fn opened_output(open: &OpenProject, verb: &str) -> ToolResult<ToolOutput> {
         open.project().metadata().name.as_str(),
         open.file_path()
     );
-    let out = ToolOutput::new(summary, summary_json(open))?;
+    let out = with_history_notice(open, ToolOutput::new(summary, summary_json(open))?);
     Ok(if upgraded {
         out.warn(
             "The project was upgraded to the current file format; project_save writes it in \
@@ -507,10 +508,11 @@ pub fn project_save(session: &mut Session, args: ProjectSaveArgs) -> ToolResult<
     let open = session.project_mut()?;
     check_revision(open.project(), args.expected_revision)?;
     open.save()?;
-    ToolOutput::new(
+    let output = ToolOutput::new(
         format!("Saved {}.", open.file_path()),
         json!({ "path": open.file_path(), "saved_revision": open.saved_revision }),
-    )
+    )?;
+    Ok(with_history_notice(open, output))
 }
 
 /// `project_close`.
