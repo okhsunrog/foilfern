@@ -162,9 +162,9 @@ pub struct Opening {
 }
 
 /// A pin which can only be reached across a critical net because that net
-/// joins two pins of the same part with a trace. Arrays for ESD protection
-/// join them inside, so that the lines can end at the pins and leave the
-/// space below the part to the other pins. Only the datasheet knows this.
+/// joins two pins of the same part with a trace. Some parts join them inside,
+/// so that the line can end at the pins and leave the space below the part to
+/// the other pins. Others need the trace. Only the datasheet knows this.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct EnclosedPin {
     /// Such as `U2.5`.

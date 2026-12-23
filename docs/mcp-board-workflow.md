@@ -24,7 +24,8 @@ projects keep their own copies of library elements.
 Keep the requirements explicit: circuit function, supply voltages,
 interfaces, component constraints, dimensions, layer count and fabrication
 rules. Ask for missing electrical requirements before making consequential
-choices. Derive pin functions and ratings from the part's datasheet;
+choices. Derive pin functions and ratings from the part's datasheet, and
+follow its recommended layout where it has one;
 matching a library name is not evidence that the part fits the circuit.
 `server_info.host_tools` tells whether this host can turn downloaded
 datasheets into text for `docs_query` and `part_validate`: `ocr` recognizes
@@ -328,17 +329,6 @@ If traces of another net open the pour below a critical net, call
 nets for them, for example below a connector body, and returns a checked
 candidate with the coverage before and after. A crossing which stays has a
 reason in `detours.remaining`.
-
-`enclosed` there names a pin which a trace of the critical net shuts in below
-its own part, such as the supply pin of an ESD chip between two data lines.
-Look at the inner connections and the layout in the datasheet. If the part
-joins the two pins of the line, the line runs through the part: give its two
-sides different net names in the schematic, remove the traces below the part
-and lead the supply out between the pins there. Only if the part does not join
-them is one short crossing at a right angle the best there is. A way around the
-ends of the lines can reach 100 % as well, but its slot then lies between the
-lines and the ground pins of the chip they end at, which the coverage does not
-show.
 
 Use `trace_path_measure` to compare the explicit routed path between two
 same-net pads without collecting trace segments manually:

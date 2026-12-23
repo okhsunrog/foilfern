@@ -163,7 +163,7 @@ the next task merely because their last paragraph once said "next".
   schematic: the same net name on both sides of the chip asks for traces below
   it, although the chip joins its pins inside. With `USB_CONN_DP` and `USB_DP`
   as two nets, pin 5 is free, nothing crosses and all lines have 100 %. API 99
-  names such pins, and both guides describe the two names. Routed from
+  names such pins and points to the datasheet. Routed from
   scratch, the same board has 100 % and 92 % after 6 seconds. USB pairs are
   measured without being declared. The search prices the area below a signal by
   length now, so it crosses at a right angle instead of diagonally.

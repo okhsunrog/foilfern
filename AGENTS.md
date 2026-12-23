@@ -165,6 +165,10 @@ code changes using the same build profile, board snapshot and request.
   the bump before merging; intermediate commits, fixes and follow-up changes
   within the same branch keep that number. Branches without MCP contract or
   capability changes do not bump it.
+- Every agent reads the guides `docs/mcp-schematic-workflow.md` and
+  `docs/mcp-board-workflow.md` in full. Put there only what nearly every board
+  needs. A tool reports a special case when it occurs on the board at hand, and
+  knowledge about one part stays in its datasheet.
 - Commit and push each completed logical step to the current branch's upstream
   by default. Parallel porting agents work in separate git worktrees and
   leave their changes for the coordinating agent to review.

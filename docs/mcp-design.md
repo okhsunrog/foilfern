@@ -2064,9 +2064,10 @@ open length, trace length and vias of the net before and after, and
 
 `enclosed` (API 99) lists pins of the crossing net at parts where the critical
 net runs from pin to pin, e.g. `{"pin":"U2.5","joined":["U2.3","U2.4"]}`. The
-copper cannot tell whether the part joins these pins inside, so the summary
-sends the agent to the datasheet and names the way out: two net names, no trace
-below the part, and the supply between its pins.
+copper cannot tell whether the part joins these pins inside (USBLC6-2) or needs
+the trace (RClamp0524P and TPD4E05U06 call the opposite pins NC), so the summary
+only sends the agent to the datasheet. With two net names for one line DRC does
+not notice if it is open.
 
 `routing_compare` with `automatic` does the same for the copper of its
 candidates after the comparison and reports it as `candidates[].detours`.
