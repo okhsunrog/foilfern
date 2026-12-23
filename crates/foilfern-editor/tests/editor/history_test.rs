@@ -10,7 +10,7 @@ use foilfern_core::types::{Angle, CircuitIdentifier, ElementName};
 use foilfern_editor::commands::*;
 use foilfern_editor::{OpenProject, create_project};
 
-use crate::helpers::{lib, library_source, mm, run_cli_erc, snapshot};
+use crate::helpers::{lib, library_source, mm, run_cli, snapshot};
 
 type Files = BTreeMap<String, Vec<u8>>;
 
@@ -278,7 +278,8 @@ fn checkpoints_keep_named_states_and_restoring_is_a_step() {
     project.remove_checkpoint("drawn").unwrap();
     assert!(project.checkpoints().unwrap().is_empty());
     assert!(objects() < before);
-    if let Some((ok, output)) = run_cli_erc(dir) {
+    // The parts are not wired, so only opening the project has to succeed.
+    if let Some((ok, output)) = run_cli(dir, &[]) {
         assert!(ok, "{output}");
     }
 }

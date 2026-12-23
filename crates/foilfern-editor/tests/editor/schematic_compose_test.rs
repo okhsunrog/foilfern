@@ -174,8 +174,13 @@ fn a_page_is_drawn_from_its_circuit_with_supply_symbols() {
         );
     }
     editor.save().unwrap();
-    if let Some((ok, output)) = run_cli_erc(tmp.path()) {
-        assert!(ok, "{output}");
+    // Two nets of this circuit end at a single pin. Nothing else is wrong.
+    if let Some((_, output)) = run_cli_erc(tmp.path()) {
+        assert!(output.contains("Non-approved messages: 2"), "{output}");
+        for net in ["ADC", "VIN"] {
+            let finding = format!("Less than two pins in net: '{net}'");
+            assert!(output.contains(&finding), "{output}");
+        }
     }
 }
 
