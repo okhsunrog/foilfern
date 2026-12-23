@@ -21,7 +21,9 @@ $F render script.json film.mp4     # 1080p at 30 fps
 ```
 
 `film.mp4` appears when it is complete, until then it is `film.part.mp4`. If the
-driver resets the GPU, `render` starts it again at the first missing picture.
+driver resets the GPU, `render` starts it again at the first missing picture. On
+an Intel GPU (Meteor Lake, Mesa 26.3.1) which hung in 10 of 13 runs,
+`INTEL_DEBUG=sync` gave none in 4.
 `sound` and `render` need ffmpeg on `PATH`, e.g. with
 `nix shell nixpkgs#ffmpeg`.
 

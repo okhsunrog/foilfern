@@ -24,6 +24,8 @@ use crate::stage::Stage;
 const PARALLEL: usize = 6;
 /// Losses of the GPU in a row without a single new picture.
 const LOSSES: u32 = 3;
+/// Time for the driver after the first of them, longer after the next.
+const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
 
 /// The part of a film to render and its format.
 #[derive(Debug, Clone, Copy)]
@@ -147,7 +149,7 @@ fn persist(count: u32, mut attempt: impl FnMut(&mut u32) -> Result<()>) -> Resul
             return Err(error.context(format!("picture {written} of {count}")));
         }
         eprintln!("The GPU was lost at picture {written}. Starting it again.");
-        thread::sleep(Duration::from_secs(u64::from(losses)));
+        thread::sleep(PAUSE * losses);
     }
     Ok(())
 }
