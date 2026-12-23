@@ -489,6 +489,11 @@ impl<'a> Painter<'a> {
         let hidden = film.tracks.opacity("parts", t) < 0.5;
         for (name, model) in &last.poses {
             let Some(pose) = film.pose(name, t) else {
+                // A later state brings it. The teaser may have shown it.
+                stage.pose(name, Transform::default(), false);
+                for top in [true, false] {
+                    stage.pose(&solder(name, top), Transform::default(), false);
+                }
                 continue;
             };
             let drop = film.drops.iter().find(|(n, _)| n == name);

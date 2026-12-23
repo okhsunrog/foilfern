@@ -24,8 +24,9 @@ use crate::stage::Stage;
 const PARALLEL: usize = 6;
 /// Losses of the GPU in a row without a single new picture.
 const LOSSES: u32 = 3;
-/// Time for the driver after the first of them, longer after the next.
-const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
+/// Time for the driver after the first of them, longer after the next. A new
+/// start within three seconds hung at once, again and again.
+const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 15_000 });
 
 /// The part of a film to render and its format.
 #[derive(Debug, Clone, Copy)]
