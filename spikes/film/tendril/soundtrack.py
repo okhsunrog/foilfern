@@ -213,7 +213,8 @@ rate_music, music = wavfile.read(R / "stems/music.wav")
 assert rate == rate_music == SR
 for start, end, offset, volume in [
     (0, 30, 16, 0.71),
-    (30, 32, 52, 0.49),
+    (30, 31, 52, 0.49),
+    (31, 32, 57, 0.69),
     (32, 56, 58, 0.69),
 ]:
     part = fx[start * SR : end * SR]
@@ -226,9 +227,9 @@ for start, end, offset, volume in [
     if offset == 16:
         add(keys, offset, music[: len(time)] * fade(time, 0.55)[:, None], 0.53)
 
-for cut in (3, 6, 12, 16, 24, 32, 36, 41, 46, 52.5, 58, 61, 65, 72, 76):
+for cut in (3, 6, 12, 16, 24, 32, 36, 41, 46, 52.5, 57, 61, 65, 72, 76):
     sweep(cut - 0.35, 0.62, 0.039, True)
-    if cut in (6, 16, 46, 58, 76):
+    if cut in (6, 16, 46, 57, 76):
         sweep(cut - 0.02, 0.58, 0.038, False)
 for i in range(4):
     tick(6.82 + 0.34 * i, 0.073, -0.44 + i * 0.24)

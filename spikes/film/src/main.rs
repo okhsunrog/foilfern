@@ -222,7 +222,7 @@ fn main() -> Result<()> {
         Task::Counts { script, fps } => {
             let film = load(&script)?;
             let fps = fps as f32;
-            let frames = (film.duration() * fps).max(1.) as u32;
+            let frames = (film.duration() * fps).round().max(1.) as u32;
             let mut output = std::io::stdout().lock();
             use std::io::Write;
             write!(output, "[")?;

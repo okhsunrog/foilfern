@@ -4,7 +4,7 @@
     "first": "states/1-route1/tendril.lpp",
     "second": "states/2-route2/tendril.lpp",
     "stitched": "states/3-stitched/tendril.lpp",
-    "final": "states/6-finished/tendril.lpp"
+    "final": "states/7-usb/tendril.lpp"
   },
   "models": {"J1": "models/usb4105.step"},
   "markings": {
@@ -39,8 +39,8 @@
     {"at":25,"time":3,"do":"camera","yaw":14,"pitch":31,"zoom":1.03},
     {"at":28,"time":2,"do":"camera","yaw":0,"pitch":86,"focus":{"nets":["USB_DP","USB_DM"]},"zoom":0.5},
     {"at":28,"time":2.25,"do":"light","nets":["USB_DP","USB_DM"],"color":"#adff51","glow":4,"others":0.42},
-    {"at":30,"time":2,"do":"route","to":"final"},
-    {"at":31.5,"time":1.5,"do":"light","nets":["USB_DP","USB_DM"],"color":"#adff51","glow":4,"pulse":true},
+    {"at":30.75,"time":1.25,"do":"route","to":"final"},
+    {"at":31.5,"time":1.5,"do":"light","nets":["USB_DP","USB_DM","USB_CONN_DP","USB_CONN_DM"],"color":"#adff51","glow":4,"pulse":true},
     {"at":32,"time":1.5,"do":"pour"},
     {"at":32,"time":1.5,"do":"camera","yaw":-12,"pitch":42,"zoom":1.14,"focus":{}},
     {"at":33.5,"time":1.5,"do":"mask"},
