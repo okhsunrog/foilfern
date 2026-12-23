@@ -64,7 +64,7 @@ impl Layout {
         };
         let page = match (format, log) {
             (Format::Wide, true) => [705., 80., 1165., 920.],
-            (Format::Wide, false) => [120., 130., 1680., 800.],
+            (Format::Wide, false) => [120., 108., 1680., 888.],
             (Format::Tall, true) => [60., 200., 960., 880.],
             (Format::Tall, false) => [60., 200., 960., 1480.],
             (Format::Square, true) => [60., 140., 960., 520.],

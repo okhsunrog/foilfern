@@ -6,7 +6,7 @@ use bevy::prelude::Transform;
 use foilfern_render3d::SurfaceRole;
 
 use crate::board::{Trace, Via, bounds};
-use crate::film::{Film, LANDING};
+use crate::film::{Film, Flight, LANDING};
 use crate::growth::{Growth, Pierce};
 use crate::overlay::{Layout, Moment, Overlay, Shown};
 use crate::script::{Action, Format, Place, Scene};
@@ -90,6 +90,15 @@ impl Levels {
     fn of(&self, trace: &Trace, lift: [f32; 2], offset: f32) -> (f32, f32) {
         let (z, up) = self.at(usize::from(!trace.top), lift, offset);
         (z + trace.inside, up)
+    }
+
+    /// The copper layer of a trace, counted from above.
+    fn layer(&self, trace: &Trace) -> usize {
+        if trace.top {
+            return 0;
+        }
+        let depth = 1. - trace.inside / self.thickness;
+        (depth * (self.inner + 1) as f32).round() as usize
     }
 
     /// The slabs between the copper layers from above: their lower and upper
@@ -244,6 +253,36 @@ fn solder(part: &str, top: bool) -> String {
 /// millimeter of `explode`, like that of the outer layers.
 const SLAB_GAP: f32 = 0.7;
 
+/// Room between the layers side by side, more in height for their names, and
+/// the distance of a name from its layer.
+const CARD_GAP: Vec2 = Vec2::new(7., 13.);
+const CARD_NAME: f32 = 5.2;
+/// Copper of the layers side by side: darker, so that its traces stand out.
+const CARD_COPPER: Look = Look {
+    color: [0.70, 0.42, 0.20, 1.],
+    glow: [0.; 3],
+    metallic: 0.55,
+    roughness: 0.46,
+};
+/// Traces on the copper of the top and of the other layers.
+const CARD_TRACES: [Look; 2] = [
+    Look::flat([0.80, 0.08, 0.03, 1.]),
+    Look::flat([0.02, 0.17, 0.66, 1.]),
+];
+/// Their width, which leaves the gaps between neighbors open.
+const CARD_TRACE: f32 = 0.8;
+/// How high parts fly before they are gone.
+const AWAY: f32 = 95.;
+
+/// The card of an outer side, if the layers lie side by side.
+fn outer(cards: &[Vec3], side: usize) -> Option<Vec3> {
+    if side == 0 {
+        cards.first().copied()
+    } else {
+        cards.last().copied()
+    }
+}
+
 /// Seconds of a cut through black on each side.
 const DIP: f32 = 0.24;
 /// Distance of the measures from the edge of the board, and of their texts.
@@ -305,13 +344,27 @@ impl<'a> Painter<'a> {
     /// Puts schematic and texts over the board.
     pub fn finish(&self, mut frame: Vec<u8>, t: f32) -> Result<Vec<u8>> {
         let size = self.overlay.size();
-        if let Some((sheet, span)) = &self.film.sheet
+        if let Some((pages, span)) = &self.film.sheet
             && t > span.start
             && t < span.end() + 0.25
         {
-            let leave = smooth(part(t, span.end() - 0.7, 0.95));
-            let own = (t - span.start) * 5.4 / span.time.max(0.1);
-            sheet.draw(&mut frame, size, &self.layout, own - 0.4, leave);
+            let each = span.time.max(0.1) / pages.len() as f32;
+            let now = (((t - span.start) / each) as usize).min(pages.len() - 1);
+            let own = t - span.start - each * now as f32;
+            let (drawn, leave) = if pages.len() == 1 {
+                let leave = part(t, span.end() - 0.7, 0.95);
+                (own * 5.4 / each - 0.4, leave)
+            } else {
+                // Each page is complete for half of its time, so that a
+                // viewer can stop the film and read it.
+                let leave = if now + 1 < pages.len() {
+                    part(own, each - 0.12, 0.12)
+                } else {
+                    part(t, span.end() - 0.15, 0.4)
+                };
+                (own * 9.5 / each, leave)
+            };
+            pages[now].draw(&mut frame, size, &self.layout, drawn, smooth(leave));
         }
         for xray in &self.xrays {
             xray.draw(&mut frame, size.0, t);
@@ -406,6 +459,40 @@ impl<'a> Painter<'a> {
     fn extent(&self) -> (Vec2, Vec2) {
         let outline = &self.film.state(&self.film.base).outline;
         bounds(outline.iter().copied()).unwrap_or_default()
+    }
+
+    /// The look of a copper layer.
+    fn plate(&self, t: f32) -> Look {
+        let apart = self.film.cards.as_ref().map_or(0., |c| c.apart(t));
+        mix(COPPER, CARD_COPPER, smooth(apart))
+    }
+
+    /// Where the top of each copper layer is while they lie side by side,
+    /// from above and row by row. Empty while the board is in one piece.
+    fn cards(&self, t: f32) -> Vec<Vec3> {
+        let film = self.film;
+        let apart = film.cards.as_ref().map_or(0., |c| c.apart(t));
+        if apart <= 0. {
+            return Vec::new();
+        }
+        let base = film.state(&film.base);
+        let count = base.inner.len() + 2;
+        let columns = (count as f32).sqrt().ceil() as usize;
+        let rows = count.div_ceil(columns);
+        let (low, high) = self.extent();
+        let step = high - low + CARD_GAP;
+        let middle = |count: usize| (count - 1) as f32 / 2.;
+        (0..count)
+            .map(|i| {
+                let (column, row) = ((i % columns) as f32, (i / columns) as f32);
+                let place = Vec2::new(column - middle(columns), middle(rows) - row) * step;
+                // One card after the other, from the top of the pile.
+                let late = 0.08 * i as f32;
+                let way = smooth(part(apart, late, 1. - 0.08 * (count - 1) as f32));
+                let z = base.thickness * (1. - i as f32 / count as f32);
+                (place * way).extend(z)
+            })
+            .collect()
     }
 
     /// How much of the measures is drawn at a time, 0 to 1.
@@ -536,16 +623,28 @@ impl<'a> Painter<'a> {
                 continue;
             };
             let drop = film.drops.iter().find(|(n, _)| n == name);
-            let f = drop.map_or(1., |(_, span)| span.at(t));
-            let visible = f > 0. && (drop.is_some() || shown > 0.) && !hidden;
+            let mut f = drop.map_or(1., |(_, span)| span.at(t));
+            let mut landed = drop.map_or(1., |(_, span)| part(t, span.end(), WETTING));
+            let mut there = f > 0. && (drop.is_some() || shown > 0.);
+            let mut rise = 0.;
+            match film.cards.as_ref().and_then(|c| c.flight(name, t)) {
+                Some(Flight::Leaving(gone)) => {
+                    (rise, landed) = (AWAY * gone * gone, 1. - part(gone, 0., 0.1));
+                }
+                Some(Flight::Away) => there = false,
+                Some(Flight::Falling(span)) => {
+                    (f, landed) = (span.at(t), part(t, span.end(), WETTING));
+                }
+                None => {}
+            }
+            let visible = there && !hidden;
             let turn = Quat::from_rotation_z((pose.angle - model.angle).to_radians());
-            let up = fall(f) * 34. + levels.parts;
+            let up = fall(f) * 34. + rise + levels.parts;
             let at = pose.at.extend(up) - turn * model.at.extend(0.);
             let place = Transform::from_translation(at).with_rotation(turn);
             stage.pose(name, place, visible);
             // Solder rises when the part lies on its pads and is gone as
             // soon as it leaves them.
-            let landed = drop.map_or(1., |(_, span)| part(t, span.end(), WETTING));
             let lying = 1. - (levels.parts.abs() / 0.4).min(1.);
             let wet = smooth(landed) * lying * film.rest(name, t);
             for top in [true, false] {
@@ -570,6 +669,20 @@ impl<'a> Painter<'a> {
             Some((state, span)) if t >= span.start => state,
             _ => &film.base,
         };
+        // The pieces of the board: how thick they are and where they lie. It
+        // stays in one piece until its layers move apart.
+        let cards = self.cards(t);
+        let slabs: Vec<(f32, Vec3)> = if !cards.is_empty() {
+            let thick = levels.thickness / cards.len() as f32;
+            let lower = cards.iter().map(|top| *top - Vec3::Z * thick);
+            lower.map(|at| (thick, at)).collect()
+        } else if levels.gap > 0. {
+            let slabs = levels.slabs();
+            let slabs = slabs.map(|[low, high, lift]| (high - low, Vec3::Z * (low + lift)));
+            slabs.collect()
+        } else {
+            vec![(levels.thickness, Vec3::Z * levels.body)]
+        };
         let triangles = |role| {
             let mut out = Triangles::default();
             for p in film
@@ -579,26 +692,46 @@ impl<'a> Painter<'a> {
                 .iter()
                 .filter(|p| p.role == role)
             {
-                // The board stays in one piece until its layers move apart.
-                let whole = [0., levels.thickness, levels.body];
-                let apart: Vec<_> = levels.slabs().collect();
-                for [low, high, lift] in if levels.gap > 0. { apart } else { vec![whole] } {
-                    let share = (high - low) / levels.thickness;
+                for (thick, at) in &slabs {
+                    let share = thick / levels.thickness;
                     let raised = p.positions.iter();
-                    let raised = raised.map(|[x, y, z]| [*x, *y, low + z * share + lift]);
+                    let raised = raised.map(|[x, y, z]| [x + at.x, y + at.y, z * share + at.z]);
                     out.positions.extend(raised);
                     out.normals.extend(&p.normals);
                 }
             }
             out
         };
-        let slabs = levels.slabs().zip(&film.state(state).inner);
-        for (i, ([low, _, lift], copper)) in slabs.enumerate() {
+        // Where the copper inside the board is while it can be seen.
+        let places: Vec<Vec3> = if cards.is_empty() {
+            let slabs = levels.slabs().take(levels.inner);
+            let below = slabs.map(|[low, _, lift]| Vec3::Z * (low + lift - levels.gap));
+            below.filter(|_| levels.gap > 0.).collect()
+        } else {
+            cards[1..=levels.inner].to_vec()
+        };
+        for (i, copper) in film.state(state).inner.iter().enumerate() {
             let mut plate = Triangles::default();
-            if levels.gap > 0. {
-                plate.polygons(copper, low + lift - levels.gap, 1.)?;
+            if let Some(place) = places.get(i) {
+                plate.polygons(copper, 0.015, 1.)?;
+                plate = plate.moved(*place);
             }
-            stage.surface(&format!("copper inside {i}"), plate, COPPER);
+            stage.surface(&format!("copper inside {i}"), plate, self.plate(t));
+        }
+        // On copper only its color shows a trace.
+        for i in 0..levels.inner + 2 {
+            let mut lines = Triangles::default();
+            let shown = film.cards.as_ref().map_or(0., |c| c.label(i, t));
+            if let Some(card) = cards.get(i).filter(|_| shown > 0.) {
+                let traces = &film.state(state).traces;
+                for trace in traces.iter().filter(|t| levels.layer(t) == i) {
+                    let width = trace.width * CARD_TRACE;
+                    lines.capsule(trace.a, trace.b, width, 0.035, 1.);
+                }
+                lines = lines.moved(*card);
+            }
+            let look = CARD_TRACES[usize::from(i > 0)].alpha(shown);
+            stage.surface(&format!("traces of layer {i}"), lines, look);
         }
         let opacity = film.tracks.opacity("body", t);
         let dark = Look::flat([0.10, 0.135, 0.18, 1.]);
@@ -619,7 +752,10 @@ impl<'a> Painter<'a> {
             let layer = format!("copper.{side}");
             let (z, up) = levels.at(i, levels.copper, 0.02);
             let mut pads = Triangles::default();
-            if shown > 0. {
+            if let Some(card) = outer(&cards, i) {
+                pads.polygons(&now.sides[i].pads, 0.02, 1.)?;
+                pads = pads.moved(card);
+            } else if shown > 0. {
                 pads.polygons(&now.sides[i].pads, z, up)?;
             }
             let look = GOLD
@@ -840,8 +976,14 @@ impl<'a> Painter<'a> {
             let radius = film.reach * (0.25 * flood + 0.75 * flood * flood) + 0.2;
             let area = shapes::discs(&last.seeds, radius)?;
             let inner = shapes::discs(&last.seeds, radius - 0.35)?;
+            let cards = self.cards(t);
             for (i, side) in last.sides.iter().enumerate() {
                 let (z, up) = levels.at(i, levels.copper, 0.015);
+                if let Some(card) = outer(&cards, i) {
+                    copper[i].polygons(&side.copper, 0.015, 1.)?;
+                    copper[i] = std::mem::take(&mut copper[i]).moved(card);
+                    continue;
+                }
                 if flood >= 1. {
                     copper[i].polygons(&side.copper, z, up)?;
                     continue;
@@ -855,7 +997,8 @@ impl<'a> Painter<'a> {
         for ((side, copper), edge) in SIDE_NAMES.iter().zip(copper).zip(edges) {
             let layer = format!("copper.{side}");
             let opacity = film.tracks.opacity(&layer, t);
-            let look = COPPER.glowing(EMBER, film.tracks.glow(&layer, t));
+            let look = self.plate(t);
+            let look = look.glowing(EMBER, film.tracks.glow(&layer, t));
             stage.surface(&format!("copper {side}"), copper, look.alpha(opacity));
             let look = COPPER.glowing([1., 0.5, 0.18], glow);
             stage.surface(&format!("pour edge {side}"), edge, look.alpha(opacity));
@@ -1007,6 +1150,15 @@ impl<'a> Painter<'a> {
                 let at = self.project(Vec3::new(x, y, z), t);
                 measures.push((format!("{length} mm"), at, grown));
             }
+        }
+        if let Some(cards) = &film.cards {
+            let (low, high) = self.extent();
+            let below = Vec3::new((low.x + high.x) / 2., low.y - CARD_NAME, 0.);
+            for (i, (label, card)) in cards.labels.iter().zip(self.cards(t)).enumerate() {
+                let at = self.project(below + card, t);
+                measures.push((label.clone(), at, cards.label(i, t)));
+            }
+            measures.retain(|(_, _, opacity)| *opacity > 0.);
         }
         // Cuts between the later scene and the story go through black.
         let mut veil = 0_f32;

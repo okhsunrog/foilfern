@@ -33,8 +33,8 @@ struct File {
     format: Format,
     /// Projects by name. Paths are relative to the script.
     states: BTreeMap<String, PathBuf>,
-    /// The schematic page as SVG, for the scene `sheet`.
-    sheet: Option<PathBuf>,
+    /// The schematic page as SVG, for the scene `sheet`, or several.
+    sheet: Option<Pages>,
     /// 3D models by designator, for parts whose library has none: a STEP file
     /// or `usb-c`. They are placed on the pads of the part.
     #[serde(default)]
@@ -52,6 +52,13 @@ struct File {
     #[serde(default)]
     log: Feed,
     scenes: Vec<Map<String, Value>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Pages {
+    One(PathBuf),
+    Many(Vec<PathBuf>),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -410,6 +417,12 @@ pub enum Action {
     Explode {
         by: f32,
     },
+    /// The parts fly off and the copper layers lie down side by side.
+    Spread {
+        labels: Vec<String>,
+    },
+    /// The layers become a board again and the parts fall back onto it.
+    Gather,
     Flip {
         by: f32,
     },
@@ -451,7 +464,7 @@ pub struct Script {
     pub title: String,
     pub format: Format,
     pub states: BTreeMap<String, PathBuf>,
-    pub sheet: Option<PathBuf>,
+    pub sheets: Vec<PathBuf>,
     pub models: BTreeMap<String, PathBuf>,
     pub markings: BTreeMap<String, Marking>,
     pub metal: BTreeMap<String, String>,
@@ -490,8 +503,8 @@ const TIMING: [&str; 9] = [
     "name", "at", "with", "after", "gap", "time", "wait", "clock", "log",
 ];
 
-const ACTIONS: &str = "tease, spec, sheet, outline, parts, route, fly, explode, join, flip, pour, \
-                       mask, xray, camera, animate, light, measure, title, stats, caption, end, \
+const ACTIONS: &str = "tease, spec, sheet, outline, parts, route, fly, explode, join, spread, \
+                       gather, flip, pour, mask, xray, camera, animate, light, measure, title, stats, caption, end, \
                        pause";
 
 /// The action with its default length and whether the next scene waits.
@@ -511,6 +524,12 @@ fn action(kind: &str, rest: Map<String, Value>) -> Result<(Action, f32, bool)> {
     #[serde(deny_unknown_fields)]
     struct State {
         state: Option<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Labels {
+        #[serde(default)]
+        labels: Vec<String>,
     }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -546,6 +565,11 @@ fn action(kind: &str, rest: Map<String, Value>) -> Result<(Action, f32, bool)> {
             (Action::Explode { by }, 1.6, true)
         }
         "join" => plain(rest, Action::Explode { by: 0. }, 1.3, true)?,
+        "spread" => {
+            let labels = read::<Labels>(rest)?.labels;
+            (Action::Spread { labels }, 4.8, true)
+        }
+        "gather" => plain(rest, Action::Gather, 4.8, true)?,
         "flip" => {
             let by = read::<By>(rest)?.by.unwrap_or(180.);
             (Action::Flip { by }, 1.8, true)
@@ -604,7 +628,7 @@ impl Script {
         let paths = script
             .states
             .values_mut()
-            .chain(script.sheet.as_mut())
+            .chain(&mut script.sheets)
             .chain(models.filter(|p| p.extension().is_some()))
             .chain(script.audio.as_mut().and_then(|a| a.file.as_mut()))
             .chain(specs);
@@ -694,7 +718,11 @@ impl Script {
             title: raw.title,
             format: raw.format,
             states: raw.states,
-            sheet: raw.sheet,
+            sheets: match raw.sheet {
+                Some(Pages::One(page)) => vec![page],
+                Some(Pages::Many(pages)) => pages,
+                None => Vec::new(),
+            },
             models: raw.models,
             markings: raw.markings,
             metal: raw.metal,
@@ -733,6 +761,19 @@ mod tests {
         assert_eq!(starts, [0., 0.5, 0.5, 3.5, 3.5, 7.]);
         // A camera move or a caption does not make the film longer.
         assert_eq!(s.end, 4.5);
+    }
+
+    #[test]
+    fn a_schematic_has_one_page_or_several() {
+        let sheets = |sheet: Value| {
+            let raw = json!({"states":{"a":"a.lpp"},"sheet":sheet,"scenes":[{"do":"sheet"}]});
+            Script::new(serde_json::from_value(raw).unwrap())
+                .unwrap()
+                .sheets
+        };
+        assert_eq!(sheets(json!("a.svg")), [PathBuf::from("a.svg")]);
+        assert_eq!(sheets(json!(["a.svg", "b.svg"])).len(), 2);
+        assert!(sheets(json!(null)).is_empty());
     }
 
     #[test]

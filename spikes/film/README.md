@@ -66,7 +66,7 @@ one, all moves are the script's.
 | `scenes` | The film, see below. |
 | `title` | Small text beside the name at the top. |
 | `format` | `wide` (default), `tall` for phones, or `square`. |
-| `sheet` | The schematic page as SVG, from an output job. |
+| `sheet` | The schematic page as SVG, from an output job, or a list of pages. |
 | `models` | STEP files by designator for parts whose library has no 3D model. They are placed on the pads by themselves. `usb-c` is a drawn one. |
 | `markings` | What is printed on parts, by designator, instead of the marking in the project: `{"U1":{"lines":["STM32F","042K6T6"],"date":"6 51"}}`. |
 | `metal` | The color of what is metal in the 3D model of a part, such as the shield of a radio module: `{"U6":"#ffffff"}`. |
@@ -106,12 +106,14 @@ A scene starts when the one before it ends. Every scene can also have:
 |---|---|
 | `tease` | Shows the board as it is in a later scene, then cuts to what follows. `of` names that scene, a `camera` move for example. Default: `end`. |
 | `spec` | The text the work started from. `file` is Markdown or plain text. `marks` are passages to mark: `[{"text":"no larger than 45 × 30 mm","label":"max 45 × 30 mm"}]`, exact words in the order of the text. The labels gather in a list beside the page. |
-| `sheet` | The schematic draws itself. |
+| `sheet` | The schematic draws itself. Several pages follow each other, 1.2 s each are enough to stop the film and read one. |
 | `outline` | The edge of the board draws itself, the body appears. |
 | `parts` | The parts of `state` fall onto the board. |
 | `route` | Copper changes to that of state `to`: removed traces burn, moved parts travel, new traces grow and new parts fall. |
 | `fly` | Like `route` for the listed `nets`, one after the other. The camera follows the head of the trace and goes below the board where the trace does. |
 | `explode`, `join` | The layers move apart by `by` (default 7) and together again. Copper inside the board comes out between the slabs. |
+| `spread` | The parts fly off and the copper layers lie down side by side, with a name from `labels` below each. All are seen from above, the bottom one through the board. Needs about 2.3 times the `zoom` of the board, `pitch` 85, and a `pause` after it. |
+| `gather` | The layers become a board again and the parts fall back onto it. |
 | `flip` | The board turns over by `by` degrees (default 180). |
 | `pour` | Planes flow out of their vias. The board gets its body. `state` is optional. |
 | `mask` | Solder mask and print sweep over the board. |

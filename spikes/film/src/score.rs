@@ -204,16 +204,27 @@ impl Score<'_> {
             let page = synth::whoosh(&mut self.noise, 0.8, 300., 2_600., 0.55);
             self.play(&page, span.start + spec.leaves(), 0.3, -0.3, 0.3);
         }
-        if let Some((_, span)) = &film.sheet {
-            // A pen that is never still.
-            let mut t = 0.;
-            while t < span.time * 0.66 {
-                let length = 0.05 + 0.13 * self.noise.unit();
-                let color = 2_400. + 1_800. * self.noise.unit();
-                let line = synth::whoosh(&mut self.noise, length, color * 0.7, color, 0.4);
-                let pan = -0.2 + 0.9 * part(t, 0., span.time * 0.66);
-                self.play(&line, span.start + t, 0.11, pan, 0.15);
-                t += length + 0.04 * self.noise.unit();
+        if let Some((pages, span)) = &film.sheet {
+            let each = span.time / pages.len() as f32;
+            let busy = each * if pages.len() == 1 { 0.66 } else { 0.42 };
+            for page in 0..pages.len() {
+                let start = span.start + each * page as f32;
+                if page > 0 {
+                    let turn = synth::whoosh(&mut self.noise, 0.24, 400., 3_200., 0.5);
+                    self.play(&turn, start - 0.12, 0.3, 0.2, 0.25);
+                    let note = synth::mallet(self.note(start, page + 1), 0.8, 0.8);
+                    self.play(&note, start, 0.26, 0.1, 0.5);
+                }
+                // A pen that is never still.
+                let mut t = 0.;
+                while t < busy {
+                    let length = 0.05 + 0.13 * self.noise.unit();
+                    let color = 2_400. + 1_800. * self.noise.unit();
+                    let line = synth::whoosh(&mut self.noise, length, color * 0.7, color, 0.4);
+                    let pan = -0.2 + 0.9 * part(t, 0., busy);
+                    self.play(&line, start + t, 0.11, pan, 0.15);
+                    t += length + 0.04 * self.noise.unit();
+                }
             }
         }
         if let Some(span) = film.outline {
@@ -301,9 +312,11 @@ impl Score<'_> {
             let points = bodies.flat_map(|p| p.positions.iter().map(|q| Vec2::new(q[0], q[1])));
             bounds(points).map_or(1., |(low, high)| (high - low).element_product())
         };
-        let areas: Vec<f32> = film.drops.iter().map(|(name, _)| area(name)).collect();
+        let again = film.cards.iter().flat_map(|c| &c.land);
+        let drops: Vec<_> = film.drops.iter().chain(again).collect();
+        let areas: Vec<f32> = drops.iter().map(|(name, _)| area(name)).collect();
         let largest = areas.iter().copied().fold(1., f32::max);
-        for ((name, span), area) in film.drops.iter().zip(areas) {
+        for ((name, span), area) in drops.into_iter().zip(areas) {
             let at = span.start + span.time * LANDING;
             let weight = (area / largest).sqrt();
             let place = state.poses.get(name).map_or(Vec2::ZERO, |p| p.at);
@@ -419,6 +432,24 @@ impl Score<'_> {
                 self.play(&air, start, 0.9, 0., 0.3);
                 let close = synth::impact(&mut self.noise, 1.3);
                 self.play(&close, end, 0.7, 0., 0.45);
+            }
+            Action::Spread { .. } => {
+                // The parts go up, then the layers slide one by one.
+                let lift = synth::whoosh(&mut self.noise, time * 0.5, 200., 4_200., 0.7);
+                self.play(&lift, start, 0.9, 0., 0.4);
+                let slide = synth::whoosh(&mut self.noise, time * 0.5, 140., 1_700., 0.4);
+                self.out.sweep(&slide, start + time * 0.45, 1., -0.6, 0.6);
+                for k in 0..4 {
+                    let t = self.near(end - 0.2 + 0.2 * k as f32, 4.);
+                    let note = synth::bell(self.note(t, k + 2), 1.4);
+                    self.play(&note, t, 0.17, -0.45 + 0.3 * k as f32, 0.7);
+                }
+            }
+            Action::Gather => {
+                let slide = synth::whoosh(&mut self.noise, time * 0.4, 200., 2_600., 0.85);
+                self.play(&slide, start, 0.9, 0., 0.3);
+                let close = synth::impact(&mut self.noise, 1.2);
+                self.play(&close, start + time * 0.4, 0.6, 0., 0.4);
             }
             Action::Flip { .. } => {
                 let air = synth::whoosh(&mut self.noise, time, 160., 1_900., 0.5);

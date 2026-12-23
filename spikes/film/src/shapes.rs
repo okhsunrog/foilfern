@@ -1,7 +1,7 @@
 //! Triangles for flat copper, mask and print.
 
 use anyhow::Result;
-use bevy::math::Vec2;
+use bevy::math::{Vec2, Vec3};
 use clipper::PolyFillType::{EvenOdd, NonZero};
 use clipper::{IntPoint, PolyNode};
 use foilfern_core::utils::clipper_helpers as ch;
@@ -15,6 +15,14 @@ pub struct Triangles {
 }
 
 impl Triangles {
+    /// The same triangles at another place.
+    pub fn moved(mut self, by: Vec3) -> Self {
+        for p in &mut self.positions {
+            *p = (Vec3::from(*p) + by).into();
+        }
+        self
+    }
+
     fn push(&mut self, p: [Vec2; 3], z: f32, up: f32) {
         let turn = (p[1] - p[0]).perp_dot(p[2] - p[0]) * up < 0.;
         let order = if turn { [0, 2, 1] } else { [0, 1, 2] };

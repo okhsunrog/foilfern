@@ -89,6 +89,53 @@ pub struct Tease {
     of: Span,
 }
 
+/// The copper layers side by side, like cards on a table.
+pub struct Cards {
+    /// The layers slide out and back.
+    out: Span,
+    back: Option<Span>,
+    /// Names of the layers from above.
+    pub labels: Vec<String>,
+    /// When each part flies off and falls down again.
+    leave: Vec<(String, Span)>,
+    pub land: Vec<(String, Span)>,
+}
+
+/// Where a part is on its way off the board or back.
+pub enum Flight {
+    Leaving(f32),
+    Away,
+    Falling(Span),
+}
+
+impl Cards {
+    /// How far the layers are out, 0 to 1.
+    pub fn apart(&self, t: f32) -> f32 {
+        self.out.at(t) * (1. - self.back.map_or(0., |b| b.at(t)))
+    }
+
+    /// How much of the label `i` is there, 0 to 1.
+    pub fn label(&self, i: usize, t: f32) -> f32 {
+        let come = part(t, self.out.end() - 0.2 + 0.2 * i as f32, 0.35);
+        let go = self.back.map_or(0., |b| part(t, b.start - 0.1, 0.25));
+        smooth(come) * (1. - smooth(go))
+    }
+
+    /// `None` while the part lies on the board as before.
+    pub fn flight(&self, name: &str, t: f32) -> Option<Flight> {
+        let of = |spans: &[(String, Span)]| {
+            let own = spans.iter().find(|(n, s)| n == name && t >= s.start);
+            own.map(|(_, span)| *span)
+        };
+        let leave = of(&self.leave)?;
+        Some(match of(&self.land) {
+            Some(land) => Flight::Falling(land),
+            None if leave.at(t) < 1. => Flight::Leaving(leave.at(t)),
+            None => Flight::Away,
+        })
+    }
+}
+
 /// A scene with a start and a length.
 #[derive(Debug, Clone, Copy)]
 pub struct Span {
@@ -128,6 +175,8 @@ fn energy(action: &Action) -> Option<f32> {
         Action::Mask => 1.,
         Action::Explode { by } if *by > 0. => 0.55,
         Action::Explode { .. } => 1.,
+        Action::Spread { .. } => 0.6,
+        Action::Gather => 1.,
         Action::Flip { .. } => 0.65,
         Action::End { .. } => 0.4,
         Action::Tease { .. } => 0.55,
@@ -152,7 +201,8 @@ pub struct Film {
     pub spec: Option<(Spec, Span)>,
     pub changes: Vec<Change>,
     pub lights: Vec<Spotlight>,
-    pub sheet: Option<(Sheet, Span)>,
+    /// Schematic pages, one after the other in their time.
+    pub sheet: Option<(Vec<Sheet>, Span)>,
     pub outline: Option<Span>,
     /// Drop order: name, start and length.
     pub drops: Vec<(String, Span)>,
@@ -160,6 +210,7 @@ pub struct Film {
     /// Distance the pour flows from its vias.
     pub reach: f32,
     pub mask: Option<Span>,
+    pub cards: Option<Cards>,
     pub ending: Option<Span>,
     pub teases: Vec<Tease>,
     pub measures: Vec<Span>,
@@ -241,6 +292,7 @@ impl Film {
             pour: None,
             reach: 1.,
             mask: None,
+            cards: None,
             ending: None,
             teases: Vec::new(),
             measures: Vec::new(),
@@ -417,6 +469,8 @@ impl Film {
             Action::Route(_) => shot(side * 5., 60., 0.94),
             Action::Explode { by } if *by > 0. => shot(-28., 24., 1.12),
             Action::Explode { .. } => shot(-8., 52., 1.),
+            Action::Spread { .. } => shot(0., 84., 2.4),
+            Action::Gather => shot(-8., 52., 1.),
             Action::Flip { .. } => shot(side * 8., 56., 1.),
             Action::Pour { .. } => shot(-8., 60., 1.),
             Action::Mask => shot(14., 50., 1.),
@@ -441,12 +495,15 @@ impl Film {
                 self.spec = Some((spec, span));
             }
             Action::Sheet => {
-                let file = self.script.sheet.as_ref();
-                let file = file.context("the script has no `sheet` file")?;
-                self.sheet = Some((Sheet::load(file)?, span));
+                let files = &self.script.sheets;
+                ensure!(!files.is_empty(), "the script has no `sheet` file");
+                let load =
+                    |file: &PathBuf| Sheet::load(file).with_context(|| file.display().to_string());
+                let pages = files.iter().map(load).collect::<Result<_>>()?;
+                self.sheet = Some((pages, span));
             }
             Action::Outline => self.outline = Some(span),
-            Action::Parts { .. } => self.drop_parts(span),
+            Action::Parts { .. } => self.drops = self.rain(span),
             Action::Route(r) => {
                 let nets = r.nets.iter().chain(&r.skip).chain(&r.first);
                 self.check_nets(&nets.cloned().collect::<Vec<_>>(), &r.to)?;
@@ -489,6 +546,49 @@ impl Film {
             Action::Explode { by } => {
                 let ease = if *by > 0. { Ease::Out } else { Ease::Smooth };
                 self.key("explode", span.start, span.time, *by, ease)?;
+            }
+            Action::Spread { labels } => {
+                ensure!(self.cards.is_none(), "there can be only one");
+                ensure!(
+                    self.pour.is_some(),
+                    "the layers have no copper before `pour`"
+                );
+                let layers = self.state(&self.base).inner.len() + 2;
+                ensure!(
+                    labels.len() <= layers,
+                    "{} labels for {layers} layers",
+                    labels.len()
+                );
+                let share = |from: f32, time: f32| Span {
+                    start: span.start + from * span.time,
+                    time: time * span.time,
+                };
+                // The last one to land is the first one to go.
+                let lift = share(0., 0.42);
+                let mut leave = self.rain(lift);
+                for (_, own) in &mut leave {
+                    own.start = (lift.start + lift.end() - own.end()).max(lift.start);
+                }
+                let fade = share(0.3, 0.14);
+                self.coat(fade, 0.)?;
+                self.cards = Some(Cards {
+                    out: share(0.44, 0.56),
+                    back: None,
+                    labels: labels.clone(),
+                    leave,
+                    land: Vec::new(),
+                });
+            }
+            Action::Gather => {
+                let share = |from: f32, time: f32| Span {
+                    start: span.start + from * span.time,
+                    time: time * span.time,
+                };
+                self.coat(share(0.38, 0.14), 1.)?;
+                let land = self.rain(share(0.46, 0.54));
+                let cards = self.cards.as_mut().context("no `spread` before it")?;
+                ensure!(cards.back.is_none(), "there can be only one");
+                (cards.back, cards.land) = (Some(share(0., 0.4)), land);
             }
             Action::Flip { by } => {
                 let to = self.tracks.get("board.flip", span.start) + by;
@@ -654,8 +754,17 @@ impl Film {
         Ok(())
     }
 
+    /// Shows or hides solder mask and print.
+    fn coat(&mut self, span: Span, to: f32) -> Result<()> {
+        for layer in ["mask.top", "mask.bottom", "silk.top", "silk.bottom"] {
+            let name = format!("{layer}.opacity");
+            self.key(&name, span.start, span.time, to, Ease::Smooth)?;
+        }
+        Ok(())
+    }
+
     /// Large parts fall first, the small ones rain down after them.
-    fn drop_parts(&mut self, span: Span) {
+    fn rain(&self, span: Span) -> Vec<(String, Span)> {
         let mut sizes: BTreeMap<String, f32> = BTreeMap::new();
         for p in self.states[&self.base].device_parts() {
             let corners = p.positions.iter().map(|q| Vec2::new(q[0], q[1]));
@@ -669,7 +778,7 @@ impl Film {
         let fall = FALL.min(span.time * 0.4);
         let steps = order.len().max(2) as f32 - 1.;
         let grid = self.note(4.);
-        self.drops = order
+        order
             .into_iter()
             .enumerate()
             .map(|(i, (name, _))| {
@@ -680,7 +789,7 @@ impl Film {
                 let start = landing - fall * LANDING;
                 (name, Span { start, time: fall })
             })
-            .collect();
+            .collect()
     }
 
     /// All copper at a time between changes.
@@ -1055,5 +1164,33 @@ impl Film {
 
     pub fn duration(&self) -> f32 {
         self.script.end
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_leave_before_the_layers_spread_and_return_after() {
+        let span = |start, time| Span { start, time };
+        let part = |start, time| vec![("U1".to_owned(), span(start, time))];
+        let cards = Cards {
+            out: span(2., 2.),
+            back: Some(span(8., 2.)),
+            labels: Vec::new(),
+            leave: part(0., 1.),
+            land: part(11., 1.),
+        };
+        assert!(cards.flight("U1", -0.1).is_none());
+        assert!(cards.flight("U2", 5.).is_none());
+        assert!(matches!(cards.flight("U1", 0.5), Some(Flight::Leaving(f)) if f == 0.5));
+        assert!(matches!(cards.flight("U1", 5.), Some(Flight::Away)));
+        assert!(matches!(cards.flight("U1", 11.5), Some(Flight::Falling(_))));
+        // It stays where it fell.
+        assert!(matches!(cards.flight("U1", 60.), Some(Flight::Falling(s)) if s.at(60.) == 1.));
+        let apart = [1., 3., 5., 9., 12.].map(|t| cards.apart(t));
+        assert_eq!(apart, [0., 0.5, 1., 0.5, 0.]);
+        assert_eq!([cards.label(0, 5.), cards.label(0, 9.)], [1., 0.]);
     }
 }
