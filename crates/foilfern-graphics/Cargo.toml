@@ -1,6 +1,6 @@
 [package]
 name = "foilfern-graphics"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 
@@ -8,9 +8,9 @@ license.workspace = true
 base64 = "0.23.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
 kurbo = "0.13.1"
-foilfern-canvas = { version = "0.1.0", path = "../foilfern-canvas" }
-foilfern-core = { version = "0.1.0", path = "../foilfern-core" }
-foilfern-i18n = { version = "0.1.0", path = "../foilfern-i18n" }
+foilfern-canvas = { version = "0.2.0", path = "../foilfern-canvas" }
+foilfern-core = { version = "0.2.0", path = "../foilfern-core" }
+foilfern-i18n = { version = "0.2.0", path = "../foilfern-i18n" }
 lopdf = "0.47.0"
 resvg = "0.49.0"
 static_assertions = "1.1.0"

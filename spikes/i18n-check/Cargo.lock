@@ -1208,6 +1208,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
+name = "foilfern-i18n"
+version = "0.2.0"
+dependencies = [
+ "sys-locale",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1943,8 +1950,8 @@ dependencies = [
 name = "i18n-check"
 version = "0.1.0"
 dependencies = [
- "i-slint-backend-testing",
  "foilfern-i18n",
+ "i-slint-backend-testing",
  "slint",
  "slint-build",
 ]
@@ -2419,13 +2426,6 @@ dependencies = [
  "libc",
  "plain",
  "redox_syscall 0.9.4",
-]
-
-[[package]]
-name = "foilfern-i18n"
-version = "0.1.0"
-dependencies = [
- "sys-locale",
 ]
 
 [[package]]

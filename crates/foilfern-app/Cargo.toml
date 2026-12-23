@@ -1,6 +1,6 @@
 [package]
 name = "foilfern-app"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 description = "LibrePCB graphical application (Slint UI)"
@@ -23,18 +23,18 @@ chrono = { version = "0.4.45", default-features = false, features = ["std", "clo
 clap = { version = "4.6.7", features = ["derive"] }
 clipboard-rs = { version = "0.3.5", default-features = false, features = ["wayland"] }
 env_logger = "0.11.11"
-foilfern-app-ui = { version = "0.1.0", path = "ui" }
-foilfern-canvas = { version = "0.1.0", path = "../foilfern-canvas", features = ["slint"] }
-foilfern-core = { version = "0.1.0", path = "../foilfern-core" }
-foilfern-editor = { version = "0.1.0", path = "../foilfern-editor" }
-foilfern-graphics = { version = "0.1.0", path = "../foilfern-graphics" }
-foilfern-i18n = { version = "0.1.0", path = "../foilfern-i18n" }
-foilfern-import = { version = "0.1.0", path = "../foilfern-import" }
-foilfern-mcp = { version = "0.1.0", path = "../foilfern-mcp", features = ["http"] }
-foilfern-network = { version = "0.1.0", path = "../foilfern-network" }
-foilfern-render3d = { version = "0.1.0", path = "../foilfern-render3d" }
-foilfern-scene = { version = "0.1.0", path = "../foilfern-scene" }
-foilfern-step = { version = "0.1.0", path = "../foilfern-step" }
+foilfern-app-ui = { version = "0.2.0", path = "ui" }
+foilfern-canvas = { version = "0.2.0", path = "../foilfern-canvas", features = ["slint"] }
+foilfern-core = { version = "0.2.0", path = "../foilfern-core" }
+foilfern-editor = { version = "0.2.0", path = "../foilfern-editor" }
+foilfern-graphics = { version = "0.2.0", path = "../foilfern-graphics" }
+foilfern-i18n = { version = "0.2.0", path = "../foilfern-i18n" }
+foilfern-import = { version = "0.2.0", path = "../foilfern-import" }
+foilfern-mcp = { version = "0.2.0", path = "../foilfern-mcp", features = ["http"] }
+foilfern-network = { version = "0.2.0", path = "../foilfern-network" }
+foilfern-render3d = { version = "0.2.0", path = "../foilfern-render3d" }
+foilfern-scene = { version = "0.2.0", path = "../foilfern-scene" }
+foilfern-step = { version = "0.2.0", path = "../foilfern-step" }
 log = "0.4.34"
 open = "5.4.4"
 parking_lot = "0.12.5"

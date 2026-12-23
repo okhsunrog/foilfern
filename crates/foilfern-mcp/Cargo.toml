@@ -1,6 +1,6 @@
 [package]
 name = "foilfern-mcp"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 
@@ -27,16 +27,16 @@ alphanumeric-sort = "1.5.8"
 axum = { version = "0.8.9", optional = true }
 base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive"] }
-clipper = { version = "0.1.0", path = "../clipper" }
+clipper = { version = "0.2.0", path = "../clipper" }
 dirs = "7.0.0"
 env_logger = "0.11.11"
-foilfern-core = { version = "0.1.0", path = "../foilfern-core" }
-foilfern-editor = { version = "0.1.0", path = "../foilfern-editor" }
-foilfern-graphics = { version = "0.1.0", path = "../foilfern-graphics" }
-foilfern-import = { version = "0.1.0", path = "../foilfern-import" }
-foilfern-network = { version = "0.1.0", path = "../foilfern-network" }
-foilfern-scene = { version = "0.1.0", path = "../foilfern-scene" }
-foilfern-step = { version = "0.1.0", path = "../foilfern-step" }
+foilfern-core = { version = "0.2.0", path = "../foilfern-core" }
+foilfern-editor = { version = "0.2.0", path = "../foilfern-editor" }
+foilfern-graphics = { version = "0.2.0", path = "../foilfern-graphics" }
+foilfern-import = { version = "0.2.0", path = "../foilfern-import" }
+foilfern-network = { version = "0.2.0", path = "../foilfern-network" }
+foilfern-scene = { version = "0.2.0", path = "../foilfern-scene" }
+foilfern-step = { version = "0.2.0", path = "../foilfern-step" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 log = "0.4.34"
 lopdf = { version = "0.48.0", default-features = false }

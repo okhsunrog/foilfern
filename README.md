@@ -76,8 +76,18 @@ pins inside, and led the supply out below it.
 
 ## Quick start
 
-Release 0.1.0 is older than most of what you read here, so build from source for
-now. Linux on x86_64 is the tested platform.
+Download the tool server for Linux on x86_64 (glibc 2.35 or newer):
+
+```sh
+curl -LO https://github.com/okhsunrog/foilfern/releases/download/v0.2.0/foilfern-0.2.0-linux-x86_64.tar.gz
+tar xf foilfern-0.2.0-linux-x86_64.tar.gz
+install -D foilfern-0.2.0-linux-x86_64/bin/foilfern-mcp ~/.local/bin/foilfern-mcp
+```
+
+The archive also has the desktop editor and the command line tool, and there is an
+AppImage of all three. [Downloads in detail](docs/releases.md)
+
+Or build it, on NixOS for example:
 
 ```sh
 git clone https://github.com/okhsunrog/foilfern
@@ -87,8 +97,8 @@ cargo install --locked --path crates/foilfern-mcp
 ```
 
 Without Nix, [`scripts/cloud-setup.sh`](scripts/cloud-setup.sh) prepares Debian or
-Ubuntu. The build needs an upstream LibrePCB checkout for its stroke font, and both
-ways provide it.
+Ubuntu for the build. It needs an upstream LibrePCB checkout for its stroke font,
+and both ways provide it.
 
 Then connect your agent:
 

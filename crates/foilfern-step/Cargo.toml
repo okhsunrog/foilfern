@@ -1,14 +1,14 @@
 [package]
 name = "foilfern-step"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 anyhow = "1.0.104"
-clipper = { version = "0.1.0", path = "../clipper" }
+clipper = { version = "0.2.0", path = "../clipper" }
 libm = "0.2.16"
-foilfern-core = { version = "0.1.0", path = "../foilfern-core" }
+foilfern-core = { version = "0.2.0", path = "../foilfern-core" }
 monstertruck-io = "0.4.1"
 monstertruck-meshing = "0.4.1"
 monstertruck-modeling = "0.4.1"
