@@ -4,10 +4,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use bevy::math::{Vec2, Vec3};
-use foilfern_render3d::{MeshPart, SurfaceRole};
+use foilfern_render3d::{MeshPart, Pose};
 use foilfern_step::{ModelFootprint, ModelPose, PadArea, PlacedModel, StepModel};
-
-use crate::board::Pose;
 
 /// Heights are above the side of the part.
 struct Builder {
@@ -19,15 +17,7 @@ struct Builder {
 impl Builder {
     fn new(name: &str, pose: Pose, board: f32, color: [f32; 4]) -> Self {
         Self {
-            part: MeshPart {
-                name: name.to_owned(),
-                role: SurfaceRole::Device,
-                color,
-                metallic: 0.,
-                roughness: 0.5,
-                positions: Vec::new(),
-                normals: Vec::new(),
-            },
+            part: MeshPart::body(name.to_owned(), color),
             pose,
             board,
         }
@@ -204,11 +194,6 @@ fn step(
         .map(|s| {
             let [r, g, b] = s.material.color.map(|c| c as f32);
             MeshPart {
-                name: name.to_owned(),
-                role: SurfaceRole::Device,
-                color: [r, g, b, s.material.opacity as f32],
-                metallic: 0.15,
-                roughness: 0.45,
                 positions: s.positions.into_iter().map(place).collect(),
                 normals: s
                     .normals
@@ -218,6 +203,7 @@ fn step(
                         pose.turn([n.x, n.y, z])
                     })
                     .collect(),
+                ..MeshPart::body(name.to_owned(), [r, g, b, s.material.opacity as f32])
             }
         })
         .collect();

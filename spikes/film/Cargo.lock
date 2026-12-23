@@ -2196,6 +2196,7 @@ dependencies = [
  "earcutr",
  "foilfern-core",
  "foilfern-step",
+ "half",
  "libm",
  "static_assertions",
  "thiserror 2.0.21",

@@ -10,8 +10,18 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::marking::Marking;
 use crate::overlay::Line;
+
+/// What is printed on a part.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Marking {
+    /// Lines as in the datasheet.
+    pub lines: Vec<String>,
+    /// Date code, at the lower right of a large package.
+    #[serde(default)]
+    pub date: String,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,7 +39,8 @@ struct File {
     /// or `usb-c`. They are placed on the pads of the part.
     #[serde(default)]
     models: BTreeMap<String, PathBuf>,
-    /// What is printed on chips, by designator.
+    /// What is printed on parts, by designator. Without it they have the
+    /// marking of the project.
     #[serde(default)]
     markings: BTreeMap<String, Marking>,
     /// Music and sounds. Without it the film is silent.

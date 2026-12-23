@@ -209,6 +209,14 @@ impl Front {
     }
 }
 
+/// Seconds solder takes to rise at a part.
+const WETTING: f32 = 0.4;
+
+/// Name of the solder of a part on one side.
+fn solder(part: &str, top: bool) -> String {
+    format!("{part} solder {}", SIDE_NAMES[usize::from(!top)])
+}
+
 pub struct Painter<'a> {
     film: &'a Film,
     layout: Layout,
@@ -219,8 +227,12 @@ impl<'a> Painter<'a> {
     pub fn new(film: &'a Film, stage: &mut Stage) -> Self {
         let has_log = !film.script.log.is_empty();
         let layout = Layout::new(film.script.format, has_log);
-        for p in film.state(film.state_at(f32::MAX)).device_parts() {
+        let last = film.state(film.state_at(f32::MAX));
+        for p in last.device_parts() {
             stage.body(&p.name, p);
+        }
+        for p in last.joints() {
+            stage.body(&solder(&p.name, p.normals[0][2] > 0.), p);
         }
         Self {
             film,
@@ -381,6 +393,24 @@ impl<'a> Painter<'a> {
             let at = pose.at.extend(up) - turn * model.at.extend(0.);
             let place = Transform::from_translation(at).with_rotation(turn);
             stage.pose(name, place, visible);
+            // Solder rises when the part lies on its pads and is gone as
+            // soon as it leaves them.
+            let landed = drop.map_or(1., |(_, span)| part(t, span.end(), WETTING));
+            let lying = 1. - (levels.parts.abs() / 0.4).min(1.);
+            let wet = smooth(landed) * lying * film.rest(name, t);
+            for top in [true, false] {
+                // The film draws copper a little higher than the mesh does.
+                let (ground, over) = if top {
+                    (levels.thickness, 0.012)
+                } else {
+                    (0., -0.012)
+                };
+                let at = place.translation.with_z(ground * (1. - wet) + over);
+                let place = place
+                    .with_translation(at)
+                    .with_scale(Vec3::new(1., 1., wet.max(0.01)));
+                stage.pose(&solder(name, top), place, visible && wet > 0.01);
+            }
         }
     }
 

@@ -7,8 +7,9 @@ use std::thread;
 
 use anyhow::{Context, Result, bail, ensure};
 use bevy::math::Vec2;
+use foilfern_render3d::Pose;
 
-use crate::board::{Pose, Spot, State, Trace, Via, bounds, um};
+use crate::board::{Spot, State, Trace, Via, bounds, um};
 use crate::growth::{Plan, Settings, follow, plan};
 use crate::script::{Action, Ease, Focus, Format, Order, Scene, Script, Shot, Style};
 use crate::sheet::Sheet;
@@ -747,6 +748,22 @@ impl Film {
             angle: a.angle + (b.angle - a.angle) * f,
             bottom: b.bottom,
         })
+    }
+
+    /// Whether a part lies on its pads, 1, or is on the way to others, 0.
+    pub fn rest(&self, name: &str, t: f32) -> f32 {
+        let (Some(c), Some(now)) = (
+            self.changes.iter().rfind(|c| c.start <= t),
+            self.pose(name, t),
+        ) else {
+            return 1.;
+        };
+        let away = [&c.from, &c.to]
+            .into_iter()
+            .filter_map(|state| self.state(state).poses.get(name))
+            .map(|p| p.at.distance(now.at))
+            .fold(f32::INFINITY, f32::min);
+        1. - (away / 0.3).min(1.)
     }
 
     /// Traces and vias on the board, as a viewer counts them.

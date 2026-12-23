@@ -23,6 +23,7 @@ use bevy::render::renderer::RenderDevice;
 use bevy::render::{RenderApp, RenderPlugin};
 use bevy::window::ExitCondition;
 use foilfern_render3d::MeshPart;
+use foilfern_render3d::look::{self, Looks};
 
 use crate::shapes::Triangles;
 
@@ -90,6 +91,7 @@ pub struct Stage {
     below: Entity,
     surfaces: BTreeMap<String, Surface>,
     parts: BTreeMap<String, Entity>,
+    looks: Looks,
     target: Handle<Image>,
     output: mpsc::Receiver<(u64, Vec<u8>)>,
     /// Pictures which arrived before their turn.
@@ -104,6 +106,10 @@ pub struct Stage {
 /// pictures some updates later; by its number none is taken for another.
 #[derive(Component)]
 struct Ticket(u64);
+
+/// Strength of the studio in reflections and as ambient light, in cd/m².
+const REFLECTIONS: f32 = 600.;
+const AMBIENT: f32 = 200.;
 
 /// Pictures the GPU may have in work.
 const AHEAD: u64 = 4;
@@ -135,10 +141,8 @@ impl Stage {
         }
         app.finish();
         app.cleanup();
-        app.insert_resource(GlobalAmbientLight {
-            brightness: 230.,
-            ..default()
-        });
+        // The studio around the board is the ambient light.
+        app.insert_resource(GlobalAmbientLight::NONE);
         let shadows = CascadeShadowConfigBuilder {
             num_cascades: 2,
             minimum_distance: 1.,
@@ -202,11 +206,15 @@ impl Stage {
         image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
             | TextureUsages::RENDER_ATTACHMENT
             | TextureUsages::COPY_SRC;
-        let target = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        let target = images.add(image);
+        let looks = Looks::new(&mut images);
+        let studio = look::environment(&mut images, REFLECTIONS, AMBIENT);
         let camera = app
             .world_mut()
             .spawn((
                 Camera3d::default(),
+                studio,
                 Camera {
                     clear_color: Color::srgb_u8(12, 15, 20).into(),
                     ..default()
@@ -250,6 +258,7 @@ impl Stage {
             below,
             surfaces: BTreeMap::new(),
             parts: BTreeMap::new(),
+            looks,
             target,
             output,
             early: BTreeMap::new(),
@@ -344,18 +353,17 @@ impl Stage {
 
     /// Adds a body to the part `name`; [`Self::pose`] moves the part.
     pub fn body(&mut self, name: &str, part: &MeshPart) {
-        let mesh = self.mesh(Triangles {
-            positions: part.positions.clone(),
-            normals: part.normals.clone(),
-        });
-        let material = self.material(Look {
-            color: part.color,
-            glow: [0.; 3],
-            metallic: part.metallic,
-            roughness: part.roughness,
-        });
         let board = self.board;
+        let material = StandardMaterial {
+            double_sided: true,
+            cull_mode: None,
+            ..self.looks.material(part)
+        };
         let world = self.app.world_mut();
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(look::mesh(part));
+        let material = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(material);
         let root = *self.parts.entry(name.to_owned()).or_insert_with(|| {
             world
                 .spawn((Transform::default(), Visibility::Hidden, ChildOf(board)))

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use bevy::math::Vec2;
 use clipper::PolyFillType::{EvenOdd, NonZero};
 use foilfern_core::export::BoardSide;
@@ -17,11 +17,10 @@ use foilfern_core::project::board::{Board, BoardDevice, BoardPhysicalGeometry};
 use foilfern_core::project::{AssemblyVariantId, BoardId, Project, ProjectLoader};
 use foilfern_core::types::{Layer, Point};
 use foilfern_core::utils::clipper_helpers as ch;
-use foilfern_render3d::{BoardMesh, MeshPart, SurfaceRole};
+use foilfern_render3d::{BoardMesh, BoardSnapshot, Marking, MeshPart, Pose, SurfaceRole};
 use foilfern_step::{ModelFootprint, StepModel, pad_areas};
 
-use crate::marking::{self, Marking};
-use crate::props;
+use crate::{props, script};
 
 pub type Polygons = Vec<clipper::Path>;
 
@@ -49,43 +48,6 @@ pub struct Via {
     pub size: f32,
     pub hole: f32,
     pub net: String,
-}
-
-/// Position and rotation (degrees) of a part.
-#[derive(Debug, Clone, Copy)]
-pub struct Pose {
-    pub at: Vec2,
-    pub angle: f32,
-    /// Below the board. The part is turned over its Y axis, then by `angle`.
-    pub bottom: bool,
-}
-
-impl Pose {
-    /// From the footprint to a board of this thickness. Heights in the
-    /// footprint are above the side of the part.
-    pub fn place(&self, [x, y, z]: [f32; 3], board: f32) -> [f32; 3] {
-        let [x, y, z] = self.turn([x, y, z]);
-        let z = if self.bottom { z } else { z + board };
-        [x + self.at.x, y + self.at.y, z]
-    }
-
-    /// A direction in the footprint as one on the board.
-    pub fn turn(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
-        let side = if self.bottom { -1. } else { 1. };
-        let p = Vec2::from_angle(self.angle.to_radians()).rotate(Vec2::new(x * side, y));
-        [p.x, p.y, z * side]
-    }
-
-    /// From the board to the footprint, the reverse of `place`.
-    pub fn back(&self, [x, y, z]: [f32; 3], board: f32) -> [f32; 3] {
-        let p = Vec2::new(x, y) - self.at;
-        let p = Vec2::from_angle(-self.angle.to_radians()).rotate(p);
-        if self.bottom {
-            [-p.x, p.y, -z]
-        } else {
-            [p.x, p.y, z - board]
-        }
-    }
 }
 
 /// Flat regions of one board side.
@@ -134,19 +96,6 @@ fn footprint<'a>(project: &'a Project, device: &BoardDevice) -> Option<&'a Footp
     let element = library.device(&device.lib_device())?;
     let package = library.package(&element.package_uuid())?;
     package.footprints().by_uuid(&device.lib_footprint())
-}
-
-/// Pad 1 of a part, or A1, in the coordinates of its footprint.
-fn pin_one(project: &Project, device: &BoardDevice) -> Option<Vec2> {
-    let library = project.library();
-    let element = library.device(&device.lib_device())?;
-    let package = library.package(&element.package_uuid())?;
-    let first = |name: &str| name == "1" || name == "A1";
-    let pad = package.pads().iter().find(|p| first(p.name().as_str()))?;
-    let footprint = package.footprints().by_uuid(&device.lib_footprint())?;
-    let pads = footprint.pads().iter();
-    let mut pads = pads.filter(|p| p.package_pad_uuid() == Some(pad.uuid()));
-    pads.next().map(|p| vec(p.pad().position()))
 }
 
 /// Shifts bodies whose library places them beside their pads.
@@ -212,7 +161,7 @@ impl State {
     pub fn load(
         file: &Path,
         models: &BTreeMap<String, PathBuf>,
-        markings: &BTreeMap<String, Marking>,
+        markings: &BTreeMap<String, script::Marking>,
     ) -> Result<Self> {
         let file = FilePath::new(file.canonicalize()?).context("project path")?;
         let fs = TransactionalFileSystem::open_ro(&file.parent_dir().context("no parent")?)?;
@@ -235,7 +184,8 @@ impl State {
             .assembly_variants()
             .first()
             .map(|v| AssemblyVariantId(v.uuid()));
-        let mut bodies = BoardMesh::from_project(&project, id, variant)?;
+        let snapshot = BoardSnapshot::from_project(&project, id, variant)?;
+        let mut bodies = BoardMesh::placed(&snapshot)?;
         let mut notes = settle(&project, board, &mut bodies)?;
         let mut mesh = BoardMesh {
             parts: mesh
@@ -313,11 +263,7 @@ impl State {
                 continue;
             };
             let name = c.name().to_string();
-            let pose = Pose {
-                at: vec(device.position()),
-                angle: device.rotation().to_deg() as f32,
-                bottom: device.mirrored(),
-            };
+            let pose = Pose::from(&device.transform());
             if !mesh.parts.iter().any(|p| p.name == name) {
                 if let Some(model) = models.get(&name) {
                     let areas = footprint(&project, device).map_or(Vec::new(), pad_areas);
@@ -334,16 +280,23 @@ impl State {
                     bare.push(name.clone());
                 }
             }
-            if let Some(marking) = markings.get(&name) {
-                let body: Vec<_> = mesh.parts.iter().filter(|p| p.name == name).collect();
-                let font = &board.settings().default_font;
-                let font = project.stroke_fonts().font(font)?;
-                let pin = pin_one(&project, device);
-                let print = marking::build(marking, &body, pose, thickness, pin, font)
-                    .with_context(|| format!("the marking of {name}"))?;
-                mesh.parts.extend(print);
-            }
             poses.insert(name, pose);
+        }
+        // Only now all bodies are where they stay.
+        mesh.solder(&data);
+        let mut prints = snapshot.markings;
+        for (name, marking) in markings.iter().filter(|(n, _)| poses.contains_key(*n)) {
+            let font = &board.settings().default_font;
+            let font = project.stroke_fonts().font(font)?;
+            let print = Marking::new(font, &marking.lines, &marking.date);
+            prints.insert(name.clone(), print);
+        }
+        for (name, print) in &prints {
+            let done = mesh.mark(&data, name, print);
+            ensure!(
+                done || !markings.contains_key(name),
+                "the marking of {name}: it has no 3D model with a flat top"
+            );
         }
         let tolerance = BoardPhysicalGeometry::arc_tolerance();
         let clip = |paths: &[_]| ch::paths_to_clipper(paths, tolerance);
@@ -405,6 +358,14 @@ impl State {
             .filter(|p| p.role == SurfaceRole::Device)
     }
 
+    /// The solder of parts, one mesh per part and side.
+    pub fn joints(&self) -> impl Iterator<Item = &MeshPart> {
+        self.mesh
+            .parts
+            .iter()
+            .filter(|p| p.role == SurfaceRole::SolderJoint)
+    }
+
     /// Length of all traces in millimeters.
     pub fn length(&self) -> f32 {
         self.traces.iter().map(Trace::length).sum()
@@ -444,33 +405,7 @@ impl Trace {
 
 #[cfg(test)]
 mod tests {
-    use bevy::math::{Vec2, Vec3};
-
-    use super::{Pose, substrate_z};
-
-    #[test]
-    fn parts_below_the_board_are_turned_over_and_not_mirrored() {
-        for bottom in [false, true] {
-            let pose = Pose {
-                at: Vec2::new(10., 5.),
-                angle: 90.,
-                bottom,
-            };
-            // To the right of the part and 1 mm away from the board.
-            let place = pose.place([2., 0., 1.], 1.6);
-            let expected = if bottom {
-                [10., 3., -1.]
-            } else {
-                [10., 7., 2.6]
-            };
-            assert!(Vec3::from(place).distance(expected.into()) < 1e-5);
-            let back = Vec3::from(pose.back(place, 1.6));
-            assert!(back.distance(Vec3::new(2., 0., 1.)) < 1e-5);
-            // Triangles keep their front.
-            let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|v| Vec3::from(pose.turn(v.into())));
-            assert!(x.cross(y).distance(z) < 1e-5);
-        }
-    }
+    use super::substrate_z;
 
     #[test]
     fn substrate_clears_flush_models_on_both_sides() {

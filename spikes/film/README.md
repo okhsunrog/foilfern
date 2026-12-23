@@ -65,15 +65,18 @@ one, all moves are the script's.
 | `format` | `wide` (default), `tall` for phones, or `square`. |
 | `sheet` | The schematic page as SVG, from an output job. |
 | `models` | STEP files by designator for parts whose library has no 3D model. They are placed on the pads by themselves. `usb-c` is a drawn one. |
-| `markings` | What is printed on chips, by designator: `{"U1":{"lines":["STM32F","042K6T6"],"date":"6 51"}}`. |
+| `markings` | What is printed on parts, by designator, instead of the marking in the project: `{"U1":{"lines":["STM32F","042K6T6"],"date":"6 51"}}`. |
 | `audio` | Music and sounds, see below. Without it the film is silent. |
 
-3D models of packages are shared by many parts and carry no name. `markings`
-gives a chip its own: the text as the datasheet shows it, engraved in matte
-plastic, with a dimple at pin 1, which is at the lower left of the text. Look
-the lines up in the chapter on the package or on ordering and do not guess
-them: small packages have a short code instead of the name, such as `UL26` for
-a USBLC6-2SC6. `date` is a date code and appears on packages above 4 mm.
+3D models of packages are shared by many parts and carry no name. Parts show
+the attribute `MARKING` of the project, see
+[board_assembly_review](../../docs/mcp-design.md). Set it there, then every 3D
+view has it. `markings` is for what belongs to the film only: `date` is a date
+code, which appears on packages above 4 mm. `_512_` is an underlined line.
+
+Parts are soldered where they stand on their pads, by
+[`foilfern-render3d`](../../crates/foilfern-render3d/README.md). The solder
+rises when a part has landed and is gone while it moves.
 
 A 3D model which its library puts beside the pads is moved onto them.
 
@@ -187,6 +190,6 @@ With a state they are fixed: `"{vias:first} vias, then {vias:second}"`.
 into copper changes and keyframes, `growth` plans how a connection grows,
 `tracks` holds the keyframes. `paint` draws one moment onto the Bevy scene in
 `stage`, `overlay`, `spec` and `sheet` put texts and the schematic over it.
-`props` places bodies for parts without a 3D model, `marking` prints on chips.
+`props` places bodies for parts without a 3D model.
 `score` turns the same scenes into sounds and music, `synth` makes them and
 `master` brings them to their loudness.
