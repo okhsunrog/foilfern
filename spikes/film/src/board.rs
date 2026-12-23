@@ -152,6 +152,17 @@ fn settle(project: &Project, board: &Board, mesh: &mut BoardMesh) -> Result<Vec<
     Ok(notes)
 }
 
+/// The see-through substrate and a flush STEP housing otherwise compete for
+/// the same depth when filmed from below. Inset the two faces by 2 µm in the
+/// film mesh only. Scale the hole walls with them, keeping blind holes open.
+fn substrate_z(z: f32, thickness: f32) -> f32 {
+    if thickness <= 0. || !(0. ..=thickness).contains(&z) {
+        return z;
+    }
+    let inset = 0.002_f32.min(thickness * 0.01);
+    inset + z * (1. - 2. * inset / thickness)
+}
+
 impl State {
     /// `models` are the bodies for parts whose library has none.
     pub fn load(file: &Path, models: &BTreeMap<String, PathBuf>) -> Result<Self> {
@@ -161,10 +172,15 @@ impl State {
         let mut project = ProjectLoader::new().open(dir, file.file_name())?;
         let id = BoardId(project.boards().first().context("no board")?.uuid());
         project.rebuild_planes(id, None)?;
-        let mesh = BoardMesh::from_project(&project, id, None)?;
+        let mut mesh = BoardMesh::from_project(&project, id, None)?;
         let board = project.board(id).context("no board")?;
         let data = BoardPhysicalGeometry::from_project(&project, board, None)?;
         let thickness = data.thickness.to_mm() as f32;
+        for part in mesh.parts.iter_mut().take(2) {
+            for [_, _, z] in &mut part.positions {
+                *z = substrate_z(*z, thickness);
+            }
+        }
         // Component bodies need an assembly variant.
         let variant = project
             .circuit()
@@ -364,6 +380,26 @@ impl Trace {
             a_through: self.b_through,
             b_through: self.a_through,
             ..self
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::substrate_z;
+
+    #[test]
+    fn substrate_clears_flush_models_on_both_sides() {
+        for thickness in [0.01, 1.6] {
+            let bottom = substrate_z(0., thickness);
+            let top = substrate_z(thickness, thickness);
+            assert!(0. < bottom && bottom < top && top < thickness);
+            assert!((bottom + top - thickness).abs() < 1e-6);
+            let inner = substrate_z(thickness / 4., thickness);
+            assert!(bottom < inner && inner < top);
+            for z in [-0.008, thickness + 0.008] {
+                assert_eq!(substrate_z(z, thickness), z);
+            }
         }
     }
 }
