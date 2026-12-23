@@ -594,11 +594,19 @@ impl Film {
             Action::Xray(x) => {
                 ensure!(!x.nets.is_empty(), "`nets` is empty");
                 let groups: Vec<_> = x.nets.iter().map(|n| listed(&n.net)).collect();
-                for state in std::iter::once(&x.from).chain(&x.to) {
-                    self.check_nets(&groups.concat(), state)?;
+                let known = |net: &String, state: &String| self.state(state).has_net(net);
+                for net in groups.concat() {
+                    // A net can be split or get another name in between.
+                    if !x.to.as_ref().is_some_and(|to| known(&net, to)) {
+                        self.check_nets(&[net], &x.from)?;
+                    }
                 }
                 let first = || Focus {
-                    nets: groups[0].clone(),
+                    nets: groups[0]
+                        .iter()
+                        .filter(|n| known(n, &x.from))
+                        .cloned()
+                        .collect(),
                     ..Default::default()
                 };
                 let focus = x.focus.clone().unwrap_or_else(first);

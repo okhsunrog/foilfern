@@ -149,7 +149,8 @@ trace cuts the ground below a fast signal, and how it is out of the way later:
 ```
 
 All copper of one `side` (`bottom` by default) is dark, the `nets` have their
-colors. `"net":"USB_DP,USB_DM"` gives a pair one color. The first entry is what
+colors. `"net":"USB_DP,USB_DM"` gives a pair one color. A net needs copper in one
+of the two states only, it may be split in between. The first entry is what
 the picture is about: its traces on the other side lie on top, and light runs
 along them at the end. Those of other nets are pale. `focus` and `zoom` are
 those of `camera`; the default is the first entry.
