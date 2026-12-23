@@ -1,7 +1,8 @@
 //! Render meshes from SceneData3D's canonical outlines, drill spans and regions.
 //! Unlike mechanical STEP, physical viewing includes via drills. Booleans use
 //! the shared 5 um tolerance; earcutr triangulates nested polygon holes.
-use crate::{Error, Result};
+use crate::{Error, Marking, Pose, Result, marking, solder};
+use bevy::math::Vec2;
 use clipper::{
     IntPoint,
     PolyFillType::{EvenOdd, NonZero},
@@ -18,6 +19,7 @@ use foilfern_core::{
     utils::clipper_helpers as ch,
 };
 use foilfern_step::{StepModel, TriangleSurface};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceRole {
@@ -27,6 +29,17 @@ pub enum SurfaceRole {
     Silkscreen,
     SolderPaste,
     Device,
+    /// Solder between the pads and a device.
+    SolderJoint,
+}
+
+/// Structure of a surface which is too fine for triangles.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Finish {
+    #[default]
+    Even,
+    /// The grain of molded epoxy.
+    Molded,
 }
 
 /// Expanded triangles: X/Y along the board, Z up, in millimetres.
@@ -37,6 +50,7 @@ pub struct MeshPart {
     pub color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
+    pub finish: Finish,
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
 }
@@ -49,6 +63,21 @@ impl MeshPart {
             color,
             metallic: if metal { 0.75 } else { 0. },
             roughness: if metal { 0.32 } else { 0.55 },
+            finish: Finish::Even,
+            positions: Vec::new(),
+            normals: Vec::new(),
+        }
+    }
+    /// A body of a device. Its dark plastic is molded epoxy.
+    pub fn body(name: String, color: [f32; 4]) -> Self {
+        let dark = luminance(color) < DARK && color[3] >= 1.;
+        Self {
+            name,
+            role: SurfaceRole::Device,
+            color,
+            metallic: 0.,
+            roughness: if dark { 0.6 } else { 0.45 },
+            finish: if dark { Finish::Molded } else { Finish::Even },
             positions: Vec::new(),
             normals: Vec::new(),
         }
@@ -57,6 +86,12 @@ impl MeshPart {
         self.positions.extend(p);
         self.normals.extend([normal; 3]);
     }
+}
+
+/// Bodies darker than this are plastic, whatever they touch.
+pub(crate) const DARK: f32 = 0.3;
+pub(crate) fn luminance([r, g, b, _]: [f32; 4]) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +106,9 @@ static_assertions::assert_impl_all!(BoardMesh: Send, Sync);
 /// Owned input captured before dispatching CAD/meshing work to another thread.
 pub struct BoardSnapshot {
     pub physical: BoardPhysicalGeometry,
-    models: std::collections::BTreeMap<(Uuid, Uuid), std::result::Result<Vec<u8>, String>>,
+    /// The text on parts whose marking is known, by designator.
+    pub markings: BTreeMap<String, Marking>,
+    models: BTreeMap<(Uuid, Uuid), std::result::Result<Vec<u8>, String>>,
 }
 static_assertions::assert_impl_all!(BoardSnapshot: Send, Sync);
 impl BoardSnapshot {
@@ -84,7 +121,15 @@ impl BoardSnapshot {
             .board(board)
             .ok_or_else(|| Error::Render("Board no longer exists".into()))?;
         let physical = BoardPhysicalGeometry::from_project(project, board, variant)?;
-        let mut models = std::collections::BTreeMap::new();
+        let mut markings = BTreeMap::new();
+        // Without its font a board has no other text either.
+        if let Ok(font) = project.stroke_fonts().font(&board.settings().default_font) {
+            for device in physical.devices.iter().filter(|d| !d.marking.is_empty()) {
+                let marking = Marking::new(font, &device.marking, "");
+                markings.insert(device.name.clone(), marking);
+            }
+        }
+        let mut models = BTreeMap::new();
         for device in &physical.devices {
             models
                 .entry((device.package, device.model))
@@ -98,7 +143,11 @@ impl BoardSnapshot {
                         .map_err(|e| e.to_string())
                 });
         }
-        Ok(Self { physical, models })
+        Ok(Self {
+            physical,
+            markings,
+            models,
+        })
     }
 }
 
@@ -121,6 +170,86 @@ impl BoardMesh {
         Self::from_snapshot(&BoardSnapshot::from_project(project, board, variant)?)
     }
     pub fn from_snapshot(snapshot: &BoardSnapshot) -> Result<Self> {
+        let mut output = Self::placed(snapshot)?;
+        output.solder(&snapshot.physical);
+        for (name, marking) in &snapshot.markings {
+            output.mark(&snapshot.physical, name, marking);
+        }
+        Ok(output)
+    }
+    /// Joins the bodies to their pads. This also tells which of them are
+    /// metal: what stands on a pad is a lead or a terminal.
+    pub fn solder(&mut self, data: &BoardPhysicalGeometry) {
+        let thickness = data.thickness.to_mm() as f32;
+        let (joints, metal) = solder::joints(&data.pads, &self.parts, thickness);
+        // Bodies of the same color are of the same metal.
+        let mut leads = BTreeMap::<String, Vec<[f32; 4]>>::new();
+        for part in metal.into_iter().map(|i| &self.parts[i]) {
+            if luminance(part.color) >= DARK {
+                let colors = leads.entry(part.name.clone()).or_default();
+                colors.push(part.color);
+            }
+        }
+        // How far bodies reach from the middle of the board.
+        let mut heights = BTreeMap::<String, [f32; 2]>::new();
+        let bodies = self.parts.iter_mut();
+        for part in bodies.filter(|p| p.role == SurfaceRole::Device) {
+            let Some(colors) = leads.get(&part.name) else {
+                continue;
+            };
+            let metal = colors.contains(&part.color);
+            if metal {
+                (part.metallic, part.roughness) = (1., 0.3);
+                part.finish = Finish::Even;
+                // Models paint gold as yellow, which metal turns to olive.
+                let [r, g, b, a] = part.color;
+                if r > 0.5 && g > r * 0.6 && b < r * 0.6 {
+                    let [gold_r, gold_g, gold_b] = [0.95, 0.76, 0.42];
+                    part.color = [gold_r, gold_g, gold_b, a];
+                }
+            }
+            let away = part.positions.iter().map(|p| (p[2] - thickness / 2.).abs());
+            let height = &mut heights.entry(part.name.clone()).or_default()[usize::from(metal)];
+            *height = away.fold(*height, f32::max);
+        }
+        // The terminals of a chip are as high as its body, which is glazed.
+        for part in self.parts.iter_mut().filter(|p| p.finish == Finish::Molded) {
+            if heights
+                .get(&part.name)
+                .is_some_and(|[body, metal]| *metal > body - 0.08)
+            {
+                (part.finish, part.roughness) = (Finish::Even, 0.35);
+            }
+        }
+        self.parts.extend(joints);
+    }
+    /// Prints on a part. Solder it before, so that metal is known.
+    /// Returns whether its body has a place for that.
+    pub fn mark(&mut self, data: &BoardPhysicalGeometry, name: &str, marking: &Marking) -> bool {
+        let pads: Vec<_> = data.pads.iter().filter(|p| p.device == name).collect();
+        let Some(placement) = pads.first().map(|p| p.placement) else {
+            return false;
+        };
+        let (pose, thickness) = (Pose::from(&placement), data.thickness.to_mm() as f32);
+        // Parts with two pads have no mark of pin 1, or it is in the model.
+        let first = pads.iter().find(|p| p.first && pads.len() > 2);
+        let pin = first.map(|pad| {
+            let (x, y) = pad.position.to_mm();
+            let [x, y, _] = pose.back([x as f32, y as f32, 0.], thickness);
+            Vec2::new(x, y)
+        });
+        let body: Vec<_> = self
+            .parts
+            .iter()
+            .filter(|p| p.role == SurfaceRole::Device && p.name == name)
+            .collect();
+        let print = marking::print(marking, &body, pose, thickness, pin);
+        let done = print.is_some();
+        self.parts.extend(print.into_iter().flatten());
+        done
+    }
+    /// The board with its bodies where the library puts them, not soldered.
+    pub fn placed(snapshot: &BoardSnapshot) -> Result<Self> {
         let data = &snapshot.physical;
         let read = |package, model| {
             snapshot
@@ -156,19 +285,13 @@ impl BoardMesh {
         Ok(output)
     }
     fn add_components(&mut self, surfaces: Vec<TriangleSurface>) {
-        self.parts.extend(surfaces.into_iter().map(|s| MeshPart {
-            name: s.name,
-            role: SurfaceRole::Device,
-            color: [
-                s.material.color[0] as f32,
-                s.material.color[1] as f32,
-                s.material.color[2] as f32,
-                s.material.opacity as f32,
-            ],
-            metallic: 0.15,
-            roughness: 0.45,
-            positions: s.positions,
-            normals: s.normals,
+        self.parts.extend(surfaces.into_iter().map(|s| {
+            let [r, g, b] = s.material.color.map(|c| c as f32);
+            MeshPart {
+                positions: s.positions,
+                normals: s.normals,
+                ..MeshPart::body(s.name, [r, g, b, s.material.opacity as f32])
+            }
         }));
     }
 

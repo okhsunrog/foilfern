@@ -1,14 +1,16 @@
 //! Bevy offscreen PBR renderer. No window/event loop is created here; Slint
 //! owns input and presentation. RGBA readback also works with a software UI.
 //! Adapted from Bevy's headless_renderer and gpu_readback examples (0.20).
-use crate::{BoardMesh, Error, OrbitCamera, Result, SurfaceRole};
+use crate::{
+    BoardMesh, Error, OrbitCamera, Result, SurfaceRole,
+    look::{self, Looks},
+};
 use bevy::{
     app::PluginsState,
     asset::RenderAssetUsages,
     camera::RenderTarget,
     core_pipeline::tonemapping::Tonemapping,
     light::GlobalAmbientLight,
-    mesh::PrimitiveTopology,
     prelude::*,
     render::{
         RenderPlugin,
@@ -44,7 +46,7 @@ impl Default for Visibility {
 impl Visibility {
     fn opacity(self, role: SurfaceRole) -> f32 {
         match role {
-            SurfaceRole::Device => self.devices,
+            SurfaceRole::Device | SurfaceRole::SolderJoint => self.devices,
             SurfaceRole::SolderResist => self.solder_resist,
             SurfaceRole::Silkscreen => self.silkscreen,
             SurfaceRole::SolderPaste => self.solder_paste,
@@ -72,8 +74,13 @@ pub struct Renderer {
     size: (u32, u32),
     warmed: bool,
     visibility: Visibility,
+    looks: Looks,
     pub adapter: String,
 }
+
+/// Strength of the studio in reflections and as ambient light, in cd/m².
+const REFLECTIONS: f32 = 900.;
+const AMBIENT: f32 = 260.;
 
 impl Renderer {
     pub fn new() -> Result<Self> {
@@ -120,10 +127,8 @@ impl Renderer {
             .resource::<bevy::render::renderer::RenderAdapterInfo>()
             .name
             .clone();
-        app.insert_resource(GlobalAmbientLight {
-            brightness: 350.,
-            ..default()
-        });
+        // The studio around the board is the ambient light.
+        app.insert_resource(GlobalAmbientLight::NONE);
         app.world_mut().spawn((
             DirectionalLight {
                 illuminance: 12_000.,
@@ -142,10 +147,14 @@ impl Renderer {
         ));
         let (sender, output) = mpsc::sync_channel(2);
         let target = make_target(&mut app, 640, 480);
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        let looks = Looks::new(&mut images);
+        let studio = look::environment(&mut images, REFLECTIONS, AMBIENT);
         let camera = app
             .world_mut()
             .spawn((
                 Camera3d::default(),
+                studio,
                 Camera {
                     clear_color: Color::srgb_u8(28, 31, 36).into(),
                     ..default()
@@ -174,6 +183,7 @@ impl Renderer {
             size: (640, 480),
             warmed: false,
             visibility: Visibility::default(),
+            looks,
             adapter,
         })
     }
@@ -195,40 +205,23 @@ impl Renderer {
                 .remove(material.id());
         }
         for part in &board.parts {
-            let mesh = Mesh::new(
-                PrimitiveTopology::TriangleList,
-                RenderAssetUsages::RENDER_WORLD,
-            )
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, part.positions.clone())
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, part.normals.clone());
             let mesh = self
                 .app
                 .world_mut()
                 .resource_mut::<Assets<Mesh>>()
-                .add(mesh);
-            let [r, g, b, a] = part.color;
+                .add(look::mesh(part));
             let material = self
                 .app
                 .world_mut()
                 .resource_mut::<Assets<StandardMaterial>>()
-                .add(StandardMaterial {
-                    base_color: Color::srgba(r, g, b, a),
-                    metallic: part.metallic,
-                    perceptual_roughness: part.roughness,
-                    alpha_mode: if a < 1. {
-                        AlphaMode::Blend
-                    } else {
-                        AlphaMode::Opaque
-                    },
-                    double_sided: false,
-                    ..default()
-                });
+                .add(self.looks.material(part));
             let entity = self
                 .app
                 .world_mut()
                 .spawn((Mesh3d(mesh), MeshMaterial3d(material.clone())))
                 .id();
-            self.parts.push((entity, material, part.role, a));
+            self.parts
+                .push((entity, material, part.role, part.color[3]));
         }
     }
 

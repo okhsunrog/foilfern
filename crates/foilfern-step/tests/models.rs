@@ -54,6 +54,7 @@ fn board_only_export_is_read_only() {
             transform: Default::default(),
             model_position: Default::default(),
             model_rotation: Default::default(),
+            marking: Vec::new(),
         });
     let source = std::fs::read_to_string(
         Path::new(env!("LIBREPCB_UPSTREAM_DIR"))

@@ -24,6 +24,7 @@ fn fixture() -> BoardPhysicalGeometry {
         cutouts: Vec::new(),
         holes: Vec::new(),
         devices: Vec::new(),
+        pads: Vec::new(),
         areas: BTreeMap::from([
             (Layer::TOP_COPPER, vec![outline.clone()]),
             (Layer::BOT_COPPER, vec![outline]),
@@ -34,6 +35,12 @@ fn fixture() -> BoardPhysicalGeometry {
             BTreeSet::from([Layer::BOT_LEGEND]),
         ],
     }
+}
+#[test]
+fn a_marking_has_a_line_between_bars() {
+    assert_eq!(marking_lines("STM32F | 042K6T6"), ["STM32F", "042K6T6"]);
+    assert_eq!(marking_lines("UL26"), ["UL26"]);
+    assert!(marking_lines(" | ").is_empty());
 }
 fn contains(paths: &[Path], x: f64, y: f64) -> bool {
     let pt = point(x, y);

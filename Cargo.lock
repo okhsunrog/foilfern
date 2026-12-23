@@ -3442,6 +3442,7 @@ dependencies = [
  "earcutr",
  "foilfern-core",
  "foilfern-step",
+ "half",
  "libm",
  "png 0.18.1",
  "static_assertions",

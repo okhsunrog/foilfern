@@ -343,6 +343,7 @@ mod tests {
                 Length::from_mm(0.3).unwrap(),
             ),
             model_rotation: (Angle::DEG90, Angle::DEG0, Angle::DEG0),
+            marking: Vec::new(),
         };
         let top = device_matrix(&device, 1.6).transform_point(Point3::new(0., 1., 0.));
         assert!((top - Point3::new(8., 21., 2.9)).magnitude() < 1e-10);

@@ -13,6 +13,7 @@ foilfern-core = { version = "0.1.0", path = "../foilfern-core" }
 foilfern-step = { version = "0.1.0", path = "../foilfern-step" }
 static_assertions = "1.1.0"
 thiserror = "2.0.21"
+half = "2.7.1"
 
 [lints]
 workspace = true

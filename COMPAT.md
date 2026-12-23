@@ -631,9 +631,13 @@ Rendering only; no file is affected.
   differ; this does not alter project or manufacturing file output. The viewer
   reuses core's physical geometry and the STEP backend's placed component meshes.
 - Missing or unsupported STEP component bodies are reported while retaining
-  the PCB and successfully loaded components. Surface colors/opacity are kept;
-  material roughness and metallic response are viewer defaults because STEP
-  presentation styles do not supply the PBR parameters used by Bevy.
+  the PCB and successfully loaded components. Surface colors/opacity are kept,
+  but yellow leads become gold. STEP presentation styles do not supply the PBR
+  parameters used by Bevy, so bodies which stand on pads are drawn as metal and
+  dark ones as molded plastic.
+- Upstream shows bare leads on their pads. The viewer adds solder between them.
+- The attribute `MARKING` of a part or component is printed on its 3D model.
+  Upstream keeps it like any other attribute and does not show it in 3D.
 
 ## project (ERC, attribute lookup, BOM, JSON export)
 
@@ -1525,8 +1529,8 @@ upstream `librepcb-cli` 2.1.1 except for:
   component meshes into an offscreen image. The current Slint adapter reads
   pixels back from the GPU; direct shared-texture presentation is not wired yet.
   A supported graphics adapter is required even with Slint's software renderer.
-  There are no environment-map presets, manufacturing stackup editing, solder
-  fillets or package-editor 3D previews. Drill depths use evenly spaced enabled
+  There are no environment-map presets, manufacturing stackup editing or
+  package-editor 3D previews. Drill depths use evenly spaced enabled
   copper layers because the model does not provide dielectric layer thicknesses.
 - **Project lifecycle (M3c):** example projects are not downloaded when a
   workspace is created; wizard locations, EAGLE/KiCad import paths and

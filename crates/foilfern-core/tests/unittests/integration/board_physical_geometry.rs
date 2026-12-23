@@ -40,6 +40,14 @@ fn physical_snapshots_are_owned_read_only_and_resolve_assembly_models() {
             assert_eq!(data.board, board.id());
             assert_eq!(data.thickness, board.settings().pcb_thickness);
             assert!(data.devices.is_empty());
+            for pad in &data.pads {
+                let device = board.device(pad.component).unwrap();
+                assert_eq!(pad.placement, device.transform());
+                // Pads without a hole are on one side, which need not be the
+                // side of the device.
+                let sides = pad.copper.iter().filter(|c| !c.is_empty()).count();
+                assert_eq!(sides, if pad.holes.is_empty() { 1 } else { 2 });
+            }
             let coverage = StepAssemblyCoverage::capture(&project, board, None).unwrap();
             assert!(!coverage.model_coverage_complete);
             assert_eq!(coverage.represented_count, 0);

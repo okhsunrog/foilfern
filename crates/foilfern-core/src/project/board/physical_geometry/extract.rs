@@ -1,6 +1,7 @@
 //! Port of Board::buildScene3D() and SceneData3D::preprocess().
 use super::{
     BoardPhysicalGeometry, BoardSurfaceGeometry, PhysicalDevice, PhysicalHole, PhysicalHoleDepth,
+    PhysicalPad,
 };
 use crate::{
     geometry::{Circle, NonEmptyPath, PadGeometry, Path, Polygon, TraceAnchor, Vertex},
@@ -12,6 +13,20 @@ use crate::{
     utils::transform::Transform,
 };
 use std::collections::BTreeMap;
+
+/// Outlines of the copper of a pad on the top and on the bottom side.
+fn pad_outlines(
+    geometries: &BTreeMap<Layer, Vec<PadGeometry>>,
+    transform: &Transform,
+) -> Result<[Vec<Path>; 2]> {
+    let mut sides = [Vec::new(), Vec::new()];
+    for (side, layer) in sides.iter_mut().zip([Layer::TOP_COPPER, Layer::BOT_COPPER]) {
+        for geometry in geometries.get(&layer).into_iter().flatten() {
+            side.extend(geometry.to_outlines()?.iter().map(|p| transform.map(p)));
+        }
+    }
+    Ok(sides)
+}
 
 impl BoardPhysicalGeometry {
     /// Extracts from resolved model views without modifying the project,
@@ -35,6 +50,7 @@ impl BoardPhysicalGeometry {
             cutouts: Vec::new(),
             holes: Vec::new(),
             devices: Vec::new(),
+            pads: Vec::new(),
             areas: BTreeMap::new(),
             surfaces: std::array::from_fn(|_| BoardSurfaceGeometry::default()),
             silkscreen_layers: [
@@ -54,8 +70,9 @@ impl BoardPhysicalGeometry {
                 .ok_or(crate::project::Error::InexistentComponent(
                     device.component().0,
                 ))?;
-            if let (Some(variant), Some(model)) = (variant, device.lib_model())
-                && !device.parts(component, Some(variant)).is_empty()
+            let parts = variant.map(|v| device.parts(component, Some(v)));
+            if let (Some(parts), Some(model)) = (parts, device.lib_model())
+                && !parts.is_empty()
                 && resolved.package.models().by_uuid(&model).is_some()
             {
                 result.devices.push(PhysicalDevice {
@@ -66,17 +83,37 @@ impl BoardPhysicalGeometry {
                     transform,
                     model_position: footprint.model_position(),
                     model_rotation: footprint.model_rotation(),
+                    marking: PhysicalDevice::printed(project, board, device, &parts)?,
                 });
             }
             for pad in device.pads(project.library(), project.circuit())? {
-                result.add_pad(
-                    pad.geometries(
-                        &copper,
-                        rules,
-                        &board.anchor_trace_layers(pad.trace_anchor()),
-                    ),
-                    &Transform::new(pad.position(), pad.rotation(), pad.mirrored()),
-                )?;
+                let geometries = pad.geometries(
+                    &copper,
+                    rules,
+                    &board.anchor_trace_layers(pad.trace_anchor()),
+                );
+                let transform = Transform::new(pad.position(), pad.rotation(), pad.mirrored());
+                if pad.properties().function_needs_soldering() {
+                    let name = pad.package_pad().map(|p| p.name().as_str());
+                    result.pads.push(PhysicalPad {
+                        component: device.component(),
+                        device: component.name().to_string(),
+                        placement: device.transform(),
+                        first: matches!(name, Some("1" | "A1")),
+                        position: pad.position(),
+                        copper: pad_outlines(&geometries, &transform)?,
+                        holes: pad
+                            .properties()
+                            .holes()
+                            .iter()
+                            .map(|hole| {
+                                let path = NonEmptyPath::new(transform.map(hole.path().get()))?;
+                                Ok((path, hole.diameter()))
+                            })
+                            .collect::<Result<_>>()?,
+                    });
+                }
+                result.add_pad(geometries, &transform)?;
             }
             for text in device.stroke_texts().values() {
                 result.add_text(project, board, Some(device), text)?;
