@@ -1,5 +1,6 @@
-//! The 3D models of a board: parts without one, and models which stand
-//! beside their pads. Neither shows in a 2D view or in the DRC.
+//! The 3D models of a board: parts without one, models which stand beside
+//! their pads and chips without a marking. None of it shows in a 2D view or in
+//! the DRC.
 
 use std::collections::{BTreeMap, btree_map::Entry};
 
@@ -9,7 +10,7 @@ use foilfern_core::{
         LibraryBaseElement,
         pkg::{AssemblyType, Footprint, Package, PackageModel},
     },
-    project::{BoardId, Project},
+    project::{BoardId, Project, board::PhysicalDevice},
 };
 use foilfern_step::{ModelFit, ModelFootprint, ModelPose, StepModel, pad_areas};
 use serde_json::{Value, json};
@@ -48,6 +49,7 @@ pub(super) fn review(project: &Project, board: BoardId) -> ToolResult<ModelRevie
     let mut missing = Vec::new();
     let mut off_pads = Vec::new();
     let mut unreadable = Vec::new();
+    let mut unmarked = Vec::new();
     let mut parts = 0;
     let mut devices: Vec<_> = board
         .devices()
@@ -82,6 +84,13 @@ pub(super) fn review(project: &Project, board: BoardId) -> ToolResult<ModelRevie
             missing.push(name);
             continue;
         };
+        if name.starts_with('U') || name.starts_with("IC") {
+            let component = project.circuit().component_instance(device.component());
+            let parts = component.map(|c| device.parts(c, None)).unwrap_or_default();
+            if PhysicalDevice::printed(project, board, device, &parts)?.is_empty() {
+                unmarked.push(name.clone());
+            }
+        }
         let fit = match measured.entry((element.package_uuid(), footprint.uuid(), model.uuid())) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(measure(package, footprint, model)),
@@ -121,8 +130,12 @@ pub(super) fn review(project: &Project, board: BoardId) -> ToolResult<ModelRevie
         warnings.push("Some 3D models could not be read. See models.unreadable.".into());
     }
     let off_pads: Vec<_> = off_pads.into_iter().map(|(_, row)| row).collect();
-    Ok(ModelReview {
-        json: json!({"parts":parts,"missing":missing,"off_pads":off_pads,"unreadable":unreadable}),
-        warnings,
-    })
+    let mut json =
+        json!({"parts":parts,"missing":missing,"off_pads":off_pads,"unreadable":unreadable});
+    // Only the look of the 3D view depends on it, so this is no warning.
+    if !unmarked.is_empty() {
+        json["unmarked"] = json!({"designators":unmarked,
+            "hint":"Optional: 3D views print the attribute MARKING on a chip, for example component_update attributes {\"MARKING\":\"STM32F|042K6T6\"} with | between lines. Take it from the package or ordering chapter of the datasheet, do not guess it."});
+    }
+    Ok(ModelReview { json, warnings })
 }

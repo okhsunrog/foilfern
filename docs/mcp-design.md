@@ -1353,7 +1353,18 @@ change. The review does not gate apply.
   `pads_with_model` and, where a better position is known, the
   `library_edit_preview` arguments which correct library and project.
   `unreadable` lists files the STEP reader refuses. Test points and bare
-  copper are not counted.
+  copper are not counted. `unmarked` (API 97) names chips without the
+  attribute `MARKING`. It is a hint and no warning, only the look of 3D views
+  depends on it. `component_update {"component":"U1","attributes":{"MARKING":"STM32F|042K6T6"}}`
+  sets it, with `|` between lines and `_512_` for an underlined one. An
+  attribute of the selected part takes precedence. Take the text from the
+  datasheet: small packages have a code instead of the name, `UL26` is a
+  USBLC6-2SC6. Resistors can have one as well, but the rules differ by size,
+  tolerance and maker. Uni-Royal prints nothing on 0402 and smaller, `01C` on
+  a 10 kΩ 0603 of 1 % and `_512_` on one of 5.1 kΩ, which is not in the E96
+  series. Ceramic capacitors have no marking. `export_bom` lists it with
+  `additional_attributes` `["MARKING"]`, which helps to check an assembled
+  board.
 - `offset` and `limit` (1–200, default 32) page each list independently.
   Each list has a count, items and a nullable next offset. The review caps
   stored contacts and legend pairs at 4096 each. Truncation makes the

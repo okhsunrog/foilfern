@@ -153,6 +153,13 @@ the next task merely because their last paragraph once said "next".
   move left off the board; `erc_run` and `design_review` report `clean`
   and the reason for a partial outcome; a path vertex on a pin names that
   pin; and the board guide no longer points at repository scripts.
+- **Solder, metal and markings in 3D (2026-12-23, API 97):** the 3D view and
+  the films show soldered parts. Each joint follows the lead of the part's own
+  3D model, so a part beside its pads has none. Leads and terminals are metal
+  and reflect a computed studio, molded plastic has a grain. Parts show their
+  `MARKING` attribute, `STM32F|042K6T6` on a chip or `_512_` on a resistor.
+  `board_assembly_review` lists chips without one. Solder and markings of the
+  Tendril board take 0.02 s, its 3D models one second.
 - **Seventh autonomous run (2026-12-23, API 95):** 193 calls in 27 minutes
   with one tool error. LibrePCB 2.1.1 reopened the board with ERC 0 and
   DRC 0 and nothing approved. The schematic took one `schematic_compose`

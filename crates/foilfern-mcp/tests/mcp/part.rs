@@ -1020,6 +1020,22 @@ async fn a_model_beside_its_pads_is_found_and_corrected_in_library_and_project()
     )
     .await;
     assert_eq!(refused["error"]["kind"], "conflict", "{refused}");
+
+    // Chips are listed until they have a marking.
+    let chip = json!({"component":name,"designator":"U7"});
+    invoke(&runner, "component_update", chip).await;
+    let unmarked = |review: &Value| review["result"]["models"]["unmarked"].clone();
+    let review = invoke(&runner, "board_assembly_review", json!({})).await;
+    assert_eq!(
+        unmarked(&review)["designators"],
+        json!(["U7"]),
+        "{}",
+        review["result"]["models"]
+    );
+    let marked = json!({"component":"U7","attributes":{"MARKING":"TEST|123"}});
+    invoke(&runner, "component_update", marked).await;
+    let review = invoke(&runner, "board_assembly_review", json!({})).await;
+    assert_eq!(unmarked(&review), Value::Null);
     runner.close().await.unwrap();
 }
 

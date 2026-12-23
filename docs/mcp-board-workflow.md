@@ -526,7 +526,9 @@ in mm, using the same net-class and board rules as DRC. The `drill` and
 
 After the final edits, rerun ERC, DRC and `unrouted`. `board_assembly_review`
 adds what DRC does not check: vias in lands, print cut by mask openings, parts
-without a 3D model and models beside their pads. Export fabrication
+without a 3D model and models beside their pads. When pictures of the board
+matter, also give the chips in `models.unmarked` their marking: read it in the
+datasheet and set the attribute `MARKING` with `component_update`. Export fabrication
 files with `export_fabrication`, plus `export_bom` and `export_pick_place`
 when needed. `jobs_list` and `jobs_run` run configured output jobs, including
 graphics and STEP. Check the returned files and warnings; an absent job is

@@ -1066,7 +1066,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Review both board faces for via drills intersecting pad lands, mask or stencil openings and for legend ink clipped by mask openings. Also lists parts without a 3D model and models beside their pads, with the correcting call. Optionally compare a retained routing candidate without applying it. Reports contact locations separately from DRC."
+        description = "Review both board faces for via drills intersecting pad lands, mask or stencil openings and for legend ink clipped by mask openings. Also lists parts without a 3D model, models beside their pads with the correcting call, and chips whose marking is unknown. Optionally compare a retained routing candidate without applying it. Reports contact locations separately from DRC."
     )]
     async fn board_assembly_review(
         &self,

@@ -129,7 +129,8 @@ pub struct ComponentUpdateArgs {
     pub value: Option<String>,
     /// Attributes to set (key -> value; null removes the attribute). Keys
     /// are upper case, e.g. "MPN", "TOLERANCE"; existing attributes keep
-    /// their type and unit, new ones are plain strings.
+    /// their type and unit, new ones are plain strings. 3D views print
+    /// MARKING on the part, with | between lines, e.g. "STM32F|042K6T6".
     #[serde(default)]
     pub attributes: Option<BTreeMap<String, Option<String>>>,
     /// true: do not populate in any assembly variant (DNP); false: populate
