@@ -46,6 +46,12 @@ struct Cli {
 enum Task {
     /// Read the script and print the timeline.
     Check { script: PathBuf },
+    /// Write the visible trace and via counts per frame as JSON for external titles.
+    Counts {
+        script: PathBuf,
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=240))]
+        fps: u32,
+    },
     /// One small picture per scene on a single sheet.
     Board {
         script: PathBuf,
@@ -196,7 +202,7 @@ fn board(film: &Film, out: &Path, per_scene: usize) -> Result<()> {
 /// Makes the directories the results go to, before any work is done.
 fn prepare(task: &Task) -> Result<()> {
     let (dir, file) = match task {
-        Task::Check { .. } => (None, None),
+        Task::Check { .. } | Task::Counts { .. } => (None, None),
         Task::Still { dir, .. } => (Some(dir), None),
         Task::Sound { out, stems, .. } => (stems.as_ref(), Some(out)),
         Task::Board { out, .. } | Task::Render { out, .. } => (None, Some(out)),
@@ -213,6 +219,21 @@ fn main() -> Result<()> {
     prepare(&task)?;
     match task {
         Task::Check { script } => timeline(&load(&script)?),
+        Task::Counts { script, fps } => {
+            let film = load(&script)?;
+            let fps = fps as f32;
+            let frames = (film.duration() * fps).max(1.) as u32;
+            let mut output = std::io::stdout().lock();
+            use std::io::Write;
+            write!(output, "[")?;
+            for i in 0..frames {
+                if i > 0 {
+                    write!(output, ",")?;
+                }
+                serde_json::to_writer(&mut output, &film.counts(i as f32 / fps))?;
+            }
+            writeln!(output, "]")?;
+        }
         Task::Board {
             script,
             out,

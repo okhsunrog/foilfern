@@ -13,6 +13,7 @@ removed and routed again is the agent's own.
 cd spikes/film && cargo build --release
 F=target/release/film-spike
 $F check script.json               # timeline and notes, no pictures
+$F counts script.json --fps 30 > counts.json  # [traces, vias] for each frame
 $F board script.json board.png     # storyboard: every scene on one sheet
 $F still script.json DIR 7.5 12    # single pictures
 $F sound script.json sound.wav     # only the sound, in a few seconds
