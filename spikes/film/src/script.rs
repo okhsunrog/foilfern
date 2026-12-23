@@ -344,11 +344,17 @@ pub struct Xray {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Marked {
+    /// One name, or several with commas which belong together.
     pub net: String,
     /// `#rrggbb`.
     pub color: String,
     /// Default: the name of the net.
     pub label: Option<String>,
+}
+
+/// The nets of `USB_DP,USB_DM`.
+pub fn listed(nets: &str) -> Vec<String> {
+    nets.split(',').map(|net| net.trim().to_owned()).collect()
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]

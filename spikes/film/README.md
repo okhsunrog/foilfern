@@ -145,9 +145,10 @@ trace cuts the ground below a fast signal, and how it is out of the way later:
 ```
 
 All copper of one `side` (`bottom` by default) is dark, the `nets` have their
-colors. The first net is what the picture is about: its traces on the other
-side lie on top, and light runs along them at the end. Those of other nets are
-pale. `focus` and `zoom` are those of `camera`; the default is the first net.
+colors. `"net":"USB_DP,USB_DM"` gives a pair one color. The first entry is what
+the picture is about: its traces on the other side lie on top, and light runs
+along them at the end. Those of other nets are pale. `focus` and `zoom` are
+those of `camera`; the default is the first entry.
 Change the board to the same state meanwhile, with a `route` of style `flash`
 and `"wait": false`.
 
@@ -198,7 +199,8 @@ All texts take numbers from the recording, so that they are right: `{vias}`,
 `{traces}`, `{nets}`, `{parts}`, `{length}` (mm) and `{time}`. With a state they
 are fixed: `"{vias:first} vias, then {vias:second}"`. `{covered:USB_DP:final}`
 is the share of a net with a pour next to it over its whole width, the same
-measurement as `reference_coverage` with `full_width`.
+measurement as `reference_coverage` with `full_width`. `{covered:USB_DP,USB_DM:final}`
+takes both lines of a pair together.
 
 ### Ideas
 

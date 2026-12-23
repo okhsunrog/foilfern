@@ -70,8 +70,8 @@ pub struct State {
     pub thickness: f32,
     /// Where the pours start to flow.
     pub seeds: Vec<Vec2>,
-    /// Share of each net with a pour next to it.
-    covered: BTreeMap<String, f32>,
+    /// Trace length of each net with a pour next to it, and in total.
+    covered: BTreeMap<String, [f64; 2]>,
     pub mesh: BoardMesh,
     /// Parts without a 3D model.
     pub bare: Vec<String>,
@@ -87,13 +87,13 @@ pub fn um(p: Vec2) -> Spot {
     ((p.x * 1000.).round() as i32, (p.y * 1000.).round() as i32)
 }
 
-/// Shares of all nets for [`State::covered`].
-fn coverage(project: &Project, id: BoardId) -> Result<BTreeMap<String, f32>> {
+/// Trace lengths of all nets with a pour next to them and in total, for
+/// [`State::covered`].
+fn coverage(project: &Project, id: BoardId) -> Result<BTreeMap<String, [f64; 2]>> {
     let board = project.board(id).context("no board")?;
     let signals = project.circuit().net_signals();
     let pours = board.planes().values();
     let pours: BTreeSet<_> = pours.filter_map(|p| Some((p.layer(), p.net()?))).collect();
-    // Length with a pour and without one.
     let mut lengths = BTreeMap::<_, [f64; 2]>::new();
     for (reference_layer, reference_net) in pours {
         let selection = ReferenceSelection {
@@ -109,11 +109,8 @@ fn coverage(project: &Project, id: BoardId) -> Result<BTreeMap<String, f32>> {
             sum[1] += measured.checked_mm;
         }
     }
-    let share = |(net, [with, all]): (_, [f64; 2])| {
-        let name = signals.get(&net)?.name().to_string();
-        (all > 0.).then(|| (name, (with / all) as f32))
-    };
-    Ok(lengths.into_iter().filter_map(share).collect())
+    let named = |(net, lengths)| Some((signals.get(&net)?.name().to_string(), lengths));
+    Ok(lengths.into_iter().filter_map(named).collect())
 }
 
 /// The smallest rectangle around `points`.
@@ -405,11 +402,13 @@ impl State {
         self.traces.iter().map(Trace::length).sum()
     }
 
-    /// Share of the traces of a net which have a pour below or above them over
-    /// their whole width, 0 to 1. The current of fast signals returns there.
-    /// The same measurement as `reference_coverage` with `full_width`.
-    pub fn covered(&self, net: &str) -> f32 {
-        self.covered.get(net).copied().unwrap_or_default()
+    /// Share of the traces of some nets which have a pour below or above them
+    /// over their whole width, 0 to 1. The current of fast signals returns
+    /// there. The same measurement as `reference_coverage` with `full_width`.
+    pub fn covered(&self, nets: &[String]) -> f32 {
+        let lengths = nets.iter().filter_map(|net| self.covered.get(net));
+        let [with, all] = lengths.fold([0.; 2], |sum, l| [sum[0] + l[0], sum[1] + l[1]]);
+        if all > 0. { (with / all) as f32 } else { 0. }
     }
 
     pub fn has_net(&self, net: &str) -> bool {

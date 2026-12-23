@@ -27,10 +27,10 @@ pub const WIPE: f32 = 1.1;
 /// Seconds light takes along the whole picture.
 const RUN: f32 = 1.9;
 
-/// A net with its color.
+/// Nets with a common color.
 #[derive(Debug, Clone)]
 pub struct Tint {
-    pub net: String,
+    pub nets: Vec<String>,
     pub color: [u8; 3],
 }
 
@@ -120,7 +120,7 @@ impl Plate {
         // The first net is what the picture is about, it lies on top. Others
         // are pale where they run on the other side, they cut nothing here.
         for (i, tint) in view.nets.iter().enumerate().rev() {
-            let own = state.traces.iter().filter(|t| t.net == tint.net);
+            let own = state.traces.iter().filter(|t| tint.nets.contains(&t.net));
             let (near, far): (Vec<_>, Vec<_>) = own.partition(|t| t.top == view.top);
             let ground = bytes(GROUND);
             let pale =

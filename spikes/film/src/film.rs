@@ -13,7 +13,7 @@ use crate::board::{Spot, State, Trace, Via, bounds, um};
 use crate::growth::{Plan, Settings, follow, plan};
 use crate::overlay::Layout;
 use crate::script::{
-    Action, Ease, Face, Feed, Focus, Format, Order, Place, Scene, Script, Shot, Style,
+    Action, Ease, Face, Feed, Focus, Format, Order, Place, Scene, Script, Shot, Style, listed,
 };
 use crate::sheet::Sheet;
 use crate::spec::Spec;
@@ -593,12 +593,12 @@ impl Film {
             }
             Action::Xray(x) => {
                 ensure!(!x.nets.is_empty(), "`nets` is empty");
-                let names: Vec<_> = x.nets.iter().map(|n| n.net.clone()).collect();
+                let groups: Vec<_> = x.nets.iter().map(|n| listed(&n.net)).collect();
                 for state in std::iter::once(&x.from).chain(&x.to) {
-                    self.check_nets(&names, state)?;
+                    self.check_nets(&groups.concat(), state)?;
                 }
                 let first = || Focus {
-                    nets: names[..1].to_vec(),
+                    nets: groups[0].clone(),
                     ..Default::default()
                 };
                 let focus = x.focus.clone().unwrap_or_else(first);
@@ -606,12 +606,12 @@ impl Film {
                 let (_, width) = self.center();
                 let mut nets = Vec::new();
                 let mut legend = Vec::new();
-                for n in &x.nets {
+                for (n, group) in x.nets.iter().zip(&groups) {
                     color(&n.color)?;
                     let label = n.label.as_ref().unwrap_or(&n.net);
                     legend.push((n.color.clone(), label.clone()));
                     nets.push(Tint {
-                        net: n.net.clone(),
+                        nets: group.clone(),
                         color: bytes(&n.color),
                     });
                 }
@@ -976,8 +976,9 @@ impl Film {
                     self.states.contains_key(state),
                     "{{{name}}}: no state {state:?}"
                 );
-                self.check_nets(&[net.to_owned()], state)?;
-                let share = self.state(state).covered(net) * 100.;
+                let nets = listed(net);
+                self.check_nets(&nets, state)?;
+                let share = self.state(state).covered(&nets) * 100.;
                 out.push_str(&format!("{share:.0}%"));
                 rest = after;
                 continue;
