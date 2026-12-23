@@ -1,4 +1,4 @@
-"""A 120 BPM score for the 74-second cut. Layer it with the board's event stem."""
+"""A 120 BPM score for the 82-second cut. Layer it with the board's event stem."""
 
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ from scipy.signal import butter, fftconvolve, sosfilt
 R = Path(os.environ["R"])
 SR = 48000
 rng = np.random.default_rng(421)
-mix = np.zeros((SR * 74, 2))
+mix = np.zeros((SR * 82, 2))
 keys = np.zeros_like(mix)
 drums = np.zeros_like(mix)
 duck = np.ones(len(mix))
@@ -130,103 +130,143 @@ chords = [
     [41, 48, 53, 57, 60],
     [48, 55, 60, 62, 64],
 ]
-for bar in range(37):
+# A rising motif opens the film, drops away during the inspection, then returns
+# over the finished board. Let the trace sounds carry the tune during routing.
+theme = [
+    [(0, 62), (0.75, 69), (1.25, 72), (1.75, 76)],
+    [(0.25, 74), (1, 69), (1.5, 65)],
+    [(0, 69), (0.5, 72), (1.25, 79), (1.75, 76)],
+    [(0.25, 74), (1, 67), (1.75, 64)],
+]
+release = [
+    [46, 53, 57, 60, 62],
+    [48, 55, 60, 62, 64],
+    [45, 52, 55, 61, 64],
+    [50, 54, 57, 62, 64],
+    [50, 57, 62, 66, 69],
+]
+for bar in range(40):
     at = 2 * bar
-    harmony = chords[((bar - 6) if bar < 21 else (bar - 10)) % 4]
-    if 42 <= at < 52:
-        harmony = chords[(bar - 21) % 4]
-    if at >= 68:
-        harmony = [50, 54, 57, 62, 64]
+    degree = (bar if at < 46 else bar - 13) % 4
+    harmony = chords[degree]
+    if 46 <= at < 58:
+        harmony = chords[(bar - 23) % 4]
+    if at >= 70:
+        harmony = release[bar - 35]
     root = harmony[0] - 12
     if root < 32:
         root += 12
-    lead = at < 12 or 32 <= at < 42 or 52 <= at < 72
-    quiet = 20 <= at < 32 or 42 <= at < 52
-    if at >= 72:
-        continue
-    swell(at, harmony[1:], 0.024 if quiet else 0.039)
-    if not quiet and at < 68:
+    driving = 12 <= at < 24 or 36 <= at < 46 or 58 <= at < 66
+    swell(at, harmony[1:], 0.023 if driving else 0.034)
+    if driving:
         for pos in [0, 0.75, 1.5] if bar % 2 == 0 else [0, 1, 1.625]:
-            kick(at + pos, 0.39 if at >= 8 else 0.29)
+            kick(at + pos, 0.36)
             bass(
                 at + pos,
                 root + (12 if pos == 1.625 else 0),
-                0.51 if pos == 0 else 0.31,
-                0.23,
+                0.5 if pos == 0 else 0.29,
+                0.21,
             )
-        for pos in [0.5, 1.5]:
-            if at >= 4:
-                rim(at + pos, 0.127)
+        for pos in (0.5, 1.5):
+            rim(at + pos, 0.115)
         for k in range(8):
-            if at < 4 and not k % 2:
-                continue
             tick(
-                at + 0.25 * k + 0.013 * (k % 2),
-                0.051 if k % 2 else 0.018,
-                (-1) ** k * 0.48,
-                0.12 if k % 4 == 3 else 0.048,
+                at + 0.25 * k + 0.012 * (k % 2),
+                0.043 if k % 2 else 0.016,
+                (-1) ** k * 0.46,
+                0.11 if k % 4 == 3 else 0.048,
             )
-        if bar in (5, 15, 17, 29):
+        if bar in (7, 18, 21, 29):
             for i in range(3):
-                tick(at + 1.625 + 0.125 * i, 0.04, 0.45 - i * 0.4)
+                tick(at + 1.625 + 0.125 * i, 0.032, 0.46 - i * 0.4)
     else:
-        bass(at, root, 1.45, 0.18)
-        if 20 <= at < 28 or 42 <= at < 52:
-            kick(at, 0.19)
-            tick(at + 0.51, 0.032, 0.31)
-            tick(at + 1.51, 0.032, -0.31)
-    if lead:
-        for j, (pos, step) in enumerate(
-            [(0, 2), (0.375, 4), (0.75, 3), (1.25, 1), (1.75, 2)]
-        ):
-            if (bar % 2 and j in (1, 3)) or (at >= 68 and j > 1):
-                continue
+        bass(at, root, 1.62, 0.16)
+        if at < 76:
+            kick(at, 0.21 if at < 46 else 0.155)
+            tick(at + 0.51, 0.027, 0.32)
+            tick(at + 1.51, 0.025, -0.32)
+    if at < 6 or 58 <= at < 70:
+        for j, (pos, note) in enumerate(theme[degree]):
+            bell(at + pos, note, 0.097 if not j else 0.079, (-1) ** j * 0.38, 2.8)
+            if 62 <= at < 70:
+                bell(at + pos + 0.012, note + 12, 0.027, (-1) ** (j + 1) * 0.5, 1.65)
+    elif 6 <= at < 16 or 36 <= at < 46:
+        for j, step in enumerate([1, 3, 4, 2] if bar % 2 == 0 else [2, 4, 3]):
+            bell(at + j * 0.5, harmony[step] + 12, 0.059, (-1) ** j * 0.4)
+    elif 46 <= at < 58:
+        for j in range(2 if at < 52 else 4):
             bell(
-                at + pos,
-                harmony[step] + 12,
-                0.071 if j < 3 else 0.049,
-                (-1) ** j * 0.44,
+                at + 0.5 * j,
+                harmony[[1, 3, 4, 2][j]] + 12,
+                0.061,
+                -0.5 + 0.31 * j,
+                1.35,
             )
-    elif 42 <= at < 52:
-        for j in range(4):
-            bell(at + j * 0.5, harmony[1 + j % 3] + 12, 0.05, j * 0.25 - 0.35, 0.82)
-    elif at in (28, 30):
-        bell(at + 0.5, harmony[2] + 12, 0.12, -0.12)
+    elif 70 <= at < 76:
+        for j, n in enumerate(harmony[1:]):
+            bell(at + 0.25 * j, n + 12, 0.062, -0.51 + 0.3 * j, 2.6)
 
-# Keep the actual landing, via and fly-through sounds in sync across the inserts.
+# Use the same timing as the picture edit. The second cue is the VBUS wipe.
+# The layer movements have less high-frequency energy than the two I2C dives.
 rate, fx = wavfile.read(R / "stems/effects.wav")
-assert rate == SR
-for start, end, offset in [(0, 30, 12), (30, 32, 48), (32, 54, 52)]:
+rate_music, music = wavfile.read(R / "stems/music.wav")
+assert rate == rate_music == SR
+for start, end, offset, volume in [
+    (0, 30, 16, 0.71),
+    (30, 32, 52, 0.49),
+    (32, 56, 58, 0.69),
+]:
     part = fx[start * SR : end * SR]
-    add(mix, offset, part * fade(timeline(end - start), 0.055)[:, None], 0.75)
+    time = timeline(end - start)
+    gain = fade(time, 0.055) * volume
+    if offset == 58:
+        gain *= np.interp(time, [0, 6, 7, 14, 16], [1, 1, 0.42, 0.42, 1])
+    add(mix, offset, part * gain[:, None], 1)
+    # Keep the renderer's harmonic and underwater response during the run.
+    if offset == 16:
+        add(keys, offset, music[: len(time)] * fade(time, 0.55)[:, None], 0.53)
 
-for cut in [4, 8, 12, 20, 28, 32, 37, 40, 42, 48.5, 52, 55, 58, 64, 68]:
-    sweep(cut - 0.38, 0.65, 0.072, True)
-    if cut in (4, 12, 42, 52, 68):
-        sweep(cut - 0.04, 0.65, 0.07, False)
-for i in range(9):
-    tick(4.22 + i * 0.102, 0.083, -0.56 + 0.12 * i)
+for cut in (3, 6, 12, 16, 24, 32, 36, 41, 46, 52.5, 58, 61, 65, 72, 76):
+    sweep(cut - 0.35, 0.62, 0.039, True)
+    if cut in (6, 16, 46, 58, 76):
+        sweep(cut - 0.02, 0.58, 0.038, False)
+for i in range(4):
+    tick(6.82 + 0.34 * i, 0.073, -0.44 + i * 0.24)
 for i in range(12):
-    tick(8 + i * 0.072, 0.054, 0.52 - i * 0.06)
+    tick(12 + i * 0.072, 0.048, 0.52 - i * 0.06)
 for i in range(17):
-    tick(29.35 + i * 0.059, 0.041, -0.13 + 0.05 * i, 0.032)
-for i in range(3):
-    bell(64.35 + i * 0.36, [69, 72, 76][i], 0.095, -0.36 + i * 0.24)
-for i, n in enumerate([50, 57, 62, 66, 69, 76]):
-    bell(68 + 0.069 * i, n, 0.097, -0.44 + i * 0.17, 3.6)
-for i, n in enumerate([69, 66, 62]):
-    bell(71 + i * 0.31, n, 0.085, -0.24 + i * 0.3, 2.3)
-for sec in (45, 49):
-    for i, n in enumerate([64, 57] if sec == 45 else [62, 69, 74]):
-        bell(sec + i * 0.16, n, 0.105, -0.3 + i * 0.3)
-
+    tick(33.35 + i * 0.059, 0.04, -0.13 + i * 0.05, 0.032)
+for sec, notes in [
+    (32.45, [65, 69]),
+    (33.5, [65, 62]),
+    (40, [69, 72, 76]),
+    (49.3, [67, 62]),
+    (53, [65, 69, 74]),
+]:
+    for i, note in enumerate(notes):
+        bell(sec + 0.145 * i, note, 0.089, -0.3 + i * 0.3)
+for i, note in enumerate([65, 67, 69]):
+    bell(72.35 + i * 0.36, note, 0.091, -0.36 + i * 0.24)
+# Resolve to D major on the closing shot. Answer the first three notes
+# with a descending phrase and leave space for the reverb tail.
+for at, notes in [
+    (76, [50, 57, 62]),
+    (76.5, [66, 69, 76]),
+    (79.5, [50, 57, 62, 66, 74]),
+]:
+    for i, n in enumerate(notes):
+        bell(at + 0.052 * i, n, 0.11, -0.37 + i * 0.18, 3.5)
+for at, n in [(77, 78), (77.75, 76), (78.25, 74), (78.75, 69), (79.125, 66)]:
+    bell(at, n, 0.109, 0.15, 2.4)
 for k in range(2):
-    room = timeline(1.4)
-    ir = rng.normal(size=len(room)) * np.exp(-room * 4.1) * fade(room, 0.033)
+    room = timeline(1.65)
+    ir = rng.normal(size=len(room)) * np.exp(-room * 3.7) * fade(room, 0.033)
     ir /= np.linalg.norm(ir)
-    mix[:, k] += fftconvolve(keys[:, k], ir)[: len(keys)] * 0.135
-    mix[18000:, k] += keys[:-18000, 1 - k] * 0.105
+    mix[:, k] += fftconvolve(keys[:, k], ir)[: len(keys)] * 0.155
+    mix[18000:, k] += keys[:-18000, 1 - k] * 0.119
 mix += keys * duck[:, None] + drums
-mix *= fade(timeline(74), 0.013)[:, None]
+mix *= fade(timeline(82), 0.013)[:, None]
 mix[-SR:] *= np.linspace(1, 0, SR)[:, None]
-wavfile.write(R / "mix.wav", SR, (0.96 * np.tanh(1.46 * mix)).astype("float32"))
+for track in (keys, drums, fx, music, mix):
+    assert np.isfinite(track).all() and np.mean(track**2) > 1e-10
+wavfile.write(R / "mix.wav", SR, (0.96 * np.tanh(1.55 * mix)).astype("float32"))

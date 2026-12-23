@@ -1,6 +1,6 @@
 # Tendril — Spec in. Board out.
 
-A 74-second edit of Foilfern run 7. This directory holds the shot list,
+An 82-second edit of Foilfern runs 7 and 7b. This directory holds the shot list,
 titles, graphics and score. The source projects and rendered film live
 outside Git.
 
@@ -21,7 +21,7 @@ Inter Display, Inter and JetBrainsMono Nerd Font installed. The render needs
 the same GPU setup as film-spike. Set FILM and MCP to absolute binary paths
 when using an external build directory.
 
-The source directory contains sheet.svg, models/usb4105.step and the five
+The source directory contains spec-en/SPEC.md, sheet.svg, models/usb4105.step and the five
 project directories named in shots.json. Each has its own tendril.lpp.
 The script queries copies of the boards with the CLI. The film renderer reads
 the recorded states and aligns the models of J2 and U2 to their pads in memory.
@@ -29,30 +29,47 @@ The markings in shots.json reproduce the three chip and seven resistor labels
 from the marked copy of Tendril. They apply to the film only. The original
 snapshots have no date code, so the film leaves it off.
 
+For the Intel driver on the machine that made this cut, make.sh defaults
+INTEL_DEBUG to sync. A driver reset can still interrupt a still preview.
+The full renderer retries from the first unwritten frame.
+
 The result is Foilfern-Tendril.mp4. To adjust titles or music after the
 3D render, set F to the absolute source directory and R to the output directory.
 
 ```sh
 export F=/absolute/path/to/run7-film-assets R=/absolute/path/to/output
-uv run --locked python compose.py 31 46 51 55.3 57 62 66 71
+uv run --locked python compose.py 10 22 35 51 56 63 70 74 80
 uv run --locked python soundtrack.py
 ./encode.sh
 ```
 
-## Timing
+## Recording and timing
 
-The opening comes from the last four seconds of full.mp4. The shot of
-the schematic uses the project's SVG. At 12 seconds the film cuts to the
-start of the board render. At 42 seconds a top-down comparison takes over
-for ten seconds. The assembly resumes at second 32 of full.mp4. Between
-55 and 58 seconds the camera travels from the USB protection chip to the
-STM32, showing the lettering and solder before the layers separate. The
-assembled back is visible from 61.5 to 63.5 seconds in the edit, between
-two half turns.
+Run 7b continued the board saved in batch 020 of run 7. Its starting
+board.lp matches 3-stitched. The final board.lp matches 6-finished.
+The film follows that branch of the work. It omits the separate ending of
+run 7, where the agent took another route for VBUS.
 
-Both X-ray images use the same physical crop, viewing the bottom copper
-from above. The data line is drawn at its actual width using the transform
-returned by Foilfern. The compositor checks its segments against both
-states before drawing the wipe. The coverage percentages come from the run
-report. Changing the camera, board or timing also requires revisiting the
-via markers, dimension lines and event stem offsets.
+The 344 calls count the 144 logged responses through batch 020 and the
+200 responses in run 7b. The elapsed clock interpolates the timing anchors
+of the run7-v5 edit. Its 38 minutes 50 seconds of active time exclude the
+gap between sessions and the interrupted terminal session. The counters
+come from film-spike counts at 30 fps. They describe visible copper as it
+grows, including the temporary dip when the agent discards part of a route.
+
+| Film time | Source |
+| --- | --- |
+| 0–6 s | The final six seconds of full.mp4 |
+| 6–16 s | Four excerpts of the translated brief and the exported schematic |
+| 16–46 s | First 30 seconds of full.mp4, through placement, two routing passes and stitching |
+| 46–58 s | Bottom copper seen from the top, with the D+ and D− traces in registration |
+| 58–82 s | Seconds 32–56 of full.mp4, including the macro move and a two-second view of the assembled back |
+
+The X-ray uses the same physical rectangle for both states. The compositor
+checks that the USB trace geometry is unchanged, colors only the bottom
+VBUS run orange, and reads the full-width GND coverage for each data line
+from reference_coverage. The remaining crossing below D+ is intentional.
+The final via near C5 and C6 brings the total to 27.
+
+Changing the camera, board or timing requires revisiting the via markers,
+dimension lines, X-ray callouts and event stem offsets.
