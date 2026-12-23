@@ -1,8 +1,11 @@
-//! Stand-ins for parts whose library has no 3D model.
+//! Bodies for parts whose library has no 3D model.
 
-use anyhow::{Result, bail};
+use std::path::Path;
+
+use anyhow::{Context, Result, bail, ensure};
 use bevy::math::{Vec2, Vec3};
 use foilfern_render3d::{MeshPart, SurfaceRole};
+use foilfern_step::{ModelFootprint, ModelPose, PadArea, PlacedModel, StepModel};
 
 use crate::board::Pose;
 
@@ -158,9 +161,86 @@ fn usb_c(name: &str, pose: Pose, board: f32) -> Vec<MeshPart> {
     vec![shell.part, dark.part]
 }
 
-pub fn build(kind: &str, name: &str, pose: Pose, board: f32) -> Result<Vec<MeshPart>> {
-    match kind {
-        "usb-c" => Ok(usb_c(name, pose, board)),
-        _ => bail!("Unknown stand-in {kind:?} for {name}. Known: usb-c."),
+/// A STEP file on the pads of the part. The file can be drawn in any of four
+/// directions; the one which covers the pads best is the right one.
+fn step(
+    file: &Path,
+    name: &str,
+    pose: Pose,
+    board: f32,
+    pads: &[PadArea],
+) -> Result<(Vec<MeshPart>, usize)> {
+    let model = StepModel::from_step(&std::fs::read(file)?)?;
+    let outline = ModelFootprint::new(&model)?;
+    let best = [0., 90., 180., 270.]
+        .map(|turn| {
+            let start = ModelPose {
+                position_mm: [0.; 3],
+                rotation_deg: [0., 0., turn],
+            };
+            outline.fit(start, pads).best
+        })
+        .into_iter()
+        .reduce(|a, b| {
+            let rank = |p: &PlacedModel| (p.contact.touched, p.contact.covered);
+            if rank(&b) > rank(&a) { b } else { a }
+        })
+        .context("no direction")?;
+    ensure!(
+        best.contact.touched > 0,
+        "{} does not fit on the pads",
+        file.display()
+    );
+    let own = Vec2::from_angle((best.pose.rotation_deg[2] as f32).to_radians());
+    let turn = Vec2::from_angle(pose.angle.to_radians());
+    let [dx, dy, dz] = best.pose.position_mm.map(|v| v as f32);
+    // Pins reach through the board, so the lowest point is no reference.
+    let place = |[x, y, z]: [f32; 3]| {
+        let p = own.rotate(Vec2::new(x, y)) + Vec2::new(dx, dy);
+        let p = turn.rotate(p) + pose.at;
+        [p.x, p.y, z + dz + board]
+    };
+    let surfaces = model.triangle_surfaces(0.02)?;
+    let parts = surfaces
+        .into_iter()
+        .map(|s| {
+            let [r, g, b] = s.material.color.map(|c| c as f32);
+            MeshPart {
+                name: name.to_owned(),
+                role: SurfaceRole::Device,
+                color: [r, g, b, s.material.opacity as f32],
+                metallic: 0.15,
+                roughness: 0.45,
+                positions: s.positions.into_iter().map(place).collect(),
+                normals: s
+                    .normals
+                    .into_iter()
+                    .map(|[x, y, z]| {
+                        let n = turn.rotate(own.rotate(Vec2::new(x, y)));
+                        [n.x, n.y, z]
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    Ok((parts, best.contact.touched))
+}
+
+/// The body `model` for the part `name`: a STEP file or the name of a drawn
+/// one. Also tells how many pads it covers.
+pub fn build(
+    model: &Path,
+    name: &str,
+    pose: Pose,
+    board: f32,
+    pads: &[PadArea],
+) -> Result<(Vec<MeshPart>, usize)> {
+    match model.to_str() {
+        Some("usb-c") => Ok((usb_c(name, pose, board), pads.len())),
+        _ if model.extension().is_some() => step(model, name, pose, board, pads),
+        _ => bail!(
+            "unknown model {:?}. Use a STEP file or usb-c",
+            model.display()
+        ),
     }
 }

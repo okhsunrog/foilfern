@@ -17,6 +17,8 @@ resvg = "0.49.0"
 anyhow = "1.0.105"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+foilfern-step = { version = "0.1.0", path = "../../crates/foilfern-step" }
+clap = { version = "4.6.10", features = ["derive"] }
 
 [profile.release]
 debug = false

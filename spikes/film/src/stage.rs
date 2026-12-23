@@ -83,6 +83,10 @@ struct Surface {
 pub struct Stage {
     app: App,
     camera: Entity,
+    /// Parent of everything that belongs to the board.
+    board: Entity,
+    /// Lights the bottom side while the camera is below the board.
+    below: Entity,
     surfaces: BTreeMap<String, Surface>,
     parts: BTreeMap<String, Entity>,
     output: mpsc::Receiver<Vec<u8>>,
@@ -155,6 +159,21 @@ impl Stage {
             },
             Transform::from_xyz(26., 20., 58.),
         ));
+        let below = app
+            .world_mut()
+            .spawn((
+                DirectionalLight {
+                    illuminance: 0.,
+                    color: Color::srgb(0.86, 0.92, 1.),
+                    ..default()
+                },
+                Transform::from_xyz(-40., -70., -110.).looking_at(Vec3::ZERO, Vec3::Z),
+            ))
+            .id();
+        let board = app
+            .world_mut()
+            .spawn((Transform::default(), Visibility::Visible))
+            .id();
         let mut image = Image::new_uninit(
             Extent3d {
                 width,
@@ -209,6 +228,8 @@ impl Stage {
         Ok(Self {
             app,
             camera,
+            board,
+            below,
             surfaces: BTreeMap::new(),
             parts: BTreeMap::new(),
             output,
@@ -238,7 +259,14 @@ impl Stage {
             .add(material)
     }
 
-    /// Replaces the surface `name`. Without triangles it disappears.
+    /// Moves the whole board.
+    pub fn board(&mut self, transform: Transform) {
+        let board = self.board;
+        self.app.world_mut().entity_mut(board).insert(transform);
+    }
+
+    /// Replaces the surface `name` of the board. Without triangles it
+    /// disappears. The surface `table` does not move with the board.
     pub fn surface(&mut self, name: &str, triangles: Triangles, look: Look) {
         let visible = !triangles.positions.is_empty() && look.color[3] > 0.004;
         if !visible {
@@ -280,6 +308,13 @@ impl Stage {
                 .world_mut()
                 .spawn((Mesh3d(mesh), MeshMaterial3d(material.clone())))
                 .id();
+            if name != "table" {
+                let board = self.board;
+                self.app
+                    .world_mut()
+                    .entity_mut(entity)
+                    .insert(ChildOf(board));
+            }
             self.surfaces
                 .insert(name.to_owned(), Surface { entity, material });
         }
@@ -297,11 +332,13 @@ impl Stage {
             metallic: 0.2,
             roughness: 0.42,
         });
+        let board = self.board;
         let world = self.app.world_mut();
-        let root = *self
-            .parts
-            .entry(name.to_owned())
-            .or_insert_with(|| world.spawn((Transform::default(), Visibility::Hidden)).id());
+        let root = *self.parts.entry(name.to_owned()).or_insert_with(|| {
+            world
+                .spawn((Transform::default(), Visibility::Hidden, ChildOf(board)))
+                .id()
+        });
         world.spawn((Mesh3d(mesh), MeshMaterial3d(material), ChildOf(root)));
     }
 
@@ -320,8 +357,14 @@ impl Stage {
 
     pub fn look(&mut self, from: Vec3, to: Vec3) {
         let transform = Transform::from_translation(from).looking_at(to, Vec3::Z);
-        let camera = self.camera;
-        self.app.world_mut().entity_mut(camera).insert(transform);
+        let (camera, below) = (self.camera, self.below);
+        let world = self.app.world_mut();
+        world.entity_mut(camera).insert(transform);
+        // The lamps are above the table, so the bottom side needs its own.
+        let down = (-(from - to).normalize_or(Vec3::Z).z * 2.5).clamp(0., 1.);
+        if let Some(mut light) = world.get_mut::<DirectionalLight>(below) {
+            light.illuminance = 6_500. * down;
+        }
     }
 
     pub fn size(&self) -> (u32, u32) {

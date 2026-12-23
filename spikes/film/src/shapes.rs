@@ -49,6 +49,27 @@ impl Triangles {
         }
     }
 
+    /// The outside of a round pillar from height `low` to `high`.
+    pub fn tube(&mut self, at: Vec2, radius: f32, low: f32, high: f32) {
+        const N: usize = 20;
+        let side = |i: usize| Vec2::from_angle(i as f32 / N as f32 * std::f32::consts::TAU);
+        for i in 0..N {
+            let (a, b) = (side(i), side(i + 1));
+            for (n, z) in [
+                (a, low),
+                (b, low),
+                (b, high),
+                (a, low),
+                (b, high),
+                (a, high),
+            ] {
+                let p = at + n * radius;
+                self.positions.push([p.x, p.y, z]);
+                self.normals.push([n.x, n.y, 0.]);
+            }
+        }
+    }
+
     /// A trace with round ends.
     pub fn capsule(&mut self, a: Vec2, b: Vec2, width: f32, z: f32, up: f32) {
         const N: usize = 7;

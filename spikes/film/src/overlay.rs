@@ -1,4 +1,5 @@
-//! The agent's log beside the board, drawn as SVG over each frame.
+//! Texts over the picture: the agent's log, captions, counters and the
+//! closing card, drawn as SVG.
 
 use std::fmt::Write;
 
@@ -6,21 +7,86 @@ use anyhow::Result;
 use resvg::{tiny_skia, usvg};
 use serde::Deserialize;
 
+use crate::script::{Format, Place};
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Line {
-    /// Seconds after the start of the stage.
+    /// Seconds after the start of the scene.
+    #[serde(default)]
     pub at: f32,
     pub tool: String,
+    #[serde(default)]
     pub text: Vec<String>,
     /// `bad`, `good` or empty.
     #[serde(default)]
     pub kind: String,
 }
 
-pub struct Overlay {
-    options: usvg::Options<'static>,
-    size: (u32, u32),
+/// Where texts and board stand in a format.
+#[derive(Debug, Clone, Copy)]
+pub struct Layout {
+    /// Size of the drawing in its own units.
+    pub width: f32,
+    pub height: f32,
+    /// Top and bottom of the log.
+    log: [f32; 2],
+    /// How far right of the middle and above it the board stands, relative
+    /// to the camera distance.
+    pub aside: f32,
+    pub rise: f32,
+    /// Camera distance for a board of width 1.
+    pub distance: f32,
+    /// Left, top, width and height of the schematic page.
+    pub page: [f32; 4],
+}
+
+impl Layout {
+    pub fn new(format: Format, log: bool) -> Self {
+        let (width, height) = match format {
+            Format::Wide => (1920., 1080.),
+            Format::Tall => (1080., 1920.),
+            Format::Square => (1080., 1080.),
+        };
+        let (aside, rise, distance) = match (format, log) {
+            (Format::Wide, true) => (0.15, 0., 1.78),
+            (Format::Wide, false) => (0., 0., 1.5),
+            (Format::Tall, true) => (0., 0.11, 3.5),
+            (Format::Tall, false) => (0., 0., 3.5),
+            (Format::Square, true) => (0., 0.09, 2.3),
+            (Format::Square, false) => (0., 0., 2.1),
+        };
+        let page = match (format, log) {
+            (Format::Wide, true) => [705., 80., 1165., 920.],
+            (Format::Wide, false) => [120., 130., 1680., 800.],
+            (Format::Tall, true) => [60., 200., 960., 880.],
+            (Format::Tall, false) => [60., 200., 960., 1480.],
+            (Format::Square, true) => [60., 140., 960., 520.],
+            (Format::Square, false) => [60., 140., 960., 760.],
+        };
+        let log = match format {
+            Format::Wide => [130., 850.],
+            Format::Tall => [1190., 1660.],
+            Format::Square => [690., 910.],
+        };
+        Self {
+            width,
+            height,
+            log,
+            aside,
+            rise,
+            distance,
+            page,
+        }
+    }
+}
+
+/// A caption with its strength.
+pub struct Shown {
+    pub text: Vec<String>,
+    pub place: Place,
+    pub size: f32,
+    pub opacity: f32,
 }
 
 /// What the overlay shows at one moment.
@@ -28,17 +94,23 @@ pub struct Moment<'a> {
     pub time: f32,
     /// Lines with their absolute times.
     pub lines: &'a [(f32, Line)],
-    pub clock: f32,
-    pub traces: usize,
-    pub vias: usize,
+    pub log: f32,
+    pub counters: Vec<(&'static str, String)>,
+    pub counting: f32,
+    pub captions: Vec<Shown>,
     /// Opacity of the closing card.
     pub closing: f32,
     pub title: &'a str,
-    pub end: &'a [String],
+    pub end: Vec<String>,
 }
 
-const WIDTH: f32 = 1920.;
-const HEIGHT: f32 = 1080.;
+pub struct Overlay {
+    options: usvg::Options<'static>,
+    size: (u32, u32),
+    layout: Layout,
+    has_log: bool,
+}
+
 const CHARACTERS_PER_SECOND: f32 = 62.;
 
 fn escape(s: &str) -> String {
@@ -52,6 +124,9 @@ pub fn blend(frame: &mut [u8], map: &tiny_skia::Pixmap, opacity: f32) {
     let opacity = (opacity.clamp(0., 1.) * 256.) as u32;
     let pixels = frame.as_chunks_mut::<4>().0.iter_mut();
     for (out, over) in pixels.zip(map.data().as_chunks::<4>().0) {
+        if over[3] == 0 {
+            continue;
+        }
         let rest = 255 - u32::from(over[3]) * opacity / 256;
         for i in 0..3 {
             let new = u32::from(over[i]) * opacity / 256 + u32::from(out[i]) * rest / 255;
@@ -62,37 +137,68 @@ pub fn blend(frame: &mut [u8], map: &tiny_skia::Pixmap, opacity: f32) {
 }
 
 impl Overlay {
-    pub fn new(width: u32, height: u32) -> Self {
+    pub fn new(size: (u32, u32), layout: Layout, has_log: bool) -> Self {
         let mut options = usvg::Options::default();
         options.fontdb_mut().load_system_fonts();
         Self {
             options,
-            size: (width, height),
+            size,
+            layout,
+            has_log,
         }
     }
 
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
     pub fn draw(&self, frame: &mut [u8], m: &Moment<'_>) -> Result<()> {
+        let Layout { width, height, .. } = self.layout;
+        let wide = width > height;
         let mut svg = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" width="{WIDTH}" height="{HEIGHT}" font-family="JetBrainsMono Nerd Font, JetBrains Mono, monospace" xml:space="preserve">
-<defs><linearGradient id="g"><stop offset="0" stop-color="#0a0e13" stop-opacity=".94"/><stop offset=".72" stop-color="#0a0e13" stop-opacity=".78"/><stop offset="1" stop-color="#0a0e13" stop-opacity="0"/></linearGradient></defs>
-<rect width="800" height="{HEIGHT}" fill="url(#g)"/>
-<circle cx="78" cy="83" r="7" fill="#ff9a72"/>
-<text x="100" y="92" font-size="25" font-weight="700" fill="#f2f6f8">foilfern</text>
-<text x="244" y="92" font-size="19" fill="#74879a">{}</text>"##,
-            escape(m.title)
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" font-family="JetBrainsMono Nerd Font, JetBrains Mono, monospace" xml:space="preserve">
+<defs><linearGradient id="g" {}><stop offset="0" stop-color="#0a0e13" stop-opacity=".94"/><stop offset=".72" stop-color="#0a0e13" stop-opacity=".78"/><stop offset="1" stop-color="#0a0e13" stop-opacity="0"/></linearGradient></defs>"##,
+            if wide {
+                ""
+            } else {
+                r#"x1="0" y1="1" x2="0" y2="0""#
+            }
         );
-        let feed = 1. - m.closing;
+        // The dark ground of the log also carries the closing card.
+        let ground = if self.has_log { m.log } else { 0. }.max(m.closing);
+        if ground > 0.01 {
+            let (y, w, h) = if wide {
+                (0., 800., height)
+            } else {
+                let top = self.layout.log[0] - 160.;
+                (top, width, height - top)
+            };
+            write!(
+                svg,
+                r#"<rect y="{y}" width="{w}" height="{h}" fill="url(#g)" opacity="{ground}"/>"#
+            )?;
+        }
+        write!(
+            svg,
+            r##"<circle cx="78" cy="83" r="7" fill="#ff9a72"/><text x="100" y="92" font-size="25" font-weight="700" fill="#f2f6f8">foilfern</text><text x="244" y="92" font-size="19" fill="#74879a">{}</text>"##,
+            escape(m.title)
+        )?;
+        let feed = m.log * (1. - m.closing);
         if feed > 0.01 {
             self.feed(&mut svg, m, feed)?;
         }
+        for caption in m.captions.iter().filter(|c| c.opacity > 0.01) {
+            self.caption(&mut svg, caption)?;
+        }
         if m.closing > 0.01 {
+            let top = if wide { 440. } else { self.layout.log[0] + 40. };
             for (i, line) in m.end.iter().enumerate() {
                 let (size, weight, color) = if i == 0 {
                     (54, 700, "#f2f6f8")
                 } else {
                     (27, 400, "#a9bac8")
                 };
-                let y = 440. + if i == 0 { 0. } else { 34. + 46. * i as f32 };
+                let y = top + if i == 0 { 0. } else { 34. + 46. * i as f32 };
                 let shift = (1. - m.closing) * 26.;
                 write!(
                     svg,
@@ -103,23 +209,20 @@ impl Overlay {
                 )?;
             }
         }
-        let minutes = m.clock as u32 / 60;
-        let seconds = m.clock as u32 % 60;
-        for (x, label, value) in [
-            (72, "elapsed", format!("{minutes:02}:{seconds:02}")),
-            (262, "traces", m.traces.to_string()),
-            (432, "vias", m.vias.to_string()),
-        ] {
+        for (i, (label, value)) in m.counters.iter().enumerate() {
+            let x = 72 + 180 * i;
+            let (y, o) = (height - 118., m.counting);
             write!(
                 svg,
-                r##"<text x="{x}" y="962" font-size="17" fill="#74879a">{label}</text><text x="{x}" y="1004" font-size="36" font-weight="700" fill="#f2f6f8">{value}</text>"##
+                r##"<g opacity="{o}"><text x="{x}" y="{y}" font-size="17" fill="#74879a">{label}</text><text x="{x}" y="{}" font-size="36" font-weight="700" fill="#f2f6f8">{value}</text></g>"##,
+                y + 42.
             )?;
         }
         svg.push_str("</svg>");
         let tree = usvg::Tree::from_str(&svg, &self.options)?;
         let (w, h) = self.size;
         let mut map = tiny_skia::Pixmap::new(w, h).expect("frame size");
-        let scale = w as f32 / WIDTH;
+        let scale = w as f32 / width;
         resvg::render(
             &tree,
             tiny_skia::Transform::from_scale(scale, scale),
@@ -129,19 +232,49 @@ impl Overlay {
         Ok(())
     }
 
+    fn caption(&self, svg: &mut String, caption: &Shown) -> Result<()> {
+        let Layout { width, height, .. } = self.layout;
+        // Beside the log, if there is one on the left.
+        let middle = if self.has_log && width > height {
+            1290.
+        } else {
+            width / 2.
+        };
+        let size = caption.size;
+        let block = size * 1.35 * caption.text.len() as f32;
+        let top = match caption.place {
+            Place::Bottom => height - 150. - block,
+            Place::Top => 170.,
+            Place::Center => (height - block) / 2.,
+        };
+        for (i, line) in caption.text.iter().enumerate() {
+            let y = top + size * (1. + 1.35 * i as f32) + (1. - caption.opacity) * 18.;
+            let weight = if i == 0 { 700 } else { 400 };
+            write!(
+                svg,
+                r##"<text x="{middle}" y="{y}" text-anchor="middle" font-size="{size}" font-weight="{weight}" fill="#f2f6f8" stroke="#0a0e13" stroke-width="{}" stroke-linejoin="round" paint-order="stroke" opacity="{}">{}</text>"##,
+                size * 0.16,
+                caption.opacity,
+                escape(line)
+            )?;
+        }
+        Ok(())
+    }
+
     fn feed(&self, svg: &mut String, m: &Moment<'_>, opacity: f32) -> Result<()> {
         // The newest entry stands at the bottom and pushes the others up.
-        let mut y = 850.;
+        let [top, bottom] = self.layout.log;
+        let mut y = bottom;
         for (at, line) in m.lines.iter().rev().filter(|(at, _)| *at <= m.time) {
             let age = m.time - at;
             let enter = (age / 0.35).clamp(0., 1.);
             let enter = 1. - (1. - enter).powi(3);
             let height = 44. + 31. * line.text.len() as f32 + 22.;
             y -= height * enter;
-            if y < 130. {
+            if y < top {
                 break;
             }
-            let fade = ((y - 130.) / 260.).clamp(0., 1.) * opacity * enter;
+            let fade = ((y - top) / (bottom - top) * 2.8).clamp(0., 1.) * opacity * enter;
             let (color, mark) = match line.kind.as_str() {
                 "bad" => ("#ff6a5c", "✗"),
                 "good" => ("#79dcb2", "✓"),

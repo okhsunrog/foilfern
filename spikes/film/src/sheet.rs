@@ -8,10 +8,7 @@ use resvg::{tiny_skia, usvg};
 use tiny_skia::{Color, FillRule, Paint, PathSegment, Pixmap, Stroke, StrokeDash, Transform};
 use usvg::Node;
 
-use crate::overlay;
-
-/// Seconds until the page is complete.
-pub const DRAWING: f32 = 3.9;
+use crate::overlay::{self, Layout};
 
 struct Item {
     path: tiny_skia::Path,
@@ -92,15 +89,15 @@ impl Sheet {
         })
     }
 
-    /// Draws the page at `t` seconds, `leave` of the way out.
-    pub fn draw(&self, frame: &mut [u8], size: (u32, u32), t: f32, leave: f32) {
+    /// Draws the page at `t` seconds, `leave` of the way out. It is complete
+    /// after 3.9 seconds.
+    pub fn draw(&self, frame: &mut [u8], size: (u32, u32), layout: &Layout, t: f32, leave: f32) {
         if leave >= 1. {
             return;
         }
         let mut map = Pixmap::new(size.0, size.1).expect("frame size");
-        let unit = size.0 as f32 / 1920.;
-        // The place right of the log.
-        let (left, top, width, height) = (705., 80., 1165., 920.);
+        let unit = size.0 as f32 / layout.width;
+        let [left, top, width, height] = layout.page;
         let fit = (width / self.area.width()).min(height / self.area.height());
         let zoom = fit * (0.965 + 0.035 * (t / 5.).min(1.)) * (1. + 0.10 * leave * leave);
         let transform = Transform::from_translate(

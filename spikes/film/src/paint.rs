@@ -1,0 +1,797 @@
+//! Draws the film at one moment onto the stage.
+
+use anyhow::Result;
+use bevy::math::{Quat, Vec2, Vec3};
+use bevy::prelude::Transform;
+use foilfern_render3d::SurfaceRole;
+
+use crate::board::{Trace, Via, bounds};
+use crate::film::Film;
+use crate::growth::{Growth, Pierce};
+use crate::overlay::{Layout, Moment, Overlay, Shown};
+use crate::script::{Action, Format};
+use crate::shapes::{self, Triangles};
+use crate::stage::{Look, Stage};
+use crate::tracks::{part, smooth};
+
+const COPPER: Look = Look::metal([0.90, 0.58, 0.30, 1.]);
+const GOLD: Look = Look::metal([0.96, 0.78, 0.44, 1.]);
+/// Drawing colors of the two sides, until the pour turns them into copper.
+const SIDES: [Look; 2] = [
+    Look::flat([0.92, 0.40, 0.22, 1.]),
+    Look::flat([0.16, 0.42, 0.95, 1.]),
+];
+/// Light of finished traces. The bottom ones shine through the board.
+const CALM: [f32; 2] = [0.10, 1.5];
+const LIGHTS: [[f32; 3]; 2] = [[1.0, 0.42, 0.18], [0.20, 0.52, 1.0]];
+const FIRE: [f32; 3] = [1.0, 0.07, 0.04];
+const EMBER: [f32; 3] = [1., 0.7, 0.3];
+
+/// How long ago the head passed, with the glow of that piece.
+const TRAIL: [(f32, f32, f32); 4] = [
+    (0., 0.06, 16.),
+    (0.06, 0.2, 6.),
+    (0.2, 0.5, 2.),
+    (0.5, 1.1, 0.6),
+];
+/// The spark at the end of a growing trace.
+const SPARK: f32 = 42.;
+
+const SIDE_NAMES: [&str; 2] = ["top", "bottom"];
+
+fn mix(a: Look, b: Look, t: f32) -> Look {
+    let f = |x: f32, y: f32| x + (y - x) * t;
+    Look {
+        color: std::array::from_fn(|i| f(a.color[i], b.color[i])),
+        glow: std::array::from_fn(|i| f(a.glow[i], b.glow[i])),
+        metallic: f(a.metallic, b.metallic),
+        roughness: f(a.roughness, b.roughness),
+    }
+}
+
+/// Falls, touches down and bounces once.
+fn fall(t: f32) -> f32 {
+    if t < 0.72 {
+        1. - (t / 0.72).powi(2)
+    } else {
+        let u = (t - 0.72) / 0.28;
+        0.045 * 4. * u * (1. - u)
+    }
+}
+
+/// Heights of all layers at one moment.
+struct Levels {
+    thickness: f32,
+    copper: [f32; 2],
+    mask: [f32; 2],
+    silk: [f32; 2],
+    body: f32,
+    parts: f32,
+}
+
+impl Levels {
+    /// Height `offset` above the board on one side, moved by the lift of a
+    /// layer, and the normal there.
+    fn at(&self, side: usize, lift: [f32; 2], offset: f32) -> (f32, f32) {
+        if side == 0 {
+            (self.thickness + offset + lift[0], 1.)
+        } else {
+            (-offset + lift[1], -1.)
+        }
+    }
+}
+
+#[derive(Default)]
+struct Vias {
+    rings: [Triangles; 2],
+    fresh: [Triangles; 2],
+    holes: [Triangles; 2],
+    barrels: Triangles,
+    heads: Triangles,
+    waves: Triangles,
+}
+
+impl Vias {
+    fn ring(&mut self, v: &Via, side: usize, scale: f32, hot: bool, levels: &Levels) {
+        if scale <= 0. {
+            return;
+        }
+        let r = v.size / 2. * scale;
+        let (z, up) = levels.at(side, levels.copper, 0.05);
+        let rings = if hot {
+            &mut self.fresh
+        } else {
+            &mut self.rings
+        };
+        rings[side].disc(v.at, r, z, up);
+        self.holes[side].disc(v.at, r * v.hole / v.size, z + up * 0.01, up);
+    }
+
+    fn whole(&mut self, v: &Via, levels: &Levels) {
+        for side in [0, 1] {
+            self.ring(v, side, 1., false, levels);
+        }
+        let ends = [0, 1].map(|side| levels.at(side, levels.copper, 0.04).0);
+        self.barrels.tube(v.at, v.hole * 0.62, ends[1], ends[0]);
+    }
+
+    /// A via `age` seconds after it started to grow.
+    fn growing(&mut self, p: &Pierce, age: f32, levels: &Levels) {
+        let pop = |age: f32| part(age, 0., 0.1) * (1. + 1.3 * (-7. * age).exp());
+        if p.time <= 0. {
+            let scale = pop(age);
+            for side in [0, 1] {
+                self.ring(&p.via, side, scale, age < 0.35, levels);
+            }
+            if age > 0.1 {
+                let ends = [0, 1].map(|side| levels.at(side, levels.copper, 0.04).0);
+                self.barrels
+                    .tube(p.via.at, p.via.hole * 0.62, ends[1], ends[0]);
+            }
+            return;
+        }
+        let (enter, exit) = if p.from_top { (0, 1) } else { (1, 0) };
+        let f = age / p.time;
+        self.ring(&p.via, enter, pop(age), age < p.time + 0.15, levels);
+        // The barrel runs through the board.
+        let (from, to) = (
+            levels.at(enter, levels.copper, 0.04).0,
+            levels.at(exit, levels.copper, 0.04).0,
+        );
+        let head = from + (to - from) * smooth(part(f, 0.08, 0.84));
+        let radius = p.via.hole * 0.62;
+        self.barrels
+            .tube(p.via.at, radius, from.min(head), from.max(head));
+        if f < 1. {
+            let tail = head - (head - from).clamp(-0.5, 0.5);
+            self.heads
+                .tube(p.via.at, radius * 1.12, tail.min(head), tail.max(head));
+            let (_, up) = levels.at(exit, levels.copper, 0.);
+            self.heads.disc(p.via.at, radius * 1.12, head, up);
+        }
+        // The other side lights up where it comes out.
+        let out = age - p.time * 0.9;
+        if out > 0. {
+            self.ring(&p.via, exit, pop(out), out < 0.4, levels);
+            let u = out / 0.5;
+            if u < 1. {
+                let r = p.via.size * (0.5 + 1.5 * u);
+                let (z, up) = levels.at(exit, levels.copper, 0.07);
+                self.waves
+                    .ring(p.via.at, r, r + 0.16 * (1. - u) * (1. - u), z, up);
+            }
+        }
+    }
+}
+
+/// Growing traces: settled copper, the glowing trail and the spark.
+#[derive(Default)]
+struct Front {
+    settled: [Triangles; 2],
+    trail: [[Triangles; 2]; 4],
+    sparks: [Triangles; 2],
+}
+
+impl Front {
+    fn grow(&mut self, g: &Growth, own: f32, settles: bool, line: impl Fn(&mut Triangles, &Trace)) {
+        let side = usize::from(!g.trace.top);
+        let time = (g.end - g.start).max(1e-3);
+        let (a, b) = (g.trace.a, g.trace.b);
+        let piece = |young: f32, old: f32, out: &mut Triangles| {
+            let from = ((own - old - g.start) / time).clamp(0., 1.);
+            let to = ((own - young - g.start) / time).clamp(0., 1.);
+            if to > from {
+                let mut trace = g.trace.clone();
+                (trace.a, trace.b) = (a.lerp(b, from), a.lerp(b, to));
+                line(out, &trace);
+            }
+        };
+        if settles {
+            piece(TRAIL[3].1, 1e6, &mut self.settled[side]);
+        }
+        for (bin, (young, old, _)) in TRAIL.iter().enumerate() {
+            piece(*young, *old, &mut self.trail[bin][side]);
+        }
+    }
+
+    fn spark(&mut self, g: &Growth, own: f32, levels: &Levels) {
+        if own <= g.start || own >= g.end {
+            return;
+        }
+        let side = usize::from(!g.trace.top);
+        let at = g
+            .trace
+            .a
+            .lerp(g.trace.b, (own - g.start) / (g.end - g.start));
+        let (z, up) = levels.at(side, levels.copper, 0.06);
+        let flicker = 1. + 0.18 * (own * 47. + g.trace.a.x * 9.).sin();
+        self.sparks[side].disc(at, (g.trace.width * 0.62).max(0.17) * flicker, z, up);
+    }
+}
+
+pub struct Painter<'a> {
+    film: &'a Film,
+    layout: Layout,
+    overlay: Overlay,
+}
+
+impl<'a> Painter<'a> {
+    pub fn new(film: &'a Film, stage: &mut Stage) -> Self {
+        let has_log = !film.script.log.is_empty();
+        let layout = Layout::new(film.script.format, has_log);
+        for p in film.state(film.state_at(f32::MAX)).device_parts() {
+            stage.body(&p.name, p);
+        }
+        Self {
+            film,
+            layout,
+            overlay: Overlay::new(stage.size(), layout, has_log),
+        }
+    }
+
+    /// The finished picture `t` seconds after the start of the film.
+    pub fn picture(&self, stage: &mut Stage, t: f32) -> Result<Vec<u8>> {
+        self.finish(self.shoot(stage, t)?, t)
+    }
+
+    /// The board alone.
+    pub fn shoot(&self, stage: &mut Stage, t: f32) -> Result<Vec<u8>> {
+        self.apply(stage, t)?;
+        stage.frame()
+    }
+
+    /// Puts schematic and texts over the board.
+    pub fn finish(&self, mut frame: Vec<u8>, t: f32) -> Result<Vec<u8>> {
+        if let Some((sheet, span)) = &self.film.sheet
+            && t < span.end() + 0.25
+        {
+            let leave = smooth(part(t, span.end() - 0.7, 0.95));
+            let own = (t - span.start) * 5.4 / span.time.max(0.1);
+            let size = self.overlay.size();
+            sheet.draw(&mut frame, size, &self.layout, own - 0.4, leave);
+        }
+        self.overlay.draw(&mut frame, &self.moment(t)?)?;
+        // Fine grain hides the steps of the dark gradients after encoding.
+        let mut noise = (t * 1000.) as u32 | 1;
+        for pixel in frame.as_chunks_mut::<4>().0 {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            let grain = (noise % 4) as i16 - 1;
+            for c in &mut pixel[..3] {
+                *c = (i16::from(*c) + grain).clamp(0, 255) as u8;
+            }
+            pixel[3] = 255;
+        }
+        Ok(frame)
+    }
+
+    fn levels(&self, t: f32) -> Levels {
+        let tracks = &self.film.tracks;
+        let both = |layer: &str| SIDE_NAMES.map(|side| tracks.lift(&format!("{layer}.{side}"), t));
+        Levels {
+            thickness: self.film.state(&self.film.base).thickness,
+            copper: both("copper"),
+            mask: both("mask"),
+            silk: both("silk"),
+            body: tracks.lift("body", t),
+            parts: tracks.lift("parts", t),
+        }
+    }
+
+    /// Place of the whole board. It keeps clear of the table.
+    fn board(&self, t: f32, levels: &Levels) -> Transform {
+        let get = |name: &str| self.film.tracks.get(name, t);
+        let turn = Quat::from_rotation_z(get("board.turn").to_radians())
+            * Quat::from_rotation_x(get("board.tilt").to_radians())
+            // Like a page, so that the print on the other side is upright.
+            * Quat::from_rotation_y(get("board.flip").to_radians());
+        let (center, _) = self.film.center();
+        let pivot = center.extend(levels.thickness / 2.);
+        let outline = &self.film.state(&self.film.base).outline;
+        let (low, high) = bounds(outline.iter().copied()).unwrap_or_default();
+        let bottom = levels.silk[1].min(levels.copper[1]).min(levels.body) - 0.5;
+        let top = levels.thickness + 4. + levels.parts.max(levels.silk[0]);
+        let mut deepest = f32::MAX;
+        for x in [low.x, high.x] {
+            for y in [low.y, high.y] {
+                for z in [bottom, top] {
+                    let p = pivot + turn * (Vec3::new(x, y, z) - pivot);
+                    deepest = deepest.min(p.z);
+                }
+            }
+        }
+        let lift = get("board.lift") + (-6. - deepest).max(0.);
+        Transform::from_translation(pivot - turn * pivot + Vec3::Z * lift).with_rotation(turn)
+    }
+
+    /// Camera position and target.
+    fn camera(&self, t: f32, board: &Transform, thickness: f32) -> (Vec3, Vec3) {
+        let get = |name: &str| self.film.tracks.get(name, t);
+        let (_, width) = self.film.center();
+        let distance = width * self.layout.distance * get("camera.zoom").max(0.05);
+        let yaw = (get("camera.yaw") - 90.).to_radians();
+        let pitch = get("camera.pitch").clamp(-88., 88.).to_radians();
+        let back = Vec3::new(
+            yaw.cos() * pitch.cos(),
+            yaw.sin() * pitch.cos(),
+            pitch.sin(),
+        );
+        let focus = Vec3::new(get("camera.x"), get("camera.y"), thickness / 2.);
+        let right = (-back).cross(Vec3::Z).normalize_or(Vec3::X);
+        let up = right.cross(-back);
+        // The board makes room for the log. The closing card needs more.
+        let closing = self
+            .film
+            .ending
+            .map_or(0., |e| smooth(part(t, e.start, e.time)));
+        let aside = self.layout.aside * (1. + 0.37 * closing);
+        let target = board.transform_point(focus)
+            - right * distance * aside
+            - up * distance * self.layout.rise;
+        (target + back * distance, target)
+    }
+
+    fn apply(&self, stage: &mut Stage, t: f32) -> Result<()> {
+        let film = self.film;
+        let tracks = &film.tracks;
+        let levels = self.levels(t);
+        let board = self.board(t, &levels);
+        stage.board(board);
+        let (from, to) = self.camera(t, &board, levels.thickness);
+        stage.look(from, to);
+
+        // How much of the board has appeared.
+        let shown = match (&film.outline, &film.sheet) {
+            (Some(o), _) => smooth(part(t, o.start + o.time * 0.45, 0.9)),
+            (None, Some((_, s))) => smooth(part(t, s.end() - 0.6, 0.8)),
+            (None, None) => 1.,
+        };
+        let mut table = Triangles::default();
+        table.capsule(Vec2::splat(-400.), Vec2::splat(400.), 1200., -9., 1.);
+        let look = Look {
+            roughness: 0.95,
+            ..Look::flat([0.13, 0.16, 0.2, 1.])
+        };
+        let above = smooth(part(from.z, -8., 14.));
+        stage.surface(
+            "table",
+            table,
+            look.alpha(above * tracks.opacity("table", t)),
+        );
+
+        self.parts(stage, t, shown, &levels);
+        let flood = film.pour.as_ref().map_or(0., |(_, span)| span.at(t));
+        self.body(stage, t, shown, &levels)?;
+        self.outline(stage, t, levels.thickness + levels.body);
+        self.copper(stage, t, flood, &levels)?;
+        self.pour(stage, t, flood, &levels)?;
+        self.print(stage, t, &levels)
+    }
+
+    fn parts(&self, stage: &mut Stage, t: f32, shown: f32, levels: &Levels) {
+        let film = self.film;
+        let last = film.state(film.state_at(f32::MAX));
+        let hidden = film.tracks.opacity("parts", t) < 0.5;
+        for (name, model) in &last.poses {
+            let Some(pose) = film.pose(name, t) else {
+                continue;
+            };
+            let drop = film.drops.iter().find(|(n, _)| n == name);
+            let f = drop.map_or(1., |(_, span)| span.at(t));
+            let visible = f > 0. && (drop.is_some() || shown > 0.) && !hidden;
+            let turn = Quat::from_rotation_z((pose.angle - model.angle).to_radians());
+            let up = fall(f) * 34. + levels.parts;
+            let at = pose.at.extend(up) - turn * model.at.extend(0.);
+            let place = Transform::from_translation(at).with_rotation(turn);
+            stage.pose(name, place, visible);
+        }
+    }
+
+    fn body(&self, stage: &mut Stage, t: f32, shown: f32, levels: &Levels) -> Result<()> {
+        let film = self.film;
+        let state = match &film.pour {
+            Some((state, span)) if t >= span.start => state,
+            _ => &film.base,
+        };
+        let triangles = |role| {
+            let mut out = Triangles::default();
+            for p in film
+                .state(state)
+                .mesh
+                .parts
+                .iter()
+                .filter(|p| p.role == role)
+            {
+                let raised = p
+                    .positions
+                    .iter()
+                    .map(|[x, y, z]| [*x, *y, z + levels.body]);
+                out.positions.extend(raised);
+                out.normals.extend(&p.normals);
+            }
+            out
+        };
+        let opacity = film.tracks.opacity("body", t);
+        let dark = Look::flat([0.10, 0.135, 0.18, 1.]);
+        let board = Look::flat([0.20, 0.25, 0.19, 1.]);
+        let look = mix(dark, board, smooth(part(opacity, 0.42, 0.58)));
+        stage.surface(
+            "body",
+            triangles(SurfaceRole::Substrate),
+            look.alpha(opacity * shown),
+        );
+        stage.surface(
+            "holes in the body",
+            triangles(SurfaceRole::Copper),
+            GOLD.alpha(shown),
+        );
+        let now = film.state(film.state_at(t));
+        for (i, side) in SIDE_NAMES.iter().enumerate() {
+            let layer = format!("copper.{side}");
+            let (z, up) = levels.at(i, levels.copper, 0.02);
+            let mut pads = Triangles::default();
+            if shown > 0. {
+                pads.polygons(&now.sides[i].pads, z, up)?;
+            }
+            let look = GOLD
+                .glowing(EMBER, film.tracks.glow(&layer, t))
+                .alpha(shown * film.tracks.opacity(&layer, t));
+            stage.surface(&format!("pads {side}"), pads, look);
+        }
+        Ok(())
+    }
+
+    fn outline(&self, stage: &mut Stage, t: f32, top: f32) {
+        let Some(span) = self.film.outline else {
+            return;
+        };
+        let points = &self.film.state(&self.film.base).outline;
+        let total: f32 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let head = smooth(span.at(t)) * total;
+        let fade = 1. - part(t, span.end() + 0.4, 1.4);
+        let mut line = Triangles::default();
+        let mut done = 0.;
+        for w in points.windows(2) {
+            let length = w[0].distance(w[1]);
+            let f = ((head - done) / length.max(1e-4)).clamp(0., 1.);
+            if f > 0. {
+                line.capsule(w[0], w[0].lerp(w[1], f), 0.22, top + 0.03, 1.);
+            }
+            done += length;
+        }
+        let look = Look::flat([0.9, 0.95, 1., 1.]).glowing([0.55, 0.8, 1.], 0.4 + 5. * fade);
+        let pour = self.film.pour.as_ref();
+        let rest = 1. - pour.map_or(0., |(_, p)| part(t, p.start, 1.));
+        stage.surface("outline", line, look.alpha(rest));
+    }
+
+    fn copper(&self, stage: &mut Stage, t: f32, flood: f32, levels: &Levels) -> Result<()> {
+        let film = self.film;
+        let line = |out: &mut Triangles, t: &Trace| {
+            let (z, up) = levels.at(usize::from(!t.top), levels.copper, 0.04);
+            out.capsule(t.a, t.b, t.width, z, up);
+        };
+        // Copper of a net in the light is drawn on its own.
+        let light = |net: &str| {
+            let lit = |l: &&crate::film::Spotlight| l.nets.contains(net) && l.at(t) > 0.;
+            film.lights.iter().position(|l| lit(&l))
+        };
+        let mut lit = vec![[Triangles::default(), Triangles::default()]; film.lights.len()];
+        let mut front = Front::default();
+        let mut vias = Vias::default();
+        let mut burning = Triangles::default();
+        let mut burn_look = Look::flat([0.6, 0.05, 0.03, 1.]);
+        let change = film.changes.iter().rfind(|c| c.start <= t);
+        if let Some(c) = change.filter(|_| flood < 1.) {
+            for trace in &c.kept {
+                let side = usize::from(!trace.top);
+                match light(&trace.net) {
+                    Some(i) => line(&mut lit[i][side], trace),
+                    None => line(&mut front.settled[side], trace),
+                }
+            }
+            for v in &c.kept_vias {
+                vias.whole(v, levels);
+            }
+            let burn = part(t, c.start, c.burn);
+            if c.burn > 0. && burn < 1. {
+                let width = 1. + 0.5 * (1. - part(burn, 0., 0.3)) - part(burn, 0.35, 0.65);
+                for trace in &c.gone {
+                    let mut trace = trace.clone();
+                    trace.width *= width.max(0.02);
+                    line(&mut burning, &trace);
+                }
+                for v in &c.gone_vias {
+                    for side in [0, 1] {
+                        vias.ring(v, side, width.clamp(0.02, 1.), false, levels);
+                    }
+                }
+                let heat = part(burn, 0., 0.12) * (1. - part(burn, 0.4, 0.6));
+                burn_look = burn_look.glowing(FIRE, 0.6 + 9. * heat);
+            }
+            let own = t - c.grow;
+            for g in &c.plan.traces {
+                match light(&g.trace.net) {
+                    Some(i) if own > g.end + TRAIL[3].1 => {
+                        line(&mut lit[i][usize::from(!g.trace.top)], &g.trace);
+                    }
+                    _ => {
+                        front.grow(g, own, true, line);
+                        front.spark(g, own, levels);
+                    }
+                }
+            }
+            for p in c.plan.vias.iter().filter(|p| own > p.start) {
+                vias.growing(p, own - p.start, levels);
+            }
+        }
+        // On a finished board the light is drawn over mask and print.
+        if flood >= 1. {
+            // Vias hold the layers together while they are apart.
+            let ends = [0, 1].map(|side| levels.at(side, levels.copper, 0.).0);
+            if ends[0] - ends[1] > levels.thickness + 0.3 {
+                for v in change.iter().flat_map(|c| c.vias()) {
+                    vias.barrels.tube(v.at, v.hole * 0.62, ends[1], ends[0]);
+                }
+            }
+            let covered = film.mask.is_some_and(|m| t > m.end());
+            for trace in change.iter().flat_map(|c| c.traces()) {
+                if let Some(i) = light(&trace.net) {
+                    let side = usize::from(!trace.top);
+                    let lift = if covered { levels.mask } else { levels.copper };
+                    let (z, up) = levels.at(side, lift, 0.09);
+                    lit[i][side].capsule(trace.a, trace.b, trace.width, z, up);
+                }
+            }
+        }
+
+        // The pour turns the drawing colors into copper.
+        let to_copper = smooth(flood);
+        let dim = film
+            .lights
+            .iter()
+            .map(|l| 1. - (1. - l.others) * l.at(t))
+            .product::<f32>();
+        for (side, name) in SIDE_NAMES.into_iter().enumerate() {
+            let layer = format!("copper.{name}");
+            let opacity = film.tracks.opacity(&layer, t);
+            let (look, color) = (SIDES[side], LIGHTS[side]);
+            let glow = CALM[side] + film.tracks.glow(&layer, t);
+            let base = mix(look.glowing(color, glow), COPPER, to_copper);
+            stage.surface(
+                &format!("traces {name}"),
+                std::mem::take(&mut front.settled[side]),
+                base.alpha(opacity * dim),
+            );
+            stage.surface(
+                &format!("sparks {name}"),
+                std::mem::take(&mut front.sparks[side]),
+                look.glowing(color, SPARK).alpha(opacity),
+            );
+            for (bin, (_, _, glow)) in TRAIL.iter().enumerate() {
+                stage.surface(
+                    &format!("trail {name} {bin}"),
+                    std::mem::take(&mut front.trail[bin][side]),
+                    look.glowing(color, *glow).alpha(opacity),
+                );
+            }
+            for (i, l) in film.lights.iter().enumerate() {
+                let [r, g, b] = l.color;
+                let target = Look::flat([r, g, b, 1.]).glowing(l.color, l.glow);
+                let strength = if l.pulse.is_some() { 0.25 } else { 1. } * l.at(t);
+                stage.surface(
+                    &format!("lit {i} {name}"),
+                    std::mem::take(&mut lit[i][side]),
+                    mix(base, target, strength).alpha(opacity),
+                );
+            }
+            let fresh = GOLD.glowing(EMBER, 3.2);
+            let visible = opacity * film.tracks.opacity("vias", t);
+            let holes = Look::flat([0.02, 0.025, 0.03, 1.]);
+            for (what, triangles, look) in [
+                ("vias", std::mem::take(&mut vias.rings[side]), GOLD),
+                ("new vias", std::mem::take(&mut vias.fresh[side]), fresh),
+                ("drills", std::mem::take(&mut vias.holes[side]), holes),
+            ] {
+                stage.surface(&format!("{what} {name}"), triangles, look.alpha(visible));
+            }
+        }
+        self.pulses(stage, t, levels);
+        let visible = film.tracks.opacity("vias", t);
+        stage.surface("burning", burning, burn_look);
+        stage.surface(
+            "barrels",
+            vias.barrels,
+            GOLD.glowing(EMBER, 0.12).alpha(visible),
+        );
+        stage.surface("barrel heads", vias.heads, GOLD.glowing(EMBER, 14.));
+        stage.surface("waves", vias.waves, GOLD.glowing(EMBER, 9.));
+        Ok(())
+    }
+
+    /// Light which runs along finished copper.
+    fn pulses(&self, stage: &mut Stage, t: f32, levels: &Levels) {
+        for (i, l) in self.film.lights.iter().enumerate() {
+            let Some(plan) = &l.pulse else {
+                continue;
+            };
+            let mut front = Front::default();
+            let own = t - l.start;
+            if own < l.time + TRAIL[3].1 {
+                let line = |out: &mut Triangles, t: &Trace| {
+                    let (z, up) = levels.at(usize::from(!t.top), levels.copper, 0.1);
+                    out.capsule(t.a, t.b, t.width * 1.25, z, up);
+                };
+                for g in &plan.traces {
+                    front.grow(g, own, false, line);
+                }
+            }
+            let [r, g, b] = l.color;
+            for (side, name) in SIDE_NAMES.into_iter().enumerate() {
+                for (bin, (_, _, glow)) in TRAIL.iter().enumerate() {
+                    stage.surface(
+                        &format!("pulse {i} {name} {bin}"),
+                        std::mem::take(&mut front.trail[bin][side]),
+                        Look::flat([r, g, b, 1.]).glowing(l.color, glow * l.glow / 5.),
+                    );
+                }
+            }
+        }
+    }
+
+    fn pour(&self, stage: &mut Stage, t: f32, flood: f32, levels: &Levels) -> Result<()> {
+        let film = self.film;
+        let Some((state, _)) = &film.pour else {
+            return Ok(());
+        };
+        let last = film.state(state);
+        let mut copper = [Triangles::default(), Triangles::default()];
+        let mut edges = [Triangles::default(), Triangles::default()];
+        if flood > 0. {
+            let radius = film.reach * (0.25 * flood + 0.75 * flood * flood) + 0.2;
+            let area = shapes::discs(&last.seeds, radius)?;
+            let inner = shapes::discs(&last.seeds, radius - 0.35)?;
+            for (i, side) in last.sides.iter().enumerate() {
+                let (z, up) = levels.at(i, levels.copper, 0.015);
+                if flood >= 1. {
+                    copper[i].polygons(&side.copper, z, up)?;
+                    continue;
+                }
+                let wet = shapes::common(&side.copper, &area)?;
+                copper[i].polygons(&wet, z, up)?;
+                edges[i].polygons(&shapes::without(&wet, &inner)?, z + up * 0.01, up)?;
+            }
+        }
+        let glow = 5. * (1. - flood).sqrt();
+        for ((side, copper), edge) in SIDE_NAMES.iter().zip(copper).zip(edges) {
+            let layer = format!("copper.{side}");
+            let opacity = film.tracks.opacity(&layer, t);
+            let look = COPPER.glowing(EMBER, film.tracks.glow(&layer, t));
+            stage.surface(&format!("copper {side}"), copper, look.alpha(opacity));
+            let look = COPPER.glowing([1., 0.5, 0.18], glow);
+            stage.surface(&format!("pour edge {side}"), edge, look.alpha(opacity));
+        }
+        Ok(())
+    }
+
+    fn print(&self, stage: &mut Stage, t: f32, levels: &Levels) -> Result<()> {
+        let film = self.film;
+        let Some(span) = film.mask else {
+            return Ok(());
+        };
+        let progress = span.at(t);
+        let state = film.pour.as_ref().map(|(s, _)| s.as_str());
+        let last = film.state(state.unwrap_or(film.state_at(t)));
+        let (low, high) = bounds(last.outline.iter().copied()).unwrap_or_default();
+        let (low, high) = (low - 1., high + 1.);
+        let wipe =
+            |from: f32, to: f32| low.x + (high.x - low.x) * smooth(part(progress, from, to - from));
+        let (mask_x, silk_x) = (wipe(0., 0.72), wipe(0.28, 1.));
+        let mask = Look {
+            color: [0.0, 0.27, 0.175, 0.95],
+            glow: [0.; 3],
+            metallic: 0.05,
+            roughness: 0.3,
+        };
+        let white = Look::flat([0.86, 0.88, 0.87, 1.]);
+        for (i, name) in SIDE_NAMES.into_iter().enumerate() {
+            let side = &last.sides[i];
+            let (mut resist, mut silk, mut front) = (
+                Triangles::default(),
+                Triangles::default(),
+                Triangles::default(),
+            );
+            let (z, up) = levels.at(i, levels.mask, 0.05);
+            if progress > 0. {
+                let cut = |paths, x: f32| {
+                    shapes::common(paths, &shapes::rectangle(low, Vec2::new(x, high.y)))
+                };
+                resist.polygons(&cut(&side.mask, mask_x)?, z, up)?;
+                let (print_z, _) = levels.at(i, levels.silk, 0.07);
+                silk.polygons(&cut(&side.silk, silk_x)?, print_z, up)?;
+                if progress < 0.72 {
+                    let start = Vec2::new(mask_x - 0.3, low.y);
+                    let strip = shapes::rectangle(start, Vec2::new(mask_x, high.y));
+                    front.polygons(&shapes::common(&side.mask, &strip)?, z + up * 0.01, up)?;
+                }
+            }
+            let state = |layer: &str| {
+                let layer = format!("{layer}.{name}");
+                (film.tracks.opacity(&layer, t), film.tracks.glow(&layer, t))
+            };
+            let (opacity, glow) = state("mask");
+            let green = [0.15, 1., 0.6];
+            stage.surface(
+                &format!("mask {name}"),
+                resist,
+                mask.glowing(green, glow).alpha(opacity),
+            );
+            stage.surface(&format!("front {name}"), front, mask.glowing(green, 4.));
+            let (opacity, glow) = state("silk");
+            stage.surface(
+                &format!("silk {name}"),
+                silk,
+                white.glowing([1.; 3], glow).alpha(opacity),
+            );
+        }
+        Ok(())
+    }
+
+    fn moment(&self, t: f32) -> Result<Moment<'_>> {
+        let film = self.film;
+        let (traces, vias) = film.counts(t);
+        let mut counters = Vec::new();
+        if film.has_clock() {
+            counters.push(("elapsed", film.fill("{time}", t)?));
+        }
+        if !film.changes.is_empty() {
+            counters.push(("traces", traces.to_string()));
+            counters.push(("vias", vias.to_string()));
+        }
+        let mut captions = Vec::new();
+        for scene in &film.script.scenes {
+            let Action::Caption(c) = &scene.action else {
+                continue;
+            };
+            let edge = 0.35_f32.min(scene.time / 2.);
+            let opacity = smooth(part(t, scene.start, edge))
+                * (1. - smooth(part(t, scene.end() - edge, edge)));
+            if opacity > 0. {
+                let text = c.text.iter().map(|l| film.fill(l, t));
+                captions.push(Shown {
+                    text: text.collect::<Result<_>>()?,
+                    place: c.place,
+                    size: c.size.unwrap_or(if film.script.format == Format::Wide {
+                        44.
+                    } else {
+                        40.
+                    }),
+                    opacity,
+                });
+            }
+        }
+        let mut end = Vec::new();
+        for scene in &film.script.scenes {
+            if let Action::End { lines } = &scene.action {
+                for line in lines {
+                    end.push(film.fill(line, t)?);
+                }
+            }
+        }
+        let closing = film
+            .ending
+            .map_or(0., |e| smooth(part(t, e.start + e.time * 0.18, 1.1)));
+        Ok(Moment {
+            time: t,
+            lines: &film.script.log,
+            log: film.tracks.opacity("log", t),
+            counters,
+            counting: film.tracks.opacity("counters", t),
+            captions,
+            closing,
+            title: &film.script.title,
+            end,
+        })
+    }
+}

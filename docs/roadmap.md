@@ -847,6 +847,12 @@ implemented editors pending milestones again.
 
 After the stages above, prioritize by observed design friction:
 
+- Films for every user: "make a video of my board" as a request to the agent.
+  [`spikes/film`](../spikes/film/README.md) has the script format and the
+  engine. Missing are states from the undo history in `.foilfern/`, which would
+  replace the separate recording, a tool that returns storyboard and pictures
+  to the agent, an encoder without ffmpeg on `PATH`, and a build that does not
+  add Bevy to everyone's server.
 - Table-driven part creation, verified R/C/L/connector templates, and richer
   import/provenance reports using the existing library model.
 - Typed mechanical hole/slot and mixed-arc contour editing; connected-footprint
