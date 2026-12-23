@@ -627,7 +627,9 @@ pub(super) fn convert(
             }
             "A" | "PT" => {
                 let paths = svg(field(&fields, 1)?, symbol_origin, true)?;
-                let filled = !matches!(field(&fields, 5)?, "" | "none");
+                // An arc has the helper points of its editor before the style.
+                let style = if fields[0] == "A" { 3 } else { 2 };
+                let filled = !matches!(field(&fields, style + 3)?, "" | "none");
                 if filled && paths.len() != 1 {
                     return Err(Error::Source(
                         "Filled compound SVG paths require hole-aware symbol conversion.".into(),
@@ -644,7 +646,7 @@ pub(super) fn convert(
                     symbol.push_str(&format!(
                         "(polyline(pts {})(stroke(width {})(type default))(fill(type {})))",
                         pts(&path),
-                        n(&fields, 3)? * UNIT,
+                        n(&fields, style + 1)? * UNIT,
                         if filled { "outline" } else { "none" }
                     ));
                 }

@@ -401,6 +401,27 @@ fn reversed_pin_paths_retain_connection_and_filled_svg_paths_retain_arrows() {
 }
 
 #[test]
+fn arcs_keep_their_width_beside_the_helper_points() {
+    let mut raw = source();
+    // The coils of an inductor, C5366013.
+    let shapes = raw["dataStr"]["shape"].as_array_mut().unwrap();
+    shapes.push(json!(
+        "A~M 92 99.98 A 4 4 0 1 1 100 100.02~~#880000~1~0~none~gge12~0"
+    ));
+    shapes.push(json!(
+        "A~M 100 99.98 A 4 4 0 1 1 108 100.02~100,100~#880000~2~0~none~gge18~0"
+    ));
+    let baseline = easyeda::convert(&source(), "C123", &"a".repeat(64)).unwrap();
+    let converted = easyeda::convert(&raw, "C123", &"a".repeat(64)).unwrap();
+    let old = baseline.symbol.polygons().iter().count();
+    let coils: Vec<_> = converted.symbol.polygons().iter().skip(old).collect();
+    let widths: Vec<_> = coils.iter().map(|p| p.line_width().to_mm()).collect();
+    assert_eq!(widths, [0.254, 0.508]);
+    assert!(coils.iter().all(|p| !p.is_filled()));
+    assert!(coils.iter().all(|p| p.path().vertices().len() > 8));
+}
+
+#[test]
 #[ignore = "requires an externally cached real EasyEDA source file"]
 fn external_source_converts_to_native_library() {
     let path = std::env::var("FOILFERN_EASYEDA_SOURCE").expect("set FOILFERN_EASYEDA_SOURCE");
