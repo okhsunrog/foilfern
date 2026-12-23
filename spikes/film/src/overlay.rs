@@ -8,6 +8,7 @@ use resvg::{tiny_skia, usvg};
 use serde::Deserialize;
 
 use crate::script::{Format, Place};
+use crate::spec::Spec;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +40,10 @@ pub struct Layout {
     pub distance: f32,
     /// Left, top, width and height of the schematic page.
     pub page: [f32; 4],
+    /// The same for the text the work started from.
+    pub task: [f32; 4],
+    /// Left and top of its list, distance of the lines, and columns.
+    pub list: [f32; 4],
 }
 
 impl Layout {
@@ -64,6 +69,11 @@ impl Layout {
             (Format::Square, true) => [60., 140., 960., 520.],
             (Format::Square, false) => [60., 140., 960., 760.],
         };
+        let (task, list) = match format {
+            Format::Wide => ([72., 130., 1130., 870.], [1290., 330., 88., 1.]),
+            Format::Tall => ([60., 150., 960., 1130.], [80., 1390., 78., 1.]),
+            Format::Square => ([60., 130., 960., 640.], [80., 840., 64., 2.]),
+        };
         let log = match format {
             Format::Wide => [130., 850.],
             Format::Tall => [1190., 1660.],
@@ -77,6 +87,8 @@ impl Layout {
             rise,
             distance,
             page,
+            task,
+            list,
         }
     }
 }
@@ -102,6 +114,8 @@ pub struct Moment<'a> {
     pub closing: f32,
     pub title: &'a str,
     pub end: Vec<String>,
+    /// The text the work started from, and the time in its scene.
+    pub spec: Option<(&'a Spec, f32)>,
 }
 
 pub struct Overlay {
@@ -113,7 +127,7 @@ pub struct Overlay {
 
 const CHARACTERS_PER_SECOND: f32 = 62.;
 
-fn escape(s: &str) -> String {
+pub fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -183,6 +197,9 @@ impl Overlay {
             r##"<circle cx="78" cy="83" r="7" fill="#ff9a72"/><text x="100" y="92" font-size="25" font-weight="700" fill="#f2f6f8">foilfern</text><text x="244" y="92" font-size="19" fill="#74879a">{}</text>"##,
             escape(m.title)
         )?;
+        if let Some((spec, t)) = m.spec {
+            spec.draw(&mut svg, &self.layout, t)?;
+        }
         let feed = m.log * (1. - m.closing);
         if feed > 0.01 {
             self.feed(&mut svg, m, feed)?;

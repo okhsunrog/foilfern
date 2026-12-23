@@ -19,6 +19,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 foilfern-step = { version = "0.1.0", path = "../../crates/foilfern-step" }
 clap = { version = "4.6.10", features = ["derive"] }
+hound = "3.5.1"
 
 [profile.release]
 debug = false

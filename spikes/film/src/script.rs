@@ -28,7 +28,54 @@ struct File {
     /// or `usb-c`. They are placed on the pads of the part.
     #[serde(default)]
     models: BTreeMap<String, PathBuf>,
+    /// Music and sounds. Without it the film is silent.
+    audio: Option<Audio>,
     scenes: Vec<Map<String, Value>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Audio {
+    /// Beats per minute. Scenes start on half beats.
+    pub tempo: f32,
+    pub mood: Mood,
+    /// A track to play instead of the generated music.
+    pub file: Option<PathBuf>,
+    /// Second of that track at which the film starts.
+    pub skip: f32,
+    /// Levels, 1 is balanced, 0 is off.
+    pub music: f32,
+    pub effects: f32,
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Self {
+            tempo: 100.,
+            mood: Mood::default(),
+            file: None,
+            skip: 0.,
+            music: 1.,
+            effects: 1.,
+        }
+    }
+}
+
+impl Audio {
+    /// Seconds of a beat.
+    pub fn beat(&self) -> f32 {
+        60. / self.tempo
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mood {
+    /// A beat and a bass that come in as the board grows.
+    #[default]
+    Drive,
+    /// Chords and single notes, no drums.
+    Calm,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -202,8 +249,32 @@ pub enum Place {
     Center,
 }
 
+/// The text the work started from.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Task {
+    /// Markdown or plain text.
+    pub file: PathBuf,
+    /// Passages to mark, in the order of the text.
+    #[serde(default)]
+    pub marks: Vec<Mark>,
+    /// Small text beside the file name.
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mark {
+    /// Exact words of the text.
+    pub text: String,
+    /// What the list beside the page says about it. Default: the text.
+    pub label: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Action {
+    Spec(Task),
     Sheet,
     Outline,
     Parts { state: String },
@@ -247,6 +318,7 @@ pub struct Script {
     pub states: BTreeMap<String, PathBuf>,
     pub sheet: Option<PathBuf>,
     pub models: BTreeMap<String, PathBuf>,
+    pub audio: Option<Audio>,
     pub scenes: Vec<Scene>,
     /// Log lines with their absolute times.
     pub log: Vec<(f32, Line)>,
@@ -278,7 +350,7 @@ const TIMING: [&str; 9] = [
     "name", "at", "with", "after", "gap", "time", "wait", "clock", "log",
 ];
 
-const ACTIONS: &str = "sheet, outline, parts, route, fly, explode, join, flip, pour, mask, \
+const ACTIONS: &str = "spec, sheet, outline, parts, route, fly, explode, join, flip, pour, mask, \
                        camera, animate, light, caption, end, pause";
 
 /// The action with its default length and whether the next scene waits.
@@ -306,6 +378,7 @@ fn action(kind: &str, rest: Map<String, Value>) -> Result<(Action, f32, bool)> {
     }
     let plain = |rest, action, time, waits| read::<Nothing>(rest).map(|_| (action, time, waits));
     Ok(match kind {
+        "spec" => (Action::Spec(read(rest)?), 7., true),
         "sheet" => plain(rest, Action::Sheet, 5.4, true)?,
         "outline" => plain(rest, Action::Outline, 1.4, true)?,
         "parts" => {
@@ -358,16 +431,21 @@ impl Script {
             &std::fs::read(file).with_context(|| file.display().to_string())?,
         )?;
         let mut script = Self::new(raw)?;
+        let models = script.models.values_mut();
+        let specs = script
+            .scenes
+            .iter_mut()
+            .filter_map(|s| match &mut s.action {
+                Action::Spec(task) => Some(&mut task.file),
+                _ => None,
+            });
         let paths = script
             .states
             .values_mut()
             .chain(script.sheet.as_mut())
-            .chain(
-                script
-                    .models
-                    .values_mut()
-                    .filter(|p| p.extension().is_some()),
-            );
+            .chain(models.filter(|p| p.extension().is_some()))
+            .chain(script.audio.as_mut().and_then(|a| a.file.as_mut()))
+            .chain(specs);
         for path in paths {
             *path = base.join(&*path);
         }
@@ -377,6 +455,15 @@ impl Script {
     fn new(raw: File) -> Result<Self> {
         let mut scenes: Vec<Scene> = Vec::new();
         let mut log = Vec::new();
+        if let Some(audio) = &raw.audio {
+            ensure!(
+                (40. ..=220.).contains(&audio.tempo),
+                "`tempo` is in beats per minute, from 40 to 220"
+            );
+        }
+        // Cuts on the beat are what makes picture and music one thing.
+        let grid = raw.audio.as_ref().map(|a| a.beat() / 2.);
+        let snap = |t: f32| grid.map_or(t, |g| (t / g).round() * g);
         // Where the next scene starts, and where the previous one did.
         let (mut cursor, mut previous) = (0., 0.);
         for (i, mut fields) in raw.scenes.into_iter().enumerate() {
@@ -418,9 +505,13 @@ impl Script {
                 (None, false, None) => cursor,
                 _ => bail!("{}: use one of at, with and after", place()),
             } + timing.gap;
-            let time = timing.time.unwrap_or(time);
+            let start = snap(start);
+            let mut time = timing.time.unwrap_or(time);
             ensure!(start >= 0. && time >= 0., "{}: negative time", place());
             let waits = timing.wait.unwrap_or(waits);
+            if waits && time > 0. {
+                time = snap(time).max(grid.unwrap_or(0.));
+            }
             previous = start;
             if waits {
                 cursor = f32::max(cursor, start + time);
@@ -443,6 +534,7 @@ impl Script {
             states: raw.states,
             sheet: raw.sheet,
             models: raw.models,
+            audio: raw.audio,
             scenes,
             log,
             end: cursor,
@@ -475,6 +567,20 @@ mod tests {
         assert_eq!(starts, [0., 0.5, 0.5, 3.5, 3.5, 7.]);
         // A camera move or a caption does not make the film longer.
         assert_eq!(s.end, 4.5);
+    }
+
+    #[test]
+    fn with_audio_scenes_start_and_end_on_half_beats() {
+        let raw = json!({"states":{"a":"a.lpp"},"audio":{"tempo":120},"scenes":[
+            {"do":"outline","time":1.4},
+            {"do":"parts","state":"a","time":3.4,"gap":-0.4},
+            {"do":"camera","yaw":10,"with":true,"time":1.33},
+            {"do":"pause","time":0.05}
+        ]});
+        let s = Script::new(serde_json::from_value(raw).unwrap()).unwrap();
+        let times: Vec<_> = s.scenes.iter().map(|s| (s.start, s.time)).collect();
+        // A camera move keeps its length, and nothing is shorter than a half beat.
+        assert_eq!(times, [(0., 1.5), (1., 3.5), (1., 1.33), (4.5, 0.25)]);
     }
 
     #[test]

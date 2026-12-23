@@ -12,6 +12,7 @@ use crate::board::{Pose, Spot, State, Trace, Via, bounds, um};
 use crate::growth::{Plan, Settings, follow, plan};
 use crate::script::{Action, Ease, Focus, Format, Order, Scene, Script, Shot, Style};
 use crate::sheet::Sheet;
+use crate::spec::Spec;
 use crate::tracks::{Tracks, part, smooth};
 
 /// Seconds in which removed copper burns, and in which moved parts travel.
@@ -19,6 +20,8 @@ const BURN: f32 = 1.15;
 const TRAVEL: f32 = 0.6;
 /// Seconds a via takes to grow through the board.
 const VIA: f32 = 0.3;
+/// When a falling part first touches the board, as a share of its fall.
+pub const LANDING: f32 = 0.72;
 
 /// Copper which changes in one scene.
 pub struct Change {
@@ -94,10 +97,35 @@ impl Span {
     }
 }
 
+/// How full the music is during a scene. `None` leaves it as it is.
+fn energy(action: &Action) -> Option<f32> {
+    Some(match action {
+        Action::Spec(_) => 0.15,
+        Action::Sheet => 0.35,
+        Action::Outline => 0.42,
+        Action::Parts { .. } => 0.5,
+        Action::Route(_) => 0.75,
+        Action::Fly(_) => 0.62,
+        Action::Light(l) if l.pulse => 0.7,
+        // A fault takes the drums away.
+        Action::Light(_) => 0.3,
+        Action::Pour { .. } => 0.95,
+        Action::Mask => 1.,
+        Action::Explode { by } if *by > 0. => 0.55,
+        Action::Explode { .. } => 1.,
+        Action::Flip { .. } => 0.65,
+        Action::End { .. } => 0.4,
+        Action::Camera(_) | Action::Animate(_) | Action::Caption(_) | Action::Pause => {
+            return None;
+        }
+    })
+}
+
 pub struct Film {
     pub script: Script,
     pub states: BTreeMap<String, State>,
     pub tracks: Tracks,
+    pub spec: Option<(Spec, Span)>,
     pub changes: Vec<Change>,
     pub lights: Vec<Spotlight>,
     pub sheet: Option<(Sheet, Span)>,
@@ -165,6 +193,7 @@ impl Film {
         let mut film = Self {
             states,
             tracks: Tracks::default(),
+            spec: None,
             changes: Vec::new(),
             lights: Vec::new(),
             sheet: None,
@@ -193,12 +222,24 @@ impl Film {
                 side = -side;
             }
         }
+        // Bad news stops the drums until the next scene of its own.
+        for (at, line) in film.script.log.clone() {
+            let begins = |s: &Scene| (s.start - at).abs() < 0.3 && energy(&s.action).is_some();
+            if line.kind == "bad" && !scenes.iter().any(begins) {
+                film.key("music.energy", at, 0.05, 0.3, Ease::Linear)?;
+            }
+        }
         film.review();
         Ok(film)
     }
 
     fn key(&mut self, name: &str, start: f32, time: f32, to: f32, ease: Ease) -> Result<()> {
         self.tracks.push(name, start, time, to, ease)
+    }
+
+    /// Length of the `part`-th part of a beat, if the film has a tempo.
+    fn note(&self, part: f32) -> Option<f32> {
+        self.script.audio.as_ref().map(|a| a.beat() / part)
     }
 
     pub fn state(&self, name: &str) -> &State {
@@ -315,7 +356,16 @@ impl Film {
     fn add(&mut self, scene: &Scene) -> Result<()> {
         let span = Span::of(scene);
         let current = self.state_at(span.start).to_owned();
+        if let Some(energy) = energy(&scene.action) {
+            self.key("music.energy", span.start, 0.05, energy, Ease::Linear)?;
+        }
         match &scene.action {
+            Action::Spec(task) => {
+                ensure!(self.spec.is_none(), "there can be only one");
+                let format = self.script.format;
+                let spec = Spec::load(task, format, span.time, self.note(2.))?;
+                self.spec = Some((spec, span));
+            }
             Action::Sheet => {
                 let file = self.script.sheet.as_ref();
                 let file = file.context("the script has no `sheet` file")?;
@@ -337,6 +387,7 @@ impl Film {
                     first: &r.first,
                     via: r.via.unwrap_or(VIA),
                     below: 1.,
+                    grid: self.note(4.),
                 };
                 self.change(span, &r.to, takes, settings)?;
             }
@@ -350,6 +401,7 @@ impl Film {
                     first: &f.nets,
                     via: f.via.unwrap_or(VIA * 1.5),
                     below: if f.dive.unwrap_or(true) { 2.4 } else { 1. },
+                    grid: self.note(4.),
                 };
                 self.change(span, &f.to, |net| f.nets.iter().any(|n| n == net), settings)?;
                 self.chase(
@@ -423,6 +475,7 @@ impl Film {
                         first: &[],
                         via: 0.,
                         below: 1.,
+                        grid: self.note(4.),
                     };
                     plan(&traces, &vias, &settings)
                 });
@@ -466,11 +519,16 @@ impl Film {
         order.sort_by(|a, b| b.1.total_cmp(&a.1));
         let fall = 0.62_f32.min(span.time * 0.4);
         let steps = order.len().max(2) as f32 - 1.;
+        let grid = self.note(4.);
         self.drops = order
             .into_iter()
             .enumerate()
             .map(|(i, (name, _))| {
                 let start = span.start + (span.time - fall) * (i as f32 / steps).powf(0.8);
+                // Parts touch down on a sixteenth note.
+                let landing = start + fall * LANDING;
+                let landing = grid.map_or(landing, |g| (landing / g).round() * g);
+                let start = landing - fall * LANDING;
                 (name, Span { start, time: fall })
             })
             .collect();
@@ -554,6 +612,7 @@ impl Film {
             0.
         };
         let grow = burn + travel;
+        let grow = self.note(4.).map_or(grow, |g| (grow / g).ceil() * g);
         self.notes.push(format!(
             "{to}: {} traces and {} vias added, {} and {} removed{}",
             added.len(),

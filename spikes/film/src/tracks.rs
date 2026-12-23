@@ -21,7 +21,13 @@ pub const LAYERS: [(&str, f32); 8] = [
 ];
 
 /// Properties beside those of the layers, with their values at the start.
-const OTHERS: [(&str, f32); 14] = [
+const OTHERS: [(&str, f32); 18] = [
+    // How full the generated music is, 0 to 1.
+    ("music.energy", 0.2),
+    // 1 is open, 0 sounds as if under water.
+    ("music.filter", 1.),
+    ("music.volume", 1.),
+    ("effects.volume", 1.),
     ("camera.yaw", -24.),
     ("camera.pitch", 47.),
     ("camera.zoom", 1.12),

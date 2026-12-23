@@ -15,11 +15,13 @@ F=target/release/film-spike
 $F check script.json               # timeline and notes, no pictures
 $F board script.json board.png     # storyboard: every scene on one sheet
 $F still script.json DIR 7.5 12    # single pictures
+$F sound script.json sound.wav     # only the sound, in a few seconds
 $F render script.json draft.mp4 --draft --from 10 --to 20
 $F render script.json film.mp4     # 1080p at 30 fps
 ```
 
-`render` needs ffmpeg on `PATH`, e.g. with `nix shell nixpkgs#ffmpeg`.
+`sound` and `render` need ffmpeg on `PATH`, e.g. with
+`nix shell nixpkgs#ffmpeg`.
 
 ## How to make a film
 
@@ -30,9 +32,12 @@ $F render script.json film.mp4     # 1080p at 30 fps
 3. Write a script with few scenes and run `check`, then `board`. Look at the
    storyboard before anything else. Is the subject in the picture? Does a text
    cover it? Is each scene different from the last?
-4. Render a `--draft` and look at the pace. Then set lengths, and change the
-   camera where a scene feels flat.
-5. Render the film.
+4. With sound, `check` also prints bar and beat of each scene. Set the lengths
+   so that the large ones (`route`, `pour`, `explode`, `end`) start on beat 1.
+5. Render a `--draft` and look at the pace. Then set lengths, and change the
+   camera where a scene feels flat. An agent cannot hear the result: ask
+   someone to listen before you call it done.
+6. Render the film.
 
 The shortest film is three scenes:
 
@@ -60,6 +65,7 @@ one, all moves are the script's.
 | `format` | `wide` (default), `tall` for phones, or `square`. |
 | `sheet` | The schematic page as SVG, from an output job. |
 | `models` | STEP files by designator for parts whose library has no 3D model. They are placed on the pads by themselves. `usb-c` is a drawn one. |
+| `audio` | Music and sounds, see below. Without it the film is silent. |
 
 A 3D model which its library puts beside the pads is moved onto them.
 
@@ -82,6 +88,7 @@ A scene starts when the one before it ends. Every scene can also have:
 
 | `do` | |
 |---|---|
+| `spec` | The text the work started from. `file` is Markdown or plain text, `note` a small text beside its name. `marks` are passages to mark: `[{"text":"no larger than 45 × 30 mm","label":"max 45 × 30 mm"}]`, exact words in the order of the text. The labels gather in a list beside the page. |
 | `sheet` | The schematic draws itself. |
 | `outline` | The edge of the board draws itself, the body appears. |
 | `parts` | The parts of `state` fall onto the board. |
@@ -122,9 +129,34 @@ millimeters, or `{}` for the whole board. It also finds the zoom.
   `silk.bottom`, e.g. `parts.lift` or `copper.bottom.glow`;
 - `vias.opacity`, `table.opacity`, `log.opacity`, `counters.opacity`;
 - `explode`, `board.flip`, `board.tilt`, `board.turn` (degrees), `board.lift`;
-- `camera.yaw`, `camera.pitch`, `camera.zoom`, `camera.x`, `camera.y`.
+- `camera.yaw`, `camera.pitch`, `camera.zoom`, `camera.x`, `camera.y`;
+- `music.energy` (how full the music is, 0 to 1), `music.filter` (1 is open, 0
+  is as if under water), `music.volume`, `effects.volume`.
 
 Moves can overlap. A later one starts from wherever the value is.
+
+### Sound
+
+`"audio": {}` is enough. All of it is computed, there are no samples and no
+rights of others.
+
+| Field | |
+|---|---|
+| `tempo` | Beats per minute, default 100. Starts and lengths of scenes are rounded to half beats. |
+| `mood` | `drive` (default) has drums and a bass, `calm` only chords and notes. |
+| `file` | A track of your own instead of the generated music, with its `tempo`. `skip` is the second at which the film starts in it. |
+| `music`, `effects` | Levels, default 1, 0 is off. |
+
+Every sound belongs to something in the picture and starts with it. Parts touch
+down, large ones low. Traces play notes, low on the left of the board and high
+on the right, in the chords of the music. Vias ring where they come out. Copper
+burns, layers and board move air. `good` and `bad` log lines have their own
+sounds, and bad news stops the drums.
+
+The music gets fuller with the scenes: only chords for `spec`, a beat with the
+first `route`, everything for `pour` and `mask`. It sinks under water while the
+camera is below the board, steps back behind loud effects and ends in major.
+The film has the loudness of the large platforms, -14 LUFS.
 
 ### Numbers in texts
 
@@ -134,6 +166,7 @@ With a state they are fixed: `"{vias:first} vias, then {vias:second}"`.
 
 ### Ideas
 
+- Begin with `spec` and mark what the closing card ticks off.
 - Leave one interesting net out of a `route` with `skip` and give it a `fly`.
 - `explode` before `flip` shows both sides and what is between them.
 - Show a fault with a red `light` and `others: 0.4`, then the state that fixes it.
@@ -145,4 +178,6 @@ With a state they are fixed: `"{vias:first} vias, then {vias:second}"`.
 `script` reads the file and lays the scenes out in time. `film` turns scenes
 into copper changes and keyframes, `growth` plans how a connection grows,
 `tracks` holds the keyframes. `paint` draws one moment onto the Bevy scene in
-`stage`, `overlay` and `sheet` put texts and the schematic over it.
+`stage`, `overlay`, `spec` and `sheet` put texts and the schematic over it.
+`score` turns the same scenes into sounds and music, `synth` makes them and
+`master` brings them to their loudness.

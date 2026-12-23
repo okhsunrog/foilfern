@@ -4,13 +4,17 @@
 mod board;
 mod film;
 mod growth;
+mod master;
 mod overlay;
 mod paint;
 mod props;
+mod score;
 mod script;
 mod shapes;
 mod sheet;
+mod spec;
 mod stage;
+mod synth;
 mod tracks;
 
 use std::collections::VecDeque;
@@ -26,6 +30,7 @@ use resvg::{tiny_skia, usvg};
 use tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform};
 
 use film::Film;
+use master::master;
 use paint::Painter;
 use script::{Action, Script};
 use stage::Stage;
@@ -62,6 +67,15 @@ enum Task {
         #[arg(long, default_value_t = 720)]
         size: u32,
     },
+    /// Only the sound. Needs ffmpeg on PATH.
+    Sound {
+        script: PathBuf,
+        /// WAV, M4A or another audio file.
+        out: PathBuf,
+        /// Existing directory for music and effects on their own.
+        #[arg(long)]
+        stems: Option<PathBuf>,
+    },
     /// The film. Needs ffmpeg on PATH.
     Render {
         script: PathBuf,
@@ -97,8 +111,13 @@ fn timeline(film: &Film) {
     println!("{:.1} seconds", film.duration());
     for (i, s) in film.script.scenes.iter().enumerate() {
         let side = if s.waits { ' ' } else { '|' };
+        // Bar and beat, both from 1. A new part sounds best on beat 1.
+        let place = film.script.audio.as_ref().map_or(String::new(), |a| {
+            let beats = (s.start / a.beat() * 2.).round() / 2.;
+            format!("{:>3}/{:<3}", (beats / 4.) as u32 + 1, beats % 4. + 1.)
+        });
         println!(
-            "{:>3} {side} {:>5.1} - {:>5.1}  {}",
+            "{:>3} {side} {:>5.1} - {:>5.1}  {place} {}",
             i + 1,
             s.start,
             s.end(),
@@ -172,11 +191,22 @@ fn render(film: &Film, out: &Path, size: u32, fps: u32, from: f32, to: f32) -> R
     let (w, h) = film.script.format.size(size);
     let mut stage = Stage::new(w, h)?;
     let painter = Painter::new(film, &mut stage);
-    let mut encoder = Command::new("ffmpeg")
+    let sound = out.with_extension("sound.wav");
+    let mut encoder = Command::new("ffmpeg");
+    encoder
         .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt"])
         .args(["rgba", "-s", &format!("{w}x{h}"), "-r", &fps.to_string()])
-        .args(["-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf"])
-        .args(["17", "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        .args(["-i", "-"]);
+    if film.script.audio.is_some() {
+        master(film, &sound, from, to, None)?;
+        encoder
+            .arg("-i")
+            .arg(&sound)
+            .args(["-c:a", "aac", "-b:a", "256k"]);
+    }
+    let mut encoder = encoder
+        .args(["-c:v", "libx264", "-preset", "medium", "-crf", "17"])
+        .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
         .arg(out)
         .stdin(Stdio::piped())
         .spawn()
@@ -213,6 +243,9 @@ fn render(film: &Film, out: &Path, size: u32, fps: u32, from: f32, to: f32) -> R
     if !encoder.wait()?.success() {
         bail!("ffmpeg failed");
     }
+    if film.script.audio.is_some() {
+        std::fs::remove_file(&sound)?;
+    }
     eprintln!("{count} frames in {:.0} s", start.elapsed().as_secs_f32());
     Ok(())
 }
@@ -239,6 +272,13 @@ fn main() -> Result<()> {
                 let frame = painter.picture(&mut stage, t)?;
                 save(frame, size, &dir.join(format!("still-{t:05.1}.png")))?;
             }
+        }
+        Task::Sound { script, out, stems } => {
+            let film = load(&script)?;
+            if film.script.audio.is_none() {
+                bail!("the script has no `audio`");
+            }
+            master(&film, &out, 0., film.duration(), stems.as_deref())?;
         }
         Task::Render {
             script,

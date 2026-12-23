@@ -35,11 +35,21 @@ pub struct Way {
     pub top: bool,
 }
 
+/// A connection as a whole, for its sound.
+#[derive(Debug, Clone, Copy)]
+pub struct Run {
+    pub start: f32,
+    pub end: f32,
+    pub from: Vec2,
+    pub to: Vec2,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Plan {
     pub traces: Vec<Growth>,
     pub vias: Vec<Pierce>,
     pub way: Vec<Way>,
+    pub runs: Vec<Run>,
 }
 
 pub struct Settings<'a> {
@@ -52,6 +62,8 @@ pub struct Settings<'a> {
     pub via: f32,
     /// How many times slower traces grow on the bottom side.
     pub below: f32,
+    /// Length of a sixteenth note; connections start on one.
+    pub grid: Option<f32>,
 }
 
 /// A place on one side of the board.
@@ -280,6 +292,8 @@ pub fn plan(traces: &[Trace], vias: &[Via], settings: &Settings<'_>) -> Plan {
             Order::Single => cursor,
             _ => (total - own) * i as f32 / steps,
         };
+        // Rounded down, so that nothing ends after the scene.
+        let delay = settings.grid.map_or(delay, |g| (delay / g).floor() * g);
         cursor += own + gap;
         let time = |cost: f32| delay + own * cost / piece.length;
         for edge in &piece.edges {
@@ -289,7 +303,16 @@ pub fn plan(traces: &[Trace], vias: &[Via], settings: &Settings<'_>) -> Plan {
                 end: time(edge.to),
             });
         }
-        out.way.extend(piece.way(time));
+        let way = piece.way(time);
+        if let (Some(first), Some(last)) = (way.first(), way.last()) {
+            out.runs.push(Run {
+                start: first.time,
+                end: last.time,
+                from: first.at,
+                to: last.at,
+            });
+        }
+        out.way.extend(way);
         for (spot, via) in costs.vias.iter().filter(|(_, v)| v.net == piece.net()) {
             let cost = |side| piece.nodes.get(&(*spot, side)).map(|n| n.0);
             let (top, bottom) = (cost(true), cost(false));
@@ -313,38 +336,46 @@ pub fn plan(traces: &[Trace], vias: &[Via], settings: &Settings<'_>) -> Plan {
     lone.sort_by(|a, b| (a.at.x + a.at.y * 0.4).total_cmp(&(b.at.x + b.at.y * 0.4)));
     let time = (pause * 1.3).min(total * 0.5);
     let steps = lone.len().max(2) as f32 - 1.;
-    out.vias
-        .extend(lone.iter().enumerate().map(|(i, via)| Pierce {
+    out.vias.extend(lone.iter().enumerate().map(|(i, via)| {
+        let start = (total - time) * i as f32 / steps;
+        // They come out on the other side on the note.
+        let out = start + time * 0.9;
+        let out = settings.grid.map_or(out, |g| (out / g).floor() * g);
+        Pierce {
             via: (*via).clone(),
-            start: (total - time) * i as f32 / steps,
+            start: (out - time * 0.9).max(0.),
             time,
             from_top: true,
-        }));
+        }
+    }));
     out
+}
+
+/// Where the head of a trace is, and whether on the top side.
+pub fn head(way: &[Way], t: f32) -> Option<(Vec2, bool)> {
+    let i = way.partition_point(|w| w.time <= t);
+    Some(match (i.checked_sub(1).map(|i| way[i]), way.get(i)) {
+        (Some(a), Some(b)) => {
+            let f = (t - a.time) / (b.time - a.time).max(1e-4);
+            (a.at.lerp(b.at, f), if f < 0.5 { a.top } else { b.top })
+        }
+        (Some(a), None) => (a.at, a.top),
+        (None, first) => first.map(|w| (w.at, w.top))?,
+    })
 }
 
 /// Smooth position of a camera which follows `way`, and how far it is on the
 /// bottom side, 0 to 1.
 pub fn follow(way: &[Way], t: f32) -> Option<(Vec2, f32)> {
     let last = way.last()?;
-    let at = |t: f32| {
-        let i = way.partition_point(|w| w.time <= t);
-        match (i.checked_sub(1).map(|i| way[i]), way.get(i)) {
-            (Some(a), Some(b)) => {
-                let f = (t - a.time) / (b.time - a.time).max(1e-4);
-                (a.at.lerp(b.at, f), if f < 0.5 { a.top } else { b.top })
-            }
-            (Some(a), None) => (a.at, a.top),
-            (None, _) => (way[0].at, way[0].top),
-        }
-    };
     const N: i32 = 12;
     let (mut place, mut below) = (Vec2::ZERO, 0.);
     for i in -N..=N {
         let u = i as f32 / N as f32;
         let weight = 1. - u.abs();
-        place += at((t + u * 0.6).min(last.time)).0 * weight;
-        below += if at(t + 0.15 + u * 0.5).1 { 0. } else { weight };
+        place += head(way, (t + u * 0.6).min(last.time))?.0 * weight;
+        let top = head(way, t + 0.15 + u * 0.5)?.1;
+        below += if top { 0. } else { weight };
     }
     Some((place / N as f32, smooth(below / N as f32)))
 }
@@ -384,6 +415,7 @@ mod tests {
             first,
             via: 0.5,
             below: 1.,
+            grid: None,
         }
     }
 

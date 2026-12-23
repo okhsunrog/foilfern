@@ -6,7 +6,7 @@ use bevy::prelude::Transform;
 use foilfern_render3d::SurfaceRole;
 
 use crate::board::{Trace, Via, bounds};
-use crate::film::Film;
+use crate::film::{Film, LANDING};
 use crate::growth::{Growth, Pierce};
 use crate::overlay::{Layout, Moment, Overlay, Shown};
 use crate::script::{Action, Format};
@@ -51,10 +51,10 @@ fn mix(a: Look, b: Look, t: f32) -> Look {
 
 /// Falls, touches down and bounces once.
 fn fall(t: f32) -> f32 {
-    if t < 0.72 {
-        1. - (t / 0.72).powi(2)
+    if t < LANDING {
+        1. - (t / LANDING).powi(2)
     } else {
-        let u = (t - 0.72) / 0.28;
+        let u = (t - LANDING) / (1. - LANDING);
         0.045 * 4. * u * (1. - u)
     }
 }
@@ -782,16 +782,24 @@ impl<'a> Painter<'a> {
         let closing = film
             .ending
             .map_or(0., |e| smooth(part(t, e.start + e.time * 0.18, 1.1)));
+        // The page of the task stands where log and counters come later.
+        let spec = film.spec.as_ref();
+        let free = spec.map_or(1., |(_, s)| {
+            1. - part(t, s.start - 0.5, 0.5) + part(t, s.end() - 0.35, 0.5)
+        });
         Ok(Moment {
             time: t,
             lines: &film.script.log,
-            log: film.tracks.opacity("log", t),
+            log: film.tracks.opacity("log", t) * free,
             counters,
-            counting: film.tracks.opacity("counters", t),
+            counting: film.tracks.opacity("counters", t) * free,
             captions,
             closing,
             title: &film.script.title,
             end,
+            spec: spec
+                .filter(|(_, s)| t >= s.start && t <= s.end())
+                .map(|(spec, s)| (spec, t - s.start)),
         })
     }
 }
