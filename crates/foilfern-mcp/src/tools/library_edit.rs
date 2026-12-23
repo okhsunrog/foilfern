@@ -166,9 +166,17 @@ impl LocalLibrary {
 pub(crate) fn local_root(session: &Session, id: Uuid) -> ToolResult<FilePath> {
     let ws = session.workspace()?;
     let db = ws.library_db();
-    let path = db
-        .latest(ElementKind::Device, id)?
-        .ok_or_else(|| ToolError::not_found("No installed device with this UUID."))?;
+    let embedded = || {
+        let project = session.project.as_ref();
+        project.is_some_and(|p| p.project().library().device(&id).is_some())
+    };
+    let path = db.latest(ElementKind::Device, id)?.ok_or_else(|| {
+        ToolError::not_found(if embedded() {
+            "Only the open project has this device, not the workspace library. Import the same part first (part_import with its LCSC ID). Then update_project:true puts the library version into the project."
+        } else {
+            "No installed device with this UUID."
+        })
+    })?;
     let root = path
         .parent_dir()
         .and_then(|dir| dir.parent_dir())

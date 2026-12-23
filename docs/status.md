@@ -166,7 +166,7 @@ the next task merely because their last paragraph once said "next".
     warns about openings, with the net that causes them and the place.
   - A refused placement names the DRC errors, parts and positions.
   - `stitching` in `routing_copper_prepare` joins ground pours with evenly
-    spread vias. On the board of this run one call places 23.
+    spread vias. On the board of this run one call places 18.
   - The import moves 3D models which stand beside their pads. Of 32 parts of
     earlier boards two were wrong: C7519 by 1.3 mm and C160404 by 1.5 mm.
     `board_assembly_review` lists such models and parts without one;
