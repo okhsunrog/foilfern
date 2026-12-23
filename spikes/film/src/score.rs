@@ -294,7 +294,8 @@ impl Score<'_> {
     /// Parts touch down: large ones low and heavy, small ones like rain.
     fn landings(&mut self) {
         let film = self.film;
-        let state = film.state(&film.base);
+        // Later changes can bring parts which the first state does not have.
+        let state = film.state(film.state_at(f32::MAX));
         let area = |name: &str| {
             let bodies = state.device_parts().filter(|p| p.name == *name);
             let points = bodies.flat_map(|p| p.positions.iter().map(|q| Vec2::new(q[0], q[1])));

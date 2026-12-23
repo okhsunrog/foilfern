@@ -109,7 +109,7 @@ A scene starts when the one before it ends. Every scene can also have:
 | `sheet` | The schematic draws itself. |
 | `outline` | The edge of the board draws itself, the body appears. |
 | `parts` | The parts of `state` fall onto the board. |
-| `route` | Copper changes to that of state `to`: removed traces burn, moved parts travel, new traces grow. |
+| `route` | Copper changes to that of state `to`: removed traces burn, moved parts travel, new traces grow and new parts fall. |
 | `fly` | Like `route` for the listed `nets`, one after the other. The camera follows the head of the trace and goes below the board where the trace does. |
 | `explode`, `join` | The layers move apart by `by` (default 7) and together again. |
 | `flip` | The board turns over by `by` degrees (default 180). |

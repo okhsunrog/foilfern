@@ -24,6 +24,8 @@ use crate::xray::{GROUND, Tint, View, bytes};
 /// Seconds in which removed copper burns, and in which moved parts travel.
 const BURN: f32 = 1.15;
 const TRAVEL: f32 = 0.6;
+/// Seconds a part falls.
+const FALL: f32 = 0.62;
 /// Seconds a via takes to grow through the board.
 const VIA: f32 = 0.3;
 /// When a falling part first touches the board, as a share of its fall.
@@ -660,7 +662,7 @@ impl Film {
         }
         let mut order: Vec<_> = sizes.into_iter().collect();
         order.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let fall = 0.62_f32.min(span.time * 0.4);
+        let fall = FALL.min(span.time * 0.4);
         let steps = order.len().max(2) as f32 - 1.;
         let grid = self.note(4.);
         self.drops = order
@@ -744,6 +746,12 @@ impl Film {
                 .get(name)
                 .is_some_and(|q| p.at.distance(q.at) > 0.01 || p.angle != q.angle)
         });
+        let new: Vec<String> = target
+            .poses
+            .keys()
+            .filter(|name| !old.poses.contains_key(*name))
+            .cloned()
+            .collect();
         let burn = if gone.is_empty() && gone_vias.is_empty() {
             0.
         } else {
@@ -764,6 +772,14 @@ impl Film {
             gone_vias.len(),
             if moved { ", parts moved" } else { "" }
         ));
+        if !new.is_empty() {
+            self.notes
+                .push(format!("{to}: new parts {}", new.join(", ")));
+        }
+        self.drops.extend(new.into_iter().map(|name| {
+            let start = span.start + grow;
+            (name, Span { start, time: FALL })
+        }));
         let settings = Settings {
             time: span.time - grow,
             ..settings
@@ -902,8 +918,11 @@ impl Film {
         let Some(c) = self.changes.iter().rfind(|c| c.start <= t) else {
             return self.state(&self.base).poses.get(name).copied();
         };
-        let a = self.state(&c.from).poses.get(name).copied()?;
         let b = self.state(&c.to).poses.get(name).copied()?;
+        let Some(a) = self.state(&c.from).poses.get(name).copied() else {
+            // A part which this change brings. It falls where it belongs.
+            return Some(b);
+        };
         let start = c.start + c.burn;
         let f = smooth(part(t, start, c.grow - start));
         Some(Pose {
