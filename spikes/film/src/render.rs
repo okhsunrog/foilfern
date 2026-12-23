@@ -89,7 +89,7 @@ fn encode(film: &Film, out: &Path, sound: &Path, cut: Cut) -> Result<()> {
         .spawn()
         .context("ffmpeg, which has to be on PATH")?;
     let mut pipe = encoder.stdin.take().context("ffmpeg input")?;
-    let count = ((cut.to - cut.from) * cut.fps as f32).max(1.) as u32;
+    let count = ((cut.to - cut.from) * cut.fps as f32).round().max(1.) as u32;
     let start = Instant::now();
     let mut spent = Spent::default();
     let drawn = persist(count, |written| {
