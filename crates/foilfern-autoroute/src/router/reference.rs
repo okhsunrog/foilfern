@@ -372,7 +372,10 @@ impl Cost<'_> {
                 score += u64::from(self.trace(layer, cell));
             }
         }
-        score
+        // By length like the grid search. A diagonal has fewer cells.
+        let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+        let length = (dx * dx + dy * dy).sqrt();
+        (score as f64 * length / (count * step) as f64).round() as u64
     }
 }
 
@@ -590,6 +593,48 @@ mod tests {
         let wide = Guide::new(&p, grid, &[1]).unwrap();
         assert_eq!(at(&wide, edge + 300_000), 7 * STEP);
         assert_eq!(at(&wide, edge + 700_000), 0);
+    }
+
+    #[test]
+    fn a_route_crosses_below_a_signal_at_a_right_angle() {
+        let (mut p, signal) = example();
+        p.rules.allowed_layers = None;
+        p.add_obstacle(crate::Obstacle::copper(
+            Shape::Segment {
+                start: pt(0, 9),
+                end: pt(20, 9),
+                width: p.rules.trace_width,
+            },
+            LayerScope::single(Layer::TOP_COPPER),
+            Some(signal),
+        ));
+        p.connections.clear();
+        let bottom = Layer::BOT_COPPER;
+        let power = Uuid::new_random();
+        // Straight across is as long as a diagonal and a straight piece.
+        let ends = [pt(6, 7), pt(13, 11)].map(|position| {
+            p.add_terminal(Terminal {
+                position,
+                net: power,
+                layers: LayerScope::single(bottom),
+                shape: Shape::Circle {
+                    center: position,
+                    diameter: p.rules.trace_width,
+                },
+                clearance: None,
+            })
+        });
+        p.connect(ends[0], ends[1]);
+        p.return_path.as_mut().unwrap().weight = 10;
+        let r = route(&p).unwrap();
+        assert!(r.is_complete());
+        let y = pt(0, 9).y;
+        let crossing: Vec<_> = r
+            .segments()
+            .filter(|s| (s.start.y < y) != (s.end.y < y))
+            .collect();
+        assert_eq!(crossing.len(), 1, "{r:?}");
+        assert_eq!(crossing[0].start.x, crossing[0].end.x, "{r:?}");
     }
 
     #[test]

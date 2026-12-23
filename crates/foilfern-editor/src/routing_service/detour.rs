@@ -121,6 +121,7 @@ pub struct Detour {
     pub vias: [usize; 2],
 }
 
+/// Why an opening stays, the most telling reason first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpeningReason {
@@ -650,13 +651,17 @@ fn remaining(
 ) -> Vec<Opening> {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for gap in &review.gaps {
-        let causes: BTreeSet<_> = cutters
-            .behind(gap)
-            .map(|cutter| {
-                let reason = settled.get(&cutter.object).copied();
-                (cutter.net, reason.unwrap_or(OpeningReason::NotTried))
-            })
-            .collect();
+        // A trace and its via can open the same place for different reasons.
+        // The first one tells most about the net.
+        let mut causes: BTreeMap<Option<NetSignalId>, OpeningReason> = BTreeMap::new();
+        for cutter in cutters.behind(gap) {
+            let reason = settled.get(&cutter.object).copied();
+            let reason = reason.unwrap_or(OpeningReason::NotTried);
+            causes
+                .entry(cutter.net)
+                .and_modify(|known| *known = reason.min(*known))
+                .or_insert(reason);
+        }
         if causes.is_empty() {
             groups
                 .entry((None, OpeningReason::NoTrace))

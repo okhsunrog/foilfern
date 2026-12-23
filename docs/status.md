@@ -158,10 +158,13 @@ the next task merely because their last paragraph once said "next".
   it. `routing_detour_prepare` returns a checked candidate, and automatic
   comparisons do the same for their own copper. On the board of the seventh
   run the 5 V jumper went below the USB connector in two seconds: USB D+ from
-  55 % to 91 %, D− from 93 % to 100 %, DRC 0. One crossing of 1.2 mm stays,
-  because pin 5 of the ESD chip lies between the two lines. Routed from
-  scratch, the same board has 91 % and 100 % after 6 seconds. USB pairs are
-  measured without being declared.
+  55 % to 91 %, D− from 93 % to 100 %, DRC 0. One crossing of 1.2 mm stays to
+  pin 5 of the ESD chip, which lies between the two lines. A way around the
+  ends of the lines exists with 100 % for both, but it is 19 mm long and its
+  slot separates the lines from the ground pins of the MCU. Routed from
+  scratch, the same board has 100 % and 92 % after 6 seconds. USB pairs are
+  measured without being declared. The search prices the area below a signal by
+  length now, so it crosses at a right angle instead of diagonally.
 - **Solder, metal and markings in 3D (2026-12-23, API 97):** the 3D view and
   the films show soldered parts. Each joint follows the lead of the part's own
   3D model, so a part beside its pads has none. Leads and terminals are metal

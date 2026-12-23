@@ -327,9 +327,11 @@ If traces of another net open the pour below a critical net, call
 `routing_detour_prepare` with `{}`. It searches a way around the critical
 nets for them, for example below a connector body, and returns a checked
 candidate with the coverage before and after. A crossing which stays has a
-reason in `detours.remaining`. A pin between the two lines of a pair cannot
-be reached on two layers without one short crossing. Mention it in the report
-instead of moving it from one line to the other.
+reason in `detours.remaining`. For a pin between the two lines of a pair, such
+as the supply pin of an ESD chip, one short crossing at a right angle is usual.
+The way around the end of the lines can give 100 % coverage, but the slot then
+lies between the lines and the ground pins of the chip they end at. The
+coverage does not show this. Mention the crossing in the report instead.
 
 Use `trace_path_measure` to compare the explicit routed path between two
 same-net pads without collecting trace segments manually:

@@ -681,7 +681,8 @@ impl Search {
                     record_block(idx, false, false);
                     continue;
                 }
-                let mut cost = if k % 2 == 0 { STEP } else { DIAG } * q.factors[layer][k] / 100;
+                let step = if k % 2 == 0 { STEP } else { DIAG };
+                let mut cost = step * q.factors[layer][k] / 100;
                 let mut routed = !usable(q.trace_routes[idx], q.owner);
                 if let Some(edges) = &q.edges
                     && (!routed || q.soft)
@@ -711,7 +712,9 @@ impl Search {
                     cost = cost.saturating_add(STEP / 4);
                 }
                 if let Some(reference) = q.reference {
-                    cost = cost.saturating_add(reference.trace(layer, nc));
+                    // By length, so that a diagonal crossing is not cheaper.
+                    let opening = reference.trace(layer, nc);
+                    cost = cost.saturating_add(opening.saturating_mul(step) / STEP);
                 }
                 if let Some(guide) = q.guide {
                     cost = cost.saturating_add(guide.cost(layer, c, nc));
