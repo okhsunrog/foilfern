@@ -15,7 +15,9 @@ mod sheet;
 mod spec;
 mod stage;
 mod synth;
+mod titles;
 mod tracks;
+mod xray;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -138,11 +140,20 @@ fn save(frame: Vec<u8>, (w, h): (u32, u32), file: &Path) -> Result<()> {
 fn board(film: &Film, out: &Path, per_scene: usize) -> Result<()> {
     let size = film.script.format.size(270);
     let mut stage = Stage::new(size.0, size.1)?;
-    let painter = Painter::new(film, &mut stage);
+    let painter = Painter::new(film, &mut stage)?;
     let mut shots = Vec::new();
     for (i, s) in film.script.scenes.iter().enumerate() {
+        // Texts are complete before the end of their time.
+        let text = matches!(
+            s.action,
+            Action::Caption(_) | Action::Title(_) | Action::Stats(_) | Action::Measure
+        );
+        if text {
+            shots.push((s.start + s.time * 0.65, format!("{} {}", i + 1, s.name)));
+            continue;
+        }
         // Camera moves and the like show up in the scenes beside them.
-        if !s.waits && !matches!(s.action, Action::Caption(_)) {
+        if !s.waits {
             continue;
         }
         for k in 1..=per_scene {
@@ -191,7 +202,7 @@ const PARALLEL: usize = 6;
 fn render(film: &Film, out: &Path, size: u32, fps: u32, from: f32, to: f32) -> Result<()> {
     let (w, h) = film.script.format.size(size);
     let mut stage = Stage::new(w, h)?;
-    let painter = Painter::new(film, &mut stage);
+    let painter = Painter::new(film, &mut stage)?;
     let sound = out.with_extension("sound.wav");
     let mut encoder = Command::new("ffmpeg");
     encoder
@@ -316,7 +327,7 @@ fn main() -> Result<()> {
             let film = load(&script)?;
             let size = film.script.format.size(size);
             let mut stage = Stage::new(size.0, size.1)?;
-            let painter = Painter::new(&film, &mut stage);
+            let painter = Painter::new(&film, &mut stage)?;
             for t in times {
                 let frame = painter.picture(&mut stage, t)?;
                 save(frame, size, &dir.join(format!("still-{t:05.1}.png")))?;

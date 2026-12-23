@@ -27,6 +27,9 @@ use foilfern_render3d::look::{self, Looks};
 
 use crate::shapes::Triangles;
 
+/// Vertical angle of the camera in degrees.
+pub const LENS: f32 = 32.;
+
 /// Surface look. `glow` is linear light; above 1 it blooms.
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
@@ -226,7 +229,7 @@ impl Stage {
                     ..Bloom::NATURAL
                 },
                 Projection::Perspective(PerspectiveProjection {
-                    fov: 32_f32.to_radians(),
+                    fov: LENS.to_radians(),
                     near: 0.5,
                     far: 2_000.,
                     ..default()

@@ -21,7 +21,9 @@ pub const LAYERS: [(&str, f32); 8] = [
 ];
 
 /// Properties beside those of the layers, with their values at the start.
-const OTHERS: [(&str, f32); 18] = [
+const OTHERS: [(&str, f32); 19] = [
+    // How far the board makes room for texts on the left, 0 to 1.
+    ("camera.aside", 0.),
     // How full the generated music is, 0 to 1.
     ("music.energy", 0.2),
     // 1 is open, 0 sounds as if under water.

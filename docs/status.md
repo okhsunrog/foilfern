@@ -186,7 +186,9 @@ the next task merely because their last paragraph once said "next".
   [`spikes/film`](../spikes/film/README.md) turns the recorded states of
   this run into a video. A script chooses the scenes: traces that pierce the
   board, a camera that follows one net below it, layers that move apart. The
-  film can begin with the spec and has generated music and sounds.
+  film can begin with a look at the finished board and with the spec, has
+  titles, counting numbers and measures, shows copper changes as an X-ray and
+  has generated music and sounds.
 - **Texts and datasheets (2026-12-22, API 95):** `board_text_edit` and
   `schematic_note_edit` write silkscreen labels and page notes;
   `pack_legend` accepts parts without a courtyard and names the parts whose

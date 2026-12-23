@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 use crate::script::{Format, Place};
 use crate::spec::Spec;
+use crate::titles::{self, Age, Stats, Title};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,6 +111,14 @@ pub struct Moment<'a> {
     pub counters: Vec<(&'static str, String)>,
     pub counting: f32,
     pub captions: Vec<Shown>,
+    pub titles: Vec<Title>,
+    pub stats: Vec<Stats>,
+    /// Measures of the board: text, place and opacity.
+    pub measures: Vec<(String, [f32; 2], f32)>,
+    /// Colors with their names, and the opacity.
+    pub legend: Option<(&'a [(String, String)], f32)>,
+    /// How dark the whole picture is, for cuts.
+    pub veil: f32,
     /// Opacity of the closing card.
     pub closing: f32,
     pub title: &'a str,
@@ -126,6 +135,15 @@ pub struct Overlay {
 }
 
 const CHARACTERS_PER_SECOND: f32 = 62.;
+
+/// Color and mark of a log entry.
+fn look(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "bad" => ("#ff6a5c", "✗"),
+        "good" => ("#79dcb2", "✓"),
+        _ => ("#ffb38a", "›"),
+    }
+}
 
 pub fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -178,8 +196,23 @@ impl Overlay {
                 r#"x1="0" y1="1" x2="0" y2="0""#
             }
         );
-        // The dark ground of the log also carries the closing card.
-        let ground = if self.has_log { m.log } else { 0. }.max(m.closing);
+        // The dark ground of the log also carries the closing card and all
+        // other texts on the left.
+        let strongest = |ages: &mut dyn Iterator<Item = Age>| {
+            ages.filter(|a| a.visible())
+                .map(Age::strength)
+                .fold(0., f32::max)
+        };
+        let on = |place| m.titles.iter().filter(move |t| t.place == place);
+        let left = strongest(
+            &mut on(Place::Left)
+                .map(|t| t.age)
+                .chain(m.stats.iter().map(|s| s.age)),
+        );
+        let bottom = strongest(&mut on(Place::Bottom).map(|t| t.age));
+        titles::ground(&mut svg, &self.layout, bottom)?;
+        let ground = if self.has_log { m.log } else { 0. };
+        let ground = ground.max(m.closing).max(left);
         if ground > 0.01 {
             let (y, w, h) = if wide {
                 (0., 800., height)
@@ -192,6 +225,10 @@ impl Overlay {
                 r#"<rect y="{y}" width="{w}" height="{h}" fill="url(#g)" opacity="{ground}"/>"#
             )?;
         }
+        // Its dark ground lies below the name of the film.
+        if let Some((names, opacity)) = &m.legend {
+            titles::legend(&mut svg, names, &self.layout, *opacity)?;
+        }
         write!(
             svg,
             r##"<circle cx="78" cy="83" r="7" fill="#ff9a72"/><text x="100" y="92" font-size="25" font-weight="700" fill="#f2f6f8">foilfern</text><text x="244" y="92" font-size="19" fill="#74879a">{}</text>"##,
@@ -201,38 +238,63 @@ impl Overlay {
             spec.draw(&mut svg, &self.layout, t)?;
         }
         let feed = m.log * (1. - m.closing);
-        if feed > 0.01 {
+        if feed > 0.01 && self.has_log {
             self.feed(&mut svg, m, feed)?;
+        } else if feed > 0.01 {
+            self.line(&mut svg, m, feed)?;
         }
         for caption in m.captions.iter().filter(|c| c.opacity > 0.01) {
             self.caption(&mut svg, caption)?;
         }
+        for (text, at, opacity) in &m.measures {
+            titles::measure(&mut svg, text, *at, *opacity)?;
+        }
+        for title in &m.titles {
+            title.draw(&mut svg, &self.layout, self.has_log)?;
+        }
+        for stats in &m.stats {
+            stats.draw(&mut svg, &self.layout)?;
+        }
         if m.closing > 0.01 {
-            let top = if wide { 440. } else { self.layout.log[0] + 40. };
-            for (i, line) in m.end.iter().enumerate() {
-                let (size, weight, color) = if i == 0 {
-                    (54, 700, "#f2f6f8")
-                } else {
-                    (27, 400, "#a9bac8")
-                };
-                let y = top + if i == 0 { 0. } else { 34. + 46. * i as f32 };
-                let shift = (1. - m.closing) * 26.;
+            let top = if wide { 420. } else { self.layout.log[0] + 40. };
+            titles::card(&mut svg, &m.end, top, m.closing)?;
+        }
+        if self.has_log {
+            for (i, (label, value)) in m.counters.iter().enumerate() {
+                let x = 72 + 180 * i;
+                let (y, o) = (height - 118., m.counting);
                 write!(
                     svg,
-                    r#"<text x="72" y="{}" font-size="{size}" font-weight="{weight}" fill="{color}" opacity="{}">{}</text>"#,
-                    y + shift,
-                    m.closing,
-                    escape(line)
+                    r##"<g opacity="{o}"><text x="{x}" y="{y}" font-size="17" fill="#74879a">{label}</text><text x="{x}" y="{}" font-size="36" font-weight="700" fill="#f2f6f8">{value}</text></g>"##,
+                    y + 42.
                 )?;
             }
-        }
-        for (i, (label, value)) in m.counters.iter().enumerate() {
-            let x = 72 + 180 * i;
-            let (y, o) = (height - 118., m.counting);
+        } else if !m.counters.is_empty() {
+            // In one row at the top, out of the way of titles.
+            let (x, y, anchor) = if wide {
+                (width - 72., 92., "end")
+            } else {
+                (72., 140., "start")
+            };
             write!(
                 svg,
-                r##"<g opacity="{o}"><text x="{x}" y="{y}" font-size="17" fill="#74879a">{label}</text><text x="{x}" y="{}" font-size="36" font-weight="700" fill="#f2f6f8">{value}</text></g>"##,
-                y + 42.
+                r#"<text x="{x}" y="{y}" text-anchor="{anchor}" opacity="{}">"#,
+                m.counting
+            )?;
+            for (i, (label, value)) in m.counters.iter().enumerate() {
+                let gap = if i == 0 { "" } else { "   " };
+                write!(
+                    svg,
+                    r##"<tspan font-size="19" fill="#74879a">{gap}{label} </tspan><tspan font-size="25" font-weight="700" fill="#f2f6f8">{value}</tspan>"##
+                )?;
+            }
+            svg.push_str("</text>");
+        }
+        if m.veil > 0.004 {
+            write!(
+                svg,
+                r##"<rect width="{width}" height="{height}" fill="#05070a" opacity="{}"/>"##,
+                m.veil
             )?;
         }
         svg.push_str("</svg>");
@@ -250,31 +312,57 @@ impl Overlay {
     }
 
     fn caption(&self, svg: &mut String, caption: &Shown) -> Result<()> {
-        let Layout { width, height, .. } = self.layout;
-        // Beside the log, if there is one on the left.
-        let middle = if self.has_log && width > height {
-            1290.
+        let height = self.layout.height;
+        let (x, _) = titles::room(caption.place, &self.layout, self.has_log);
+        let anchor = if caption.place == Place::Left {
+            "start"
         } else {
-            width / 2.
+            "middle"
         };
         let size = caption.size;
         let block = size * 1.35 * caption.text.len() as f32;
         let top = match caption.place {
             Place::Bottom => height - 150. - block,
             Place::Top => 170.,
-            Place::Center => (height - block) / 2.,
+            Place::Center | Place::Left => (height - block) / 2.,
         };
         for (i, line) in caption.text.iter().enumerate() {
             let y = top + size * (1. + 1.35 * i as f32) + (1. - caption.opacity) * 18.;
             let weight = if i == 0 { 700 } else { 400 };
             write!(
                 svg,
-                r##"<text x="{middle}" y="{y}" text-anchor="middle" font-size="{size}" font-weight="{weight}" fill="#f2f6f8" stroke="#0a0e13" stroke-width="{}" stroke-linejoin="round" paint-order="stroke" opacity="{}">{}</text>"##,
+                r##"<text x="{x}" y="{y}" text-anchor="{anchor}" font-size="{size}" font-weight="{weight}" fill="#f2f6f8" stroke="#0a0e13" stroke-width="{}" stroke-linejoin="round" paint-order="stroke" opacity="{}">{}</text>"##,
                 size * 0.16,
                 caption.opacity,
                 escape(line)
             )?;
         }
+        Ok(())
+    }
+
+    /// The newest entry of the log as one line at the bottom. It goes after a
+    /// while, so that old news do not stay.
+    fn line(&self, svg: &mut String, m: &Moment<'_>, opacity: f32) -> Result<()> {
+        const STAY: f32 = 5.;
+        let Some((at, line)) = m.lines.iter().rfind(|(at, _)| *at <= m.time) else {
+            return Ok(());
+        };
+        let age = m.time - at;
+        let opacity = opacity * (age / 0.2).min((STAY - age) / 0.4).clamp(0., 1.);
+        if opacity <= 0.01 {
+            return Ok(());
+        }
+        let (color, mark) = look(&line.kind);
+        let text = line.text.join(" ");
+        let typed = (age.max(0.) * CHARACTERS_PER_SECOND) as usize;
+        let shown: String = text.chars().take(typed).collect();
+        write!(
+            svg,
+            r##"<text x="72" y="{}" font-size="23" opacity="{opacity}"><tspan font-weight="700" fill="{color}">{mark} {}</tspan><tspan fill="#cfdbe4">  {}</tspan></text>"##,
+            self.layout.height - 52.,
+            escape(&line.tool),
+            escape(&shown)
+        )?;
         Ok(())
     }
 
@@ -292,11 +380,7 @@ impl Overlay {
                 break;
             }
             let fade = ((y - top) / (bottom - top) * 2.8).clamp(0., 1.) * opacity * enter;
-            let (color, mark) = match line.kind.as_str() {
-                "bad" => ("#ff6a5c", "✗"),
-                "good" => ("#79dcb2", "✓"),
-                _ => ("#ffb38a", "›"),
-            };
+            let (color, mark) = look(&line.kind);
             write!(
                 svg,
                 r#"<g opacity="{fade}"><text x="72" y="{}" font-size="22" font-weight="700" fill="{color}">{mark} {}</text>"#,

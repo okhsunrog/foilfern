@@ -45,7 +45,20 @@ struct File {
     markings: BTreeMap<String, Marking>,
     /// Music and sounds. Without it the film is silent.
     audio: Option<Audio>,
+    /// How the agent's log is shown.
+    #[serde(default)]
+    log: Feed,
     scenes: Vec<Map<String, Value>>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Feed {
+    /// The last entries in a column beside the board.
+    #[default]
+    Panel,
+    /// Only the newest one, as a line at the bottom. Leaves room for titles.
+    Line,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -262,6 +275,88 @@ pub enum Place {
     Bottom,
     Top,
     Center,
+    /// The left half. The board makes room.
+    Left,
+}
+
+/// Color of what stands out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    #[default]
+    Good,
+    Bad,
+    Plain,
+}
+
+/// Large type. Words between asterisks stand out.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Title {
+    pub text: Vec<String>,
+    #[serde(default)]
+    pub place: Place,
+    /// Letter height in pixels of a 1080 pixel picture.
+    pub size: Option<f32>,
+    #[serde(default)]
+    pub tone: Tone,
+}
+
+/// Large numbers on the left.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stats {
+    pub items: Vec<Stat>,
+    /// Smaller lines below them.
+    #[serde(default)]
+    pub text: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stat {
+    /// Whole numbers count up from zero.
+    pub value: String,
+    pub label: String,
+    #[serde(default)]
+    pub tone: Tone,
+}
+
+/// A flat look through the board from above.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Xray {
+    pub from: String,
+    /// The state which replaces it in the middle of the scene.
+    pub to: Option<String>,
+    /// Nets with colors, the most important one first.
+    pub nets: Vec<Marked>,
+    /// The side whose copper is drawn as a whole.
+    #[serde(default)]
+    pub side: Face,
+    /// Default: the first net.
+    pub focus: Option<Focus>,
+    pub zoom: Option<f32>,
+    /// Name of all other copper in the legend.
+    pub ground: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Marked {
+    pub net: String,
+    /// `#rrggbb`.
+    pub color: String,
+    /// Default: the name of the net.
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Face {
+    #[default]
+    Bottom,
+    Top,
 }
 
 /// The text the work started from.
@@ -286,21 +381,40 @@ pub struct Mark {
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    /// Pictures of a later scene, before the story begins.
+    Tease {
+        of: Option<String>,
+    },
+    Title(Title),
+    Stats(Stats),
+    /// The size of the board, drawn along its edges.
+    Measure,
+    Xray(Xray),
     Spec(Task),
     Sheet,
     Outline,
-    Parts { state: String },
+    Parts {
+        state: String,
+    },
     Route(Route),
     Fly(Fly),
-    Explode { by: f32 },
-    Flip { by: f32 },
-    Pour { state: Option<String> },
+    Explode {
+        by: f32,
+    },
+    Flip {
+        by: f32,
+    },
+    Pour {
+        state: Option<String>,
+    },
     Mask,
     Camera(Shot),
     Animate(Animate),
     Light(Light),
     Caption(Caption),
-    End { lines: Vec<String> },
+    End {
+        lines: Vec<String>,
+    },
     Pause,
 }
 
@@ -332,6 +446,7 @@ pub struct Script {
     pub models: BTreeMap<String, PathBuf>,
     pub markings: BTreeMap<String, Marking>,
     pub audio: Option<Audio>,
+    pub feed: Feed,
     pub scenes: Vec<Scene>,
     /// Log lines with their absolute times.
     pub log: Vec<(f32, Line)>,
@@ -363,8 +478,9 @@ const TIMING: [&str; 9] = [
     "name", "at", "with", "after", "gap", "time", "wait", "clock", "log",
 ];
 
-const ACTIONS: &str = "spec, sheet, outline, parts, route, fly, explode, join, flip, pour, mask, \
-                       camera, animate, light, caption, end, pause";
+const ACTIONS: &str = "tease, spec, sheet, outline, parts, route, fly, explode, join, flip, pour, \
+                       mask, xray, camera, animate, light, measure, title, stats, caption, end, \
+                       pause";
 
 /// The action with its default length and whether the next scene waits.
 fn action(kind: &str, rest: Map<String, Value>) -> Result<(Action, f32, bool)> {
@@ -389,8 +505,21 @@ fn action(kind: &str, rest: Map<String, Value>) -> Result<(Action, f32, bool)> {
     struct End {
         lines: Vec<String>,
     }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Of {
+        of: Option<String>,
+    }
     let plain = |rest, action, time, waits| read::<Nothing>(rest).map(|_| (action, time, waits));
     Ok(match kind {
+        "tease" => {
+            let of = read::<Of>(rest)?.of;
+            (Action::Tease { of }, 4., true)
+        }
+        "title" => (Action::Title(read(rest)?), 3.2, false),
+        "stats" => (Action::Stats(read(rest)?), 3.6, false),
+        "measure" => plain(rest, Action::Measure, 3., false)?,
+        "xray" => (Action::Xray(read(rest)?), 8., true),
         "spec" => (Action::Spec(read(rest)?), 7., true),
         "sheet" => plain(rest, Action::Sheet, 5.4, true)?,
         "outline" => plain(rest, Action::Outline, 1.4, true)?,
@@ -427,13 +556,14 @@ fn action(kind: &str, rest: Map<String, Value>) -> Result<(Action, f32, bool)> {
     })
 }
 
-fn states_of(action: &Action) -> Option<&String> {
+fn states_of(action: &Action) -> Vec<&String> {
     match action {
-        Action::Parts { state } => Some(state),
-        Action::Route(r) => Some(&r.to),
-        Action::Fly(f) => Some(&f.to),
-        Action::Pour { state } => state.as_ref(),
-        _ => None,
+        Action::Parts { state } => vec![state],
+        Action::Route(r) => vec![&r.to],
+        Action::Fly(f) => vec![&f.to],
+        Action::Pour { state } => state.iter().collect(),
+        Action::Xray(x) => std::iter::once(&x.from).chain(&x.to).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -500,7 +630,7 @@ impl Script {
                     TIMING.join(", ")
                 )
             })?;
-            if let Some(state) = states_of(&action) {
+            for state in states_of(&action) {
                 ensure!(
                     raw.states.contains_key(state),
                     "{}: no state {state:?} under `states`",
@@ -549,6 +679,7 @@ impl Script {
             models: raw.models,
             markings: raw.markings,
             audio: raw.audio,
+            feed: raw.log,
             scenes,
             log,
             end: cursor,
@@ -610,6 +741,29 @@ mod tests {
         assert!(error(json!([{"do":"route","to":"b"}])).contains("no state \"b\""));
         assert!(error(json!([{"do":"pause","at":1,"with":true}])).contains("use one of"));
         assert!(error(json!([{"do":"pause","after":"x"}])).contains("no earlier scene"));
+        // Both states of an X-ray have to be there.
+        let xray = json!([{"do":"xray","from":"a","to":"b","nets":[]}]);
+        assert!(error(xray).contains("no state \"b\""));
+    }
+
+    #[test]
+    fn texts_lie_over_the_scenes_and_looks_take_their_time() {
+        let s = script(json!([
+            {"do":"tease","of":"hero"},
+            {"do":"title","text":["An *agent*"],"place":"left","tone":"bad","with":true},
+            {"do":"xray","from":"a","nets":[{"net":"N","color":"#ffffff"}],"time":6},
+            {"do":"stats","items":[{"value":"3","label":"vias"}],"with":true},
+            {"do":"measure"},
+            {"do":"camera","name":"hero","yaw":5,"wait":true}
+        ]))
+        .unwrap();
+        let starts: Vec<f32> = s.scenes.iter().map(|s| s.start).collect();
+        assert_eq!(starts, [0., 0., 4., 4., 10., 10.]);
+        let Action::Title(title) = &s.scenes[1].action else {
+            panic!("no title");
+        };
+        assert_eq!((title.place, title.tone), (Place::Left, Tone::Bad));
+        assert_eq!(s.feed, Feed::Panel);
     }
 
     #[test]

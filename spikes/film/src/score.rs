@@ -13,9 +13,10 @@ use bevy::math::Vec2;
 use crate::board::bounds;
 use crate::film::{Change, Film, LANDING};
 use crate::growth::head;
-use crate::script::{Action, Mood};
+use crate::script::{Action, Mood, Tone};
 use crate::synth::{self, Noise, RATE, Stereo, pitch};
 use crate::tracks::{part, smooth};
+use crate::xray;
 
 /// Chords of the four bars, in half tones over D, from low to high.
 const CHORDS: [[i32; 5]; 4] = [
@@ -448,7 +449,78 @@ impl Score<'_> {
                 let hit = synth::impact(&mut self.noise, 2.2);
                 self.play(&hit, start, 0.6, 0., 0.6);
             }
-            _ => {}
+            Action::Tease { .. } => {
+                let hit = synth::impact(&mut self.noise, 2.6);
+                self.play(&hit, start, 0.7, 0., 0.7);
+                // Everything is drawn into the cut.
+                let length = (time * 0.5).min(2.);
+                let rise = synth::riser(&mut self.noise, length);
+                self.play(&rise, end - length, 0.4, 0., 0.4);
+            }
+            Action::Title(title) => {
+                let count = title.text.len().max(1);
+                for k in 0..count {
+                    let t = start + 0.12 * k as f32;
+                    let air = synth::whoosh(&mut self.noise, 0.34, 700., 3_400., 0.35);
+                    self.play(&air, t, 0.2, -0.2, 0.3);
+                }
+                let at = self.near(start, 4.);
+                let step = if title.tone == Tone::Bad { 1 } else { 5 };
+                let note = synth::mallet(self.note(at, step), 1.4, 0.7);
+                self.play(&note, at, 0.24, 0., 0.7);
+            }
+            Action::Stats(stats) => {
+                for (i, item) in stats.items.iter().enumerate() {
+                    let begin = start + 0.3 * i as f32;
+                    // The number runs fast at first and settles.
+                    for k in 0..9 {
+                        let t = begin + 0.9 * (k as f32 / 9.).powf(1.6);
+                        let click = synth::tick(&mut self.noise, 2_600. + 160. * k as f32, 0.016);
+                        self.play(&click, t, 0.11, -0.45, 0.15);
+                    }
+                    let at = self.near(begin + 0.85, 8.);
+                    if item.tone == Tone::Bad {
+                        let low = pitch((KEY - 12) as f32);
+                        self.play(&synth::buzz(low), at, 0.26, -0.3, 0.3);
+                    } else {
+                        let note = synth::bell(self.note(at, 4 + 2 * i), 1.3);
+                        self.play(&note, at, 0.24, -0.3, 0.7);
+                    }
+                }
+            }
+            Action::Measure => {
+                let (low, high) = (self.note(start, 2), self.note(start, 7));
+                self.play(&synth::glide(low, high, 0.7), start, 0.12, 0.2, 0.5);
+                let stop = synth::tick(&mut self.noise, 3_000., 0.02);
+                self.play(&stop, start + 0.68, 0.2, 0.2, 0.3);
+            }
+            Action::Xray(xray) => {
+                let down = synth::glide(420., 90., 0.6);
+                self.play(&down, start, 0.24, 0., 0.5);
+                let scan = synth::whoosh(&mut self.noise, 1.5, 900., 2_400., 0.5);
+                self.out.sweep(&scan, start + 0.2, 0.4, -0.8, 0.8);
+                if xray.to.is_some() {
+                    let turn = start + time * xray::TURN;
+                    let air = synth::whoosh(&mut self.noise, xray::WIPE, 300., 3_600., 0.5);
+                    self.out.sweep(&air, turn, 0.9, -0.8, 0.8);
+                    self.send.mix(&air, turn, 0.3, 0.);
+                    for (k, step) in [2, 4, 7].into_iter().enumerate() {
+                        let t = self.near(turn + xray::WIPE, 4.) + k as f32 * self.beat / 4.;
+                        let note = synth::mallet(self.note(t, step), 1.4, 0.9);
+                        self.play(&note, t, 0.26, 0.3 * k as f32 - 0.3, 0.7);
+                    }
+                }
+            }
+            Action::Spec(_)
+            | Action::Sheet
+            | Action::Outline
+            | Action::Parts { .. }
+            | Action::Route(_)
+            | Action::Fly(_)
+            | Action::Camera(_)
+            | Action::Animate(_)
+            | Action::Light(_)
+            | Action::Pause => {}
         }
     }
 

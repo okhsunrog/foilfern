@@ -9,10 +9,12 @@ use crate::board::{Trace, Via, bounds};
 use crate::film::{Film, LANDING};
 use crate::growth::{Growth, Pierce};
 use crate::overlay::{Layout, Moment, Overlay, Shown};
-use crate::script::{Action, Format};
+use crate::script::{Action, Format, Place, Scene};
 use crate::shapes::{self, Triangles};
-use crate::stage::{Look, Stage};
+use crate::stage::{LENS, Look, Stage};
+use crate::titles::{Age, Stats, Title};
 use crate::tracks::{part, smooth};
+use crate::xray::{self, Xray};
 
 const COPPER: Look = Look::metal([0.90, 0.58, 0.30, 1.]);
 const GOLD: Look = Look::metal([0.96, 0.78, 0.44, 1.]);
@@ -217,16 +219,40 @@ fn solder(part: &str, top: bool) -> String {
     format!("{part} solder {}", SIDE_NAMES[usize::from(!top)])
 }
 
+/// Seconds of a cut through black on each side.
+const DIP: f32 = 0.24;
+/// Distance of the measures from the edge of the board, and of their texts.
+const RULE: f32 = 2.;
+const RULE_TEXT: f32 = 4.2;
+
 pub struct Painter<'a> {
     film: &'a Film,
     layout: Layout,
     overlay: Overlay,
+    xrays: Vec<Xray>,
 }
 
 impl<'a> Painter<'a> {
-    pub fn new(film: &'a Film, stage: &mut Stage) -> Self {
-        let has_log = !film.script.log.is_empty();
-        let layout = Layout::new(film.script.format, has_log);
+    pub fn new(film: &'a Film, stage: &mut Stage) -> Result<Self> {
+        let panel = film.has_panel();
+        let format = film.script.format;
+        let mut layout = Layout::new(format, panel);
+        // Texts on the left push the schematic aside.
+        let beside = |s: &&Scene| match &s.action {
+            Action::Stats(_) => true,
+            Action::Title(t) => t.place == Place::Left,
+            _ => false,
+        };
+        if let Some((_, span)) = &film.sheet
+            && film
+                .script
+                .scenes
+                .iter()
+                .filter(beside)
+                .any(|s| s.start < span.end() && s.end() > span.start)
+        {
+            layout.page = Layout::new(format, true).page;
+        }
         let last = film.state(film.state_at(f32::MAX));
         for p in last.device_parts() {
             stage.body(&p.name, p);
@@ -234,11 +260,15 @@ impl<'a> Painter<'a> {
         for p in last.joints() {
             stage.body(&solder(&p.name, p.normals[0][2] > 0.), p);
         }
-        Self {
+        let size = stage.size();
+        let xrays = film.xrays.iter();
+        let xrays = xrays.map(|view| Xray::new(view, &film.states, size));
+        Ok(Self {
             film,
             layout,
-            overlay: Overlay::new(stage.size(), layout, has_log),
-        }
+            overlay: Overlay::new(size, layout, panel),
+            xrays: xrays.collect::<Result<_>>()?,
+        })
     }
 
     /// The finished picture `t` seconds after the start of the film.
@@ -249,13 +279,17 @@ impl<'a> Painter<'a> {
 
     /// Puts schematic and texts over the board.
     pub fn finish(&self, mut frame: Vec<u8>, t: f32) -> Result<Vec<u8>> {
+        let size = self.overlay.size();
         if let Some((sheet, span)) = &self.film.sheet
+            && t > span.start
             && t < span.end() + 0.25
         {
             let leave = smooth(part(t, span.end() - 0.7, 0.95));
             let own = (t - span.start) * 5.4 / span.time.max(0.1);
-            let size = self.overlay.size();
             sheet.draw(&mut frame, size, &self.layout, own - 0.4, leave);
+        }
+        for xray in &self.xrays {
+            xray.draw(&mut frame, size.0, t);
         }
         self.overlay.draw(&mut frame, &self.moment(t)?)?;
         // Fine grain hides the steps of the dark gradients after encoding.
@@ -312,6 +346,70 @@ impl<'a> Painter<'a> {
         Transform::from_translation(pivot - turn * pivot + Vec3::Z * lift).with_rotation(turn)
     }
 
+    /// Where a point of the board is in the picture, in units of the layout.
+    fn project(&self, p: Vec3, t: f32) -> [f32; 2] {
+        let levels = self.levels(t);
+        let board = self.board(t, &levels);
+        let (from, to) = self.camera(t, &board, levels.thickness);
+        let ahead = (to - from).normalize_or(Vec3::NEG_Z);
+        let right = ahead.cross(Vec3::Z).normalize_or(Vec3::X);
+        let up = right.cross(ahead);
+        let away = board.transform_point(p) - from;
+        let Layout { width, height, .. } = self.layout;
+        let scale = height / 2. / (LENS / 2.).to_radians().tan() / away.dot(ahead).max(0.1);
+        [
+            width / 2. + away.dot(right) * scale,
+            height / 2. - away.dot(up) * scale,
+        ]
+    }
+
+    /// The board, as far as its size counts: two corners.
+    fn extent(&self) -> (Vec2, Vec2) {
+        let outline = &self.film.state(&self.film.base).outline;
+        bounds(outline.iter().copied()).unwrap_or_default()
+    }
+
+    /// How much of the measures is drawn at a time, 0 to 1.
+    fn measured(&self, t: f32) -> f32 {
+        let spans = self.film.measures.iter();
+        let grown = spans
+            .map(|s| smooth(part(t, s.start, 0.7)) * (1. - smooth(part(t, s.end() - 0.4, 0.4))));
+        grown.fold(0., f32::max)
+    }
+
+    /// Lines along two edges of the board which tell its size.
+    fn measure(&self, stage: &mut Stage, t: f32, levels: &Levels) {
+        let grown = self.measured(t);
+        let mut lines = Triangles::default();
+        if grown > 0. {
+            const WIDTH: f32 = 0.16;
+            let (low, high) = self.extent();
+            let z = levels.thickness;
+            let ends = [
+                [
+                    Vec2::new(low.x, low.y - RULE),
+                    Vec2::new(high.x, low.y - RULE),
+                ],
+                [
+                    Vec2::new(high.x + RULE, low.y),
+                    Vec2::new(high.x + RULE, high.y),
+                ],
+            ];
+            for [a, b] in ends {
+                // From the middle outward, with a mark at each end.
+                let middle = (a + b) / 2.;
+                let across = (b - a).normalize_or(Vec2::X).perp() * 0.7;
+                for end in [a, b] {
+                    let tip = middle.lerp(end, grown);
+                    lines.capsule(middle, tip, WIDTH, z, 1.);
+                    lines.capsule(tip - across, tip + across, WIDTH, z, 1.);
+                }
+            }
+        }
+        let look = Look::flat([0.51, 0.94, 0.71, 1.]).glowing([0.35, 1., 0.6], 0.9);
+        stage.surface("measures", lines, look);
+    }
+
     /// Camera position and target.
     fn camera(&self, t: f32, board: &Transform, thickness: f32) -> (Vec3, Vec3) {
         let get = |name: &str| self.film.tracks.get(name, t);
@@ -327,21 +425,28 @@ impl<'a> Painter<'a> {
         let focus = Vec3::new(get("camera.x"), get("camera.y"), thickness / 2.);
         let right = (-back).cross(Vec3::Z).normalize_or(Vec3::X);
         let up = right.cross(-back);
-        // The board makes room for the log. The closing card needs more.
-        let closing = self
-            .film
-            .ending
-            .map_or(0., |e| smooth(part(t, e.start, e.time)));
-        let aside = self.layout.aside * (1. + 0.37 * closing);
-        let target = board.transform_point(focus)
-            - right * distance * aside
-            - up * distance * self.layout.rise;
+        // The board makes room for the log. Other texts on the left need more.
+        let room = get("camera.aside").clamp(0., 1.);
+        let Layout {
+            width: across,
+            height: tall,
+            aside,
+            rise,
+            ..
+        } = self.layout;
+        let (aside, rise) = if across > tall {
+            (aside + (0.205 - aside) * room, rise)
+        } else {
+            (aside, rise + (0.11 - rise).max(0.) * room)
+        };
+        let target = board.transform_point(focus) - right * distance * aside - up * distance * rise;
         (target + back * distance, target)
     }
 
     /// Puts the scene into its state at a time.
     pub fn apply(&self, stage: &mut Stage, t: f32) -> Result<()> {
         let film = self.film;
+        let t = film.world(t);
         let tracks = &film.tracks;
         let levels = self.levels(t);
         let board = self.board(t, &levels);
@@ -374,6 +479,7 @@ impl<'a> Painter<'a> {
         self.outline(stage, t, levels.thickness + levels.body);
         self.copper(stage, t, flood, &levels)?;
         self.pour(stage, t, flood, &levels)?;
+        self.measure(stage, t, &levels);
         self.print(stage, t, &levels)
     }
 
@@ -798,13 +904,62 @@ impl<'a> Painter<'a> {
             }
         }
         let mut end = Vec::new();
+        let (mut titles, mut stats) = (Vec::new(), Vec::new());
         for scene in &film.script.scenes {
-            if let Action::End { lines } = &scene.action {
-                for line in lines {
-                    end.push(film.fill(line, t)?);
+            let age = Age {
+                since: t - scene.start,
+                left: scene.end() - t,
+            };
+            let fill = |lines: &[String]| -> Result<Vec<String>> {
+                lines.iter().map(|l| film.fill(l, t)).collect()
+            };
+            match &scene.action {
+                Action::End { lines } => end.extend(fill(lines)?),
+                Action::Title(title) if age.visible() => titles.push(Title {
+                    lines: fill(&title.text)?,
+                    place: title.place,
+                    size: film.type_size(title.size),
+                    tone: title.tone,
+                    age,
+                }),
+                Action::Stats(s) if age.visible() => {
+                    let items = s.items.iter().map(|i| {
+                        let label = film.fill(&i.label, t)?;
+                        Ok((film.fill(&i.value, t)?, label, i.tone))
+                    });
+                    stats.push(Stats {
+                        items: items.collect::<Result<_>>()?,
+                        note: fill(&s.text)?,
+                        age,
+                    });
                 }
+                _ => {}
             }
         }
+        let grown = self.measured(t);
+        let mut measures = Vec::new();
+        if grown > 0. {
+            let (low, high) = self.extent();
+            let (size, middle) = (high - low, (low + high) / 2.);
+            let z = self.levels(t).thickness;
+            for (length, x, y) in [
+                (size.x, middle.x, low.y - RULE_TEXT),
+                (size.y, high.x + RULE_TEXT + 1.4, middle.y),
+            ] {
+                // Whole millimeters as such, others with one digit.
+                let length = (length * 10.).round() / 10.;
+                let at = self.project(Vec3::new(x, y, z), t);
+                measures.push((format!("{length} mm"), at, grown));
+            }
+        }
+        // Cuts between the later scene and the story go through black.
+        let mut veil = 0_f32;
+        for x in &film.teases {
+            for cut in [x.span.start, x.span.end()] {
+                veil = veil.max(1. - (t - cut).abs() / DIP);
+            }
+        }
+        let xray = film.xrays.iter().find(|x| xray::strength(x.span, t) > 0.);
         let closing = film
             .ending
             .map_or(0., |e| smooth(part(t, e.start + e.time * 0.18, 1.1)));
@@ -813,6 +968,8 @@ impl<'a> Painter<'a> {
         let free = spec.map_or(1., |(_, s)| {
             1. - part(t, s.start - 0.5, 0.5) + part(t, s.end() - 0.35, 0.5)
         });
+        // They belong to the story, not to the look ahead.
+        let free = if film.teasing(t).is_some() { 0. } else { free };
         Ok(Moment {
             time: t,
             lines: &film.script.log,
@@ -820,6 +977,11 @@ impl<'a> Painter<'a> {
             counters,
             counting: film.tracks.opacity("counters", t) * free,
             captions,
+            titles,
+            stats,
+            measures,
+            legend: xray.map(|x| (x.legend.as_slice(), xray::strength(x.span, t))),
+            veil,
             closing,
             title: &film.script.title,
             end,

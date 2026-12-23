@@ -67,6 +67,7 @@ one, all moves are the script's.
 | `models` | STEP files by designator for parts whose library has no 3D model. They are placed on the pads by themselves. `usb-c` is a drawn one. |
 | `markings` | What is printed on parts, by designator, instead of the marking in the project: `{"U1":{"lines":["STM32F","042K6T6"],"date":"6 51"}}`. |
 | `audio` | Music and sounds, see below. Without it the film is silent. |
+| `log` | How the lines of the agent's log are shown: `panel` (default) lists the last ones beside the board, `line` only the newest at the bottom. Choose `line` for a film with titles. |
 
 3D models of packages are shared by many parts and carry no name. Parts show
 the attribute `MARKING` of the project, see
@@ -91,7 +92,7 @@ A scene starts when the one before it ends. Every scene can also have:
 | `gap` | Seconds added to the start. Negative values overlap. |
 | `at` | Start at this second of the film. |
 | `name`, `after` | Start when a named scene ends. |
-| `wait` | Whether the next scene waits. `camera`, `animate`, `light` and `caption` do not. |
+| `wait` | Whether the next scene waits. `camera`, `animate`, `light`, `measure` and texts do not. |
 | `clock` | Real time of the run at start and end in seconds, for the counter. |
 | `log` | Lines of the agent's log: `[{"at":0.5,"tool":"drc_run","text":["0 errors"],"kind":"good"}]`. `kind` is `good`, `bad` or omitted. |
 
@@ -99,6 +100,7 @@ A scene starts when the one before it ends. Every scene can also have:
 
 | `do` | |
 |---|---|
+| `tease` | Shows the board as it is in a later scene, then cuts to what follows. `of` names that scene, a `camera` move for example. Default: `end`. |
 | `spec` | The text the work started from. `file` is Markdown or plain text. `marks` are passages to mark: `[{"text":"no larger than 45 × 30 mm","label":"max 45 × 30 mm"}]`, exact words in the order of the text. The labels gather in a list beside the page. |
 | `sheet` | The schematic draws itself. |
 | `outline` | The edge of the board draws itself, the body appears. |
@@ -109,12 +111,16 @@ A scene starts when the one before it ends. Every scene can also have:
 | `flip` | The board turns over by `by` degrees (default 180). |
 | `pour` | Planes flow out of their vias. The board gets its body. `state` is optional. |
 | `mask` | Solder mask and print sweep over the board. |
+| `xray` | A flat look through the board from above at state `from`. In the middle of the scene `to` replaces it. See below. |
 | `camera` | `yaw` (0 is the front), `pitch` (90 is from above, negative is from below), `zoom` (1 is the whole board, 0.3 is close), `focus`. Omitted values stay. |
 | `light` | `nets` glow in `color`, for example to point at a fault. `others` dims the rest, `glow` is the strength. With `pulse` light runs along the copper. |
-| `caption` | `text` lines at `place` (`bottom`, `top`, `center`), `size` in pixels. |
+| `measure` | Lines along two edges of the board with its size, from its outline. Look from above and leave room, `zoom` 1.5 or more. |
+| `title` | Large `text` lines, `*words between asterisks*` in color. `tone` is `good` (default), `bad` or `plain`. `place` is `bottom` (default), `top`, `center` or `left`, where the board makes room. `size` in pixels, default 72. |
+| `stats` | Large numbers on the left which count up: `{"items":[{"value":"17","label":"vias","tone":"bad"}],"text":["Too many."]}`. The board makes room. |
+| `caption` | Small `text` lines at a `place`, `size` in pixels, default 44. |
 | `animate` | Any property, see below. |
 | `pause` | Nothing. |
-| `end` | Closing card with `lines`. |
+| `end` | Closing card with `lines`. The first one is large. |
 
 `focus` is `{"parts":["U1"]}`, `{"nets":["USB_DP"]}`, `{"at":[12,8]}` in board
 millimeters, or `{}` for the whole board. It also finds the zoom.
@@ -129,6 +135,22 @@ millimeters, or `{}` for the whole board. It also finds the zoom.
   `first` lists nets to begin with.
 - `via`: seconds for one via (default 0.3).
 
+`xray` shows what no view of the finished board can, for example how a power
+trace cuts the ground below a fast signal, and how it is out of the way later:
+
+```
+{"do":"xray","from":"stitched","to":"final","ground":"Ground layer","nets":[
+  {"net":"USB_DP","color":"#b9f36a","label":"USB data (D+)"},
+  {"net":"VBUS","color":"#ff7f52","label":"5 V"}]}
+```
+
+All copper of one `side` (`bottom` by default) is dark, the `nets` have their
+colors. The first net is what the picture is about: its traces on the other
+side lie on top, and light runs along them at the end. Those of other nets are
+pale. `focus` and `zoom` are those of `camera`; the default is the first net.
+Change the board to the same state meanwhile, with a `route` of style `flash`
+and `"wait": false`.
+
 ### Properties
 
 `{"do":"animate","what":["body.opacity"],"to":0.2,"time":1}` moves a property,
@@ -140,7 +162,8 @@ millimeters, or `{}` for the whole board. It also finds the zoom.
   `silk.bottom`, e.g. `parts.lift` or `copper.bottom.glow`;
 - `vias.opacity`, `table.opacity`, `log.opacity`, `counters.opacity`;
 - `explode`, `board.flip`, `board.tilt`, `board.turn` (degrees), `board.lift`;
-- `camera.yaw`, `camera.pitch`, `camera.zoom`, `camera.x`, `camera.y`;
+- `camera.yaw`, `camera.pitch`, `camera.zoom`, `camera.x`, `camera.y`,
+  `camera.aside` (1 makes room for texts on the left);
 - `music.energy` (how full the music is, 0 to 1), `music.filter` (1 is open, 0
   is as if under water), `music.volume`, `effects.volume`.
 
@@ -171,13 +194,20 @@ The film has the loudness of the large platforms, -14 LUFS.
 
 ### Numbers in texts
 
-Captions and closing lines take numbers from the recording, so that they are
-right: `{vias}`, `{traces}`, `{nets}`, `{parts}`, `{length}` (mm) and `{time}`.
-With a state they are fixed: `"{vias:first} vias, then {vias:second}"`.
+All texts take numbers from the recording, so that they are right: `{vias}`,
+`{traces}`, `{nets}`, `{parts}`, `{length}` (mm) and `{time}`. With a state they
+are fixed: `"{vias:first} vias, then {vias:second}"`. `{covered:USB_DP:final}`
+is the share of a net with a pour next to it over its whole width, the same
+measurement as `reference_coverage` with `full_width`.
 
 ### Ideas
 
-- Begin with `spec` and mark what the closing card ticks off.
+- Begin with a `tease` and a title on the left. Few people wait half a minute
+  to see what a film is about.
+- One title says one thing, in words of someone who has never seen a board.
+  Leave out what the picture shows anyway.
+- Go close to the solder and the markings once, `zoom` 0.3 on a chip.
+- Follow the `tease` with `spec` and mark what the closing card ticks off.
 - Leave one interesting net out of a `route` with `skip` and give it a `fly`.
 - `explode` before `flip` shows both sides and what is between them.
 - Show a fault with a red `light` and `others: 0.4`, then the state that fixes it.
@@ -189,7 +219,7 @@ With a state they are fixed: `"{vias:first} vias, then {vias:second}"`.
 `script` reads the file and lays the scenes out in time. `film` turns scenes
 into copper changes and keyframes, `growth` plans how a connection grows,
 `tracks` holds the keyframes. `paint` draws one moment onto the Bevy scene in
-`stage`, `overlay`, `spec` and `sheet` put texts and the schematic over it.
-`props` places bodies for parts without a 3D model.
+`stage`, `overlay`, `titles`, `spec`, `sheet` and `xray` put texts and flat
+pictures over it. `props` places bodies for parts without a 3D model.
 `score` turns the same scenes into sounds and music, `synth` makes them and
 `master` brings them to their loudness.

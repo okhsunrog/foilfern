@@ -13,7 +13,9 @@ use foilfern_core::fileio::{
 };
 use foilfern_core::geometry::TraceAnchor;
 use foilfern_core::library::pkg::Footprint;
-use foilfern_core::project::board::{Board, BoardDevice, BoardPhysicalGeometry};
+use foilfern_core::project::board::{
+    Board, BoardDevice, BoardPhysicalGeometry, ReferenceSelection,
+};
 use foilfern_core::project::{AssemblyVariantId, BoardId, Project, ProjectLoader};
 use foilfern_core::types::{Layer, Point};
 use foilfern_core::utils::clipper_helpers as ch;
@@ -68,6 +70,8 @@ pub struct State {
     pub thickness: f32,
     /// Where the pours start to flow.
     pub seeds: Vec<Vec2>,
+    /// Share of each net with a pour next to it.
+    covered: BTreeMap<String, f32>,
     pub mesh: BoardMesh,
     /// Parts without a 3D model.
     pub bare: Vec<String>,
@@ -81,6 +85,35 @@ fn vec(p: Point) -> Vec2 {
 
 pub fn um(p: Vec2) -> Spot {
     ((p.x * 1000.).round() as i32, (p.y * 1000.).round() as i32)
+}
+
+/// Shares of all nets for [`State::covered`].
+fn coverage(project: &Project, id: BoardId) -> Result<BTreeMap<String, f32>> {
+    let board = project.board(id).context("no board")?;
+    let signals = project.circuit().net_signals();
+    let pours = board.planes().values();
+    let pours: BTreeSet<_> = pours.filter_map(|p| Some((p.layer(), p.net()?))).collect();
+    // Length with a pour and without one.
+    let mut lengths = BTreeMap::<_, [f64; 2]>::new();
+    for (reference_layer, reference_net) in pours {
+        let selection = ReferenceSelection {
+            signal_nets: signals.keys().copied().collect(),
+            reference_net,
+            reference_layer,
+        };
+        let found = project.full_width_reference_coverage(id, &selection)?;
+        for (net, measured) in found.nets {
+            let gaps: f64 = measured.gaps.iter().map(|g| g.length_mm()).sum();
+            let sum = lengths.entry(net).or_default();
+            sum[0] += measured.checked_mm - gaps;
+            sum[1] += measured.checked_mm;
+        }
+    }
+    let share = |(net, [with, all]): (_, [f64; 2])| {
+        let name = signals.get(&net)?.name().to_string();
+        (all > 0.).then(|| (name, (with / all) as f32))
+    };
+    Ok(lengths.into_iter().filter_map(share).collect())
 }
 
 /// The smallest rectangle around `points`.
@@ -345,6 +378,7 @@ impl State {
             outline,
             thickness,
             seeds,
+            covered: coverage(&project, id)?,
             mesh,
             bare,
             notes,
@@ -369,6 +403,13 @@ impl State {
     /// Length of all traces in millimeters.
     pub fn length(&self) -> f32 {
         self.traces.iter().map(Trace::length).sum()
+    }
+
+    /// Share of the traces of a net which have a pour below or above them over
+    /// their whole width, 0 to 1. The current of fast signals returns there.
+    /// The same measurement as `reference_coverage` with `full_width`.
+    pub fn covered(&self, net: &str) -> f32 {
+        self.covered.get(net).copied().unwrap_or_default()
     }
 
     pub fn has_net(&self, net: &str) -> bool {

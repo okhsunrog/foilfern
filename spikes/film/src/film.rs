@@ -11,10 +11,15 @@ use foilfern_render3d::Pose;
 
 use crate::board::{Spot, State, Trace, Via, bounds, um};
 use crate::growth::{Plan, Settings, follow, plan};
-use crate::script::{Action, Ease, Focus, Format, Order, Scene, Script, Shot, Style};
+use crate::overlay::Layout;
+use crate::script::{
+    Action, Ease, Face, Feed, Focus, Format, Order, Place, Scene, Script, Shot, Style,
+};
 use crate::sheet::Sheet;
 use crate::spec::Spec;
+use crate::titles;
 use crate::tracks::{Tracks, part, smooth};
+use crate::xray::{GROUND, Tint, View, bytes};
 
 /// Seconds in which removed copper burns, and in which moved parts travel.
 const BURN: f32 = 1.15;
@@ -75,8 +80,15 @@ impl Spotlight {
     }
 }
 
+/// A time in which the board looks as it does later.
+pub struct Tease {
+    pub span: Span,
+    /// The later scene.
+    of: Span,
+}
+
 /// A scene with a start and a length.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct Span {
     pub start: f32,
     pub time: f32,
@@ -116,7 +128,16 @@ fn energy(action: &Action) -> Option<f32> {
         Action::Explode { .. } => 1.,
         Action::Flip { .. } => 0.65,
         Action::End { .. } => 0.4,
-        Action::Camera(_) | Action::Animate(_) | Action::Caption(_) | Action::Pause => {
+        Action::Tease { .. } => 0.55,
+        // Something is examined.
+        Action::Xray(_) => 0.35,
+        Action::Camera(_)
+        | Action::Animate(_)
+        | Action::Caption(_)
+        | Action::Title(_)
+        | Action::Stats(_)
+        | Action::Measure
+        | Action::Pause => {
             return None;
         }
     })
@@ -138,6 +159,9 @@ pub struct Film {
     pub reach: f32,
     pub mask: Option<Span>,
     pub ending: Option<Span>,
+    pub teases: Vec<Tease>,
+    pub measures: Vec<Span>,
+    pub xrays: Vec<View>,
     /// State on the board at the start.
     pub base: String,
     pub notes: Vec<String>,
@@ -212,6 +236,9 @@ impl Film {
             reach: 1.,
             mask: None,
             ending: None,
+            teases: Vec::new(),
+            measures: Vec::new(),
+            xrays: Vec::new(),
             base,
             notes: Vec::new(),
             script,
@@ -230,6 +257,15 @@ impl Film {
             if matches!(scene.action, Action::Route(_)) {
                 side = -side;
             }
+        }
+        for i in 0..film.script.log.len() {
+            let (at, mut line) = film.script.log[i].clone();
+            for text in &mut line.text {
+                *text = film
+                    .fill(text, at)
+                    .with_context(|| format!("log line {:?}", line.tool))?;
+            }
+            film.script.log[i].1 = line;
         }
         // Bad news stops the drums until the next scene of its own.
         for (at, line) in film.script.log.clone() {
@@ -253,6 +289,29 @@ impl Film {
 
     pub fn state(&self, name: &str) -> &State {
         &self.states[name]
+    }
+
+    /// The time whose board is in the picture at `t`. It differs from `t` only
+    /// while a later scene is shown.
+    pub fn world(&self, t: f32) -> f32 {
+        let tease = self.teasing(t);
+        tease.map_or(t, |x| x.of.start + (t - x.span.start).min(x.of.time - 0.02))
+    }
+
+    pub fn teasing(&self, t: f32) -> Option<&Tease> {
+        let within = |s: Span| t >= s.start && t < s.end();
+        self.teases.iter().find(|x| within(x.span))
+    }
+
+    /// The board makes room on the left until `end`.
+    fn step_aside(&mut self, span: Span, back: bool) -> Result<()> {
+        let time = 0.8_f32.min(span.time * 0.4);
+        self.key("camera.aside", span.start, time, 1., Ease::Smooth)?;
+        if back {
+            let start = span.end() - time * 0.6;
+            self.key("camera.aside", start, time, 0., Ease::Smooth)?;
+        }
+        Ok(())
     }
 
     /// The state the board has after the last copper scene before `t`.
@@ -503,11 +562,78 @@ impl Film {
                     self.fill(line, span.start)?;
                 }
             }
+            Action::Title(t) => {
+                for line in &t.text {
+                    self.fill(line, span.start)?;
+                }
+                if t.place == Place::Left {
+                    self.step_aside(span, true)?;
+                }
+            }
+            Action::Stats(s) => {
+                let texts = s.items.iter().flat_map(|i| [&i.value, &i.label]);
+                for text in texts.chain(&s.text) {
+                    self.fill(text, span.start)?;
+                }
+                self.step_aside(span, true)?;
+            }
+            Action::Measure => self.measures.push(span),
+            Action::Tease { of } => {
+                let mut later = self.script.scenes.iter().filter(|s| s.start > span.start);
+                let scene = match of {
+                    Some(name) => later
+                        .find(|s| s.name == *name)
+                        .with_context(|| format!("no later scene {name:?}"))?,
+                    None => later
+                        .find(|s| matches!(s.action, Action::End { .. }))
+                        .context("no `end` to show; name a later scene with `of`")?,
+                };
+                let of = Span::of(scene);
+                self.teases.push(Tease { span, of });
+            }
+            Action::Xray(x) => {
+                ensure!(!x.nets.is_empty(), "`nets` is empty");
+                let names: Vec<_> = x.nets.iter().map(|n| n.net.clone()).collect();
+                for state in std::iter::once(&x.from).chain(&x.to) {
+                    self.check_nets(&names, state)?;
+                }
+                let first = || Focus {
+                    nets: names[..1].to_vec(),
+                    ..Default::default()
+                };
+                let focus = x.focus.clone().unwrap_or_else(first);
+                let (center, fitting) = self.aim(&focus, &x.from)?;
+                let (_, width) = self.center();
+                let mut nets = Vec::new();
+                let mut legend = Vec::new();
+                for n in &x.nets {
+                    color(&n.color)?;
+                    let label = n.label.as_ref().unwrap_or(&n.net);
+                    legend.push((n.color.clone(), label.clone()));
+                    nets.push(Tint {
+                        net: n.net.clone(),
+                        color: bytes(&n.color),
+                    });
+                }
+                let ground = x.ground.as_deref().unwrap_or("ground");
+                legend.push((GROUND.to_owned(), ground.to_owned()));
+                self.xrays.push(View {
+                    span,
+                    from: x.from.clone(),
+                    to: x.to.clone(),
+                    nets,
+                    top: x.side == Face::Top,
+                    center,
+                    width: width * 1.3 * x.zoom.unwrap_or(fitting).max(0.05),
+                    legend,
+                });
+            }
             Action::End { lines } => {
                 for line in lines {
                     self.fill(line, span.start)?;
                 }
                 self.ending = Some(span);
+                self.step_aside(span, false)?;
             }
             Action::Pause => {}
         }
@@ -727,11 +853,40 @@ impl Film {
                     .push(format!("the log line {:?} comes too late", line.tool));
             }
         }
-        if self.script.format != Format::Wide && !self.script.log.is_empty() {
+        let panel = self.has_panel();
+        if self.script.format != Format::Wide && panel {
             self.notes.push(
                 "the log takes the lower part of this format; keep its lines short".to_owned(),
             );
         }
+        let layout = Layout::new(self.script.format, panel);
+        for (i, scene) in self.script.scenes.iter().enumerate() {
+            let Action::Title(title) = &scene.action else {
+                continue;
+            };
+            let size = self.type_size(title.size);
+            let (_, room) = titles::room(title.place, &layout, panel);
+            for line in &title.text {
+                let filled = self.fill(line, scene.start).unwrap_or_default();
+                if titles::width(&filled, size) > room {
+                    self.notes.push(format!(
+                        "{}: {line:?} is too wide; break it or make it smaller",
+                        place(i, scene)
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Whether the log has a column of its own.
+    pub fn has_panel(&self) -> bool {
+        self.script.feed == Feed::Panel && !self.script.log.is_empty()
+    }
+
+    /// Letter height of a title.
+    pub fn type_size(&self, size: Option<f32>) -> f32 {
+        let wide = self.script.format == Format::Wide;
+        size.unwrap_or(if wide { 72. } else { 60. })
     }
 
     /// Position of a part. It moves in the change which brings it elsewhere.
@@ -813,6 +968,20 @@ impl Film {
                 .split_once('}')
                 .with_context(|| format!("no closing brace in {text:?}"))?;
             out.push_str(before);
+            if let Some(what) = name.strip_prefix("covered:") {
+                let (net, state) = what
+                    .split_once(':')
+                    .with_context(|| format!("{{{name}}}: write covered:NET:state"))?;
+                ensure!(
+                    self.states.contains_key(state),
+                    "{{{name}}}: no state {state:?}"
+                );
+                self.check_nets(&[net.to_owned()], state)?;
+                let share = self.state(state).covered(net) * 100.;
+                out.push_str(&format!("{share:.0}%"));
+                rest = after;
+                continue;
+            }
             let (what, state) = match name.split_once(':') {
                 Some((what, state)) => {
                     ensure!(
@@ -841,7 +1010,7 @@ impl Film {
                     continue;
                 }
                 _ => bail!(
-                    "unknown {{{name}}}. Known: traces, vias, parts, nets, length, time, each also with :state"
+                    "unknown {{{name}}}. Known: traces, vias, parts, nets, length, time, each also with :state, and covered:NET:state"
                 ),
             };
             out.push_str(&value.to_string());
