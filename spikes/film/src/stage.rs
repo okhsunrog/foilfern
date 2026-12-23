@@ -15,11 +15,12 @@ use bevy::light::{CascadeShadowConfigBuilder, GlobalAmbientLight};
 use bevy::mesh::PrimitiveTopology;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
-use bevy::render::RenderPlugin;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{
-    Extent3d, PipelineCache, TextureDimension, TextureFormat, TextureUsages,
+    Extent3d, PipelineCache, PollType, TextureDimension, TextureFormat, TextureUsages,
 };
+use bevy::render::renderer::RenderDevice;
+use bevy::render::{RenderApp, RenderPlugin};
 use bevy::window::ExitCondition;
 use foilfern_render3d::MeshPart;
 
@@ -89,9 +90,23 @@ pub struct Stage {
     below: Entity,
     surfaces: BTreeMap<String, Surface>,
     parts: BTreeMap<String, Entity>,
-    output: mpsc::Receiver<Vec<u8>>,
+    target: Handle<Image>,
+    output: mpsc::Receiver<(u64, Vec<u8>)>,
+    /// Pictures which arrived before their turn.
+    early: BTreeMap<u64, Vec<u8>>,
+    /// Numbers of the next picture to draw and to hand out.
+    next: u64,
+    due: u64,
     size: (u32, u32),
 }
+
+/// Number of the picture that a readback belongs to. The GPU finishes
+/// pictures some updates later; by its number none is taken for another.
+#[derive(Component)]
+struct Ticket(u64);
+
+/// Pictures the GPU may have in work.
+const AHEAD: u64 = 4;
 
 impl Stage {
     pub fn new(width: u32, height: u32) -> Result<Self> {
@@ -212,17 +227,20 @@ impl Stage {
                 Msaa::Sample4,
             ))
             .id();
-        let (sender, output) = mpsc::sync_channel(4);
-        app.world_mut().spawn(Readback::texture(target)).observe(
-            move |event: On<ReadbackComplete>| {
+        let (sender, output) = mpsc::sync_channel(64);
+        app.add_observer(
+            move |event: On<ReadbackComplete>, tickets: Query<&Ticket>, mut commands: Commands| {
+                let Ok(Ticket(number)) = tickets.get(event.entity) else {
+                    return;
+                };
+                commands.entity(event.entity).despawn();
                 let row = width as usize * 4;
-                let rgba: Vec<u8> = event
-                    .data
-                    .chunks(row.div_ceil(256) * 256)
-                    .take(height as usize)
-                    .flat_map(|r| r[..row].iter().copied())
-                    .collect();
-                let _ = sender.try_send(rgba);
+                let mut rgba = Vec::with_capacity(row * height as usize);
+                let rows = event.data.chunks(row.div_ceil(256) * 256);
+                for line in rows.take(height as usize) {
+                    rgba.extend_from_slice(&line[..row]);
+                }
+                let _ = sender.try_send((*number, rgba));
             },
         );
         Ok(Self {
@@ -232,7 +250,11 @@ impl Stage {
             below,
             surfaces: BTreeMap::new(),
             parts: BTreeMap::new(),
+            target,
             output,
+            early: BTreeMap::new(),
+            next: 0,
+            due: 0,
             size: (width, height),
         })
     }
@@ -371,32 +393,91 @@ impl Stage {
         self.size
     }
 
-    pub fn frame(&mut self) -> Result<Vec<u8>> {
+    /// Draws the scene as it is now. [`Self::take`] hands the picture out.
+    pub fn send(&mut self) -> Result<()> {
+        // At the start some materials still have to be prepared.
+        if self.next == 0 {
+            self.warm_up()?;
+        }
+        let ticket = (Readback::texture(self.target.clone()), Ticket(self.next));
+        let ticket = self.app.world_mut().spawn(ticket).id();
+        self.app.update();
+        // One picture per ticket.
+        let world = self.app.world_mut();
+        if let Ok(mut ticket) = world.get_entity_mut(ticket) {
+            ticket.remove::<Readback>();
+        }
+        self.next += 1;
+        if self.next - self.due > AHEAD {
+            self.wait()?;
+        }
+        Ok(())
+    }
+
+    /// The next picture in the order of [`Self::send`], if it is ready.
+    pub fn take(&mut self) -> Option<Vec<u8>> {
+        self.early.extend(self.output.try_iter());
+        let picture = self.early.remove(&self.due)?;
+        self.due += 1;
+        Some(picture)
+    }
+
+    /// The next picture, however long it takes. `None` if all are out.
+    pub fn finish(&mut self) -> Result<Option<Vec<u8>>> {
         let start = Instant::now();
-        let mut frames = 0;
-        loop {
-            while self.output.try_recv().is_ok() {}
-            self.app.update();
-            frames += 1;
-            let ready = self
-                .app
-                .sub_app(bevy::render::RenderApp)
-                .world()
-                .resource::<PipelineCache>()
-                .waiting_pipelines()
-                .next()
-                .is_none();
-            // A frame arrives up to two updates after it was drawn.
-            if frames >= 4 && ready {
-                let bytes = (self.size.0 * self.size.1 * 4) as usize;
-                if let Some(frame) = self.output.try_iter().last().filter(|f| f.len() == bytes) {
-                    return Ok(frame);
-                }
+        while self.due < self.next {
+            if let Some(picture) = self.take() {
+                return Ok(Some(picture));
             }
+            self.wait()?;
+            // Bevy hands finished pictures out at the start of an update.
+            self.app.update();
             if start.elapsed() > Duration::from_secs(30) {
                 bail!("GPU frame readback timed out");
             }
-            std::thread::sleep(Duration::from_millis(1));
         }
+        Ok(None)
+    }
+
+    /// A single picture of the scene as it is now.
+    pub fn frame(&mut self) -> Result<Vec<u8>> {
+        self.warm_up()?;
+        self.send()?;
+        let mut last = None;
+        while let Some(picture) = self.finish()? {
+            last = Some(picture);
+        }
+        match last {
+            Some(picture) => Ok(picture),
+            None => bail!("the GPU returned no picture"),
+        }
+    }
+
+    fn warm_up(&mut self) -> Result<()> {
+        let start = Instant::now();
+        let mut updates = 0;
+        loop {
+            self.app.update();
+            updates += 1;
+            let pipelines = self
+                .app
+                .sub_app(RenderApp)
+                .world()
+                .resource::<PipelineCache>();
+            if updates >= 3 && pipelines.waiting_pipelines().next().is_none() {
+                return Ok(());
+            }
+            if start.elapsed() > Duration::from_secs(30) {
+                bail!("the GPU is not ready after 30 seconds");
+            }
+        }
+    }
+
+    /// Waits until the GPU has done all it was given.
+    fn wait(&self) -> Result<()> {
+        let world = self.app.sub_app(RenderApp).world();
+        let device = world.resource::<RenderDevice>();
+        device.poll(PollType::wait_indefinitely())?;
+        Ok(())
     }
 }

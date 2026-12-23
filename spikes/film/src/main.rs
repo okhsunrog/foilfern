@@ -22,7 +22,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::{self, ScopedJoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -214,6 +214,8 @@ fn render(film: &Film, out: &Path, size: u32, fps: u32, from: f32, to: f32) -> R
     let mut pipe = encoder.stdin.take().context("ffmpeg input")?;
     let count = ((to - from) * fps as f32).max(1.) as u32;
     let start = Instant::now();
+    let (mut scene, mut gpu, mut output) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    let time = |i: u32| from + i as f32 / fps as f32;
     // The GPU draws the next picture while the texts go onto the last ones.
     let painter = &painter;
     thread::scope(|scope| -> Result<()> {
@@ -224,18 +226,41 @@ fn render(film: &Film, out: &Path, size: u32, fps: u32, from: f32, to: f32) -> R
             };
             Ok(pipe.write_all(&picture?)?)
         };
-        for i in 0..count {
-            let t = from + i as f32 / fps as f32;
-            let frame = painter.shoot(&mut stage, t)?;
-            open.push_back(scope.spawn(move || painter.finish(frame, t)));
-            if open.len() > PARALLEL
+        let (mut sent, mut done) = (0, 0);
+        while done < count {
+            let clock = Instant::now();
+            if sent < count {
+                painter.apply(&mut stage, time(sent))?;
+            }
+            let applied = Instant::now();
+            scene += applied - clock;
+            let mut ready = if sent < count {
+                stage.send()?;
+                sent += 1;
+                stage.take()
+            } else {
+                stage.finish()?
+            };
+            gpu += applied.elapsed();
+            while let Some(frame) = ready {
+                let t = time(done);
+                open.push_back(scope.spawn(move || painter.finish(frame, t)));
+                done += 1;
+                if done % 100 == 0 {
+                    eprintln!(
+                        "{done}/{count} frames, {:.0} s",
+                        start.elapsed().as_secs_f32()
+                    );
+                }
+                ready = stage.take();
+            }
+            let clock = Instant::now();
+            while open.len() > PARALLEL
                 && let Some(picture) = open.pop_front()
             {
                 write(picture)?;
             }
-            if i % 100 == 0 {
-                eprintln!("{i}/{count} frames, {:.0} s", start.elapsed().as_secs_f32());
-            }
+            output += clock.elapsed();
         }
         open.into_iter().try_for_each(write)
     })?;
@@ -246,7 +271,13 @@ fn render(film: &Film, out: &Path, size: u32, fps: u32, from: f32, to: f32) -> R
     if film.script.audio.is_some() {
         std::fs::remove_file(&sound)?;
     }
-    eprintln!("{count} frames in {:.0} s", start.elapsed().as_secs_f32());
+    eprintln!(
+        "{count} frames in {:.0} s: {:.0} s for the scenes, {:.0} s for the GPU, {:.0} s waiting for texts and encoder",
+        start.elapsed().as_secs_f32(),
+        scene.as_secs_f32(),
+        gpu.as_secs_f32(),
+        output.as_secs_f32()
+    );
     Ok(())
 }
 

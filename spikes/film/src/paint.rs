@@ -231,13 +231,8 @@ impl<'a> Painter<'a> {
 
     /// The finished picture `t` seconds after the start of the film.
     pub fn picture(&self, stage: &mut Stage, t: f32) -> Result<Vec<u8>> {
-        self.finish(self.shoot(stage, t)?, t)
-    }
-
-    /// The board alone.
-    pub fn shoot(&self, stage: &mut Stage, t: f32) -> Result<Vec<u8>> {
         self.apply(stage, t)?;
-        stage.frame()
+        self.finish(stage.frame()?, t)
     }
 
     /// Puts schematic and texts over the board.
@@ -332,7 +327,8 @@ impl<'a> Painter<'a> {
         (target + back * distance, target)
     }
 
-    fn apply(&self, stage: &mut Stage, t: f32) -> Result<()> {
+    /// Puts the scene into its state at a time.
+    pub fn apply(&self, stage: &mut Stage, t: f32) -> Result<()> {
         let film = self.film;
         let tracks = &film.tracks;
         let levels = self.levels(t);
