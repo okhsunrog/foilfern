@@ -27,6 +27,7 @@ use crate::routing_validation::{
 
 mod comparison;
 mod copper;
+mod detour;
 mod patch;
 mod placement;
 mod placement_repair;
@@ -43,6 +44,7 @@ pub use copper::{
     CopperEndpoint, CopperPlan, PlaneFill, PlannedPadFanout, PlannedPlacement, PlannedPlane,
     PlannedTrace,
 };
+pub use detour::{Detour, DetourReport, DetourRequest, Opening, OpeningReason};
 pub use patch::RoutingPatch;
 pub use placement::{
     PlacementComparison, PlacementJob, PlacementRequest, PlacementResults, PlacementSearchStatus,
@@ -101,8 +103,8 @@ pub struct RoutingCandidateInfo {
     /// Recomputed on the final, refilled copper, before freezing the patch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_path: Option<Box<crate::commands::ReturnPathReview>>,
-    /// Pour below the critical nets and pairs, if no return_path was asked
-    /// for.
+    /// Pour below the critical nets, pairs and USB data lines, if no
+    /// return_path was asked for.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub critical_return: Vec<CriticalReturn>,
     #[serde(flatten)]
@@ -148,6 +150,10 @@ pub enum RoutingCandidateDetails {
     PlaneStitch {
         stitch_request: Box<StitchPlaneIsland>,
         plane_stitch: PlaneStitch,
+    },
+    Detour {
+        detour_request: Box<DetourRequest>,
+        detours: Box<DetourReport>,
     },
 }
 
@@ -235,6 +241,10 @@ enum RoutingWork {
     },
     LocalVia(ConnectLocalVia),
     PlaneStitch(StitchPlaneIsland),
+    Detour {
+        request: DetourRequest,
+        base: Vec<Mutation>,
+    },
 }
 
 /// Date and path placeholders affect physical board text without necessarily
@@ -378,6 +388,7 @@ impl RoutingJob {
             RoutingWork::Copper { plan, .. } => Some(plan.board),
             RoutingWork::LocalVia(request) => Some(request.board),
             RoutingWork::PlaneStitch(request) => Some(request.board),
+            RoutingWork::Detour { request, .. } => Some(request.board),
         };
         let board = crate::commands::resolve_board(self.source.sandbox.project(), requested)?.id();
         let started = Instant::now();
@@ -461,6 +472,13 @@ impl RoutingJob {
                 RoutingCandidateDetails::PlaneStitch {
                     stitch_request: Box::new(request),
                     plane_stitch,
+                }
+            }
+            RoutingWork::Detour { request, base } => {
+                let detours = request.run(sandbox, base, &before, started)?;
+                RoutingCandidateDetails::Detour {
+                    detour_request: Box::new(request),
+                    detours: Box::new(detours),
                 }
             }
         };
@@ -589,18 +607,23 @@ impl RoutingSource {
             RoutingCandidateDetails::Staged { staged } => Some(&staged.request),
             RoutingCandidateDetails::Repair { repair } => Some(&repair.route),
             RoutingCandidateDetails::LocalVia { .. }
-            | RoutingCandidateDetails::PlaneStitch { .. } => None,
+            | RoutingCandidateDetails::PlaneStitch { .. }
+            | RoutingCandidateDetails::Detour { .. } => None,
+        };
+        let reference = match &details {
+            RoutingCandidateDetails::Detour { detour_request, .. } => {
+                Some(&detour_request.reference)
+            }
+            _ => request.and_then(|request| request.return_path.as_deref()),
         };
         let (return_path, critical_return) = {
             let p = sandbox.project();
             let b = crate::commands::resolve_board(p, Some(board))?;
-            match request.and_then(|request| request.return_path.as_deref()) {
+            match reference {
                 Some(target) => (Some(Box::new(target.review(p, b)?)), Vec::new()),
                 None => {
                     let default = Autoroute::default();
-                    let request = request.unwrap_or(&default);
-                    let mut critical = request.critical_net_ids(p, board)?;
-                    critical.extend(request.pair_preferences.iter().flat_map(|pair| pair.nets));
+                    let critical = request.unwrap_or(&default).critical_signals(p, board)?;
                     (None, critical_returns(p, b, &critical)?)
                 }
             }
@@ -704,6 +727,29 @@ impl RoutingService {
         request: StitchPlaneIsland,
     ) -> Result<RoutingJob, RoutingError> {
         self.prepare_work(editor, RoutingWork::PlaneStitch(request))
+    }
+
+    /// Captures a search for detours around the pour below critical nets.
+    pub fn prepare_detours(
+        &self,
+        editor: &ProjectEditor,
+        request: DetourRequest,
+    ) -> Result<RoutingJob, RoutingError> {
+        let base = match request.base_candidate {
+            Some(id) => {
+                let candidate = self.candidate(id)?;
+                self.check_source(editor.project(), candidate)?;
+                if candidate.info.board != request.board {
+                    return Err(crate::Error::InvalidArgument(
+                        "The base candidate belongs to a different board.".into(),
+                    )
+                    .into());
+                }
+                candidate.mutations.clone()
+            }
+            None => Vec::new(),
+        };
+        self.prepare_work(editor, RoutingWork::Detour { request, base })
     }
 
     /// Captures a checked connected edit for the same preview/apply path.
@@ -948,6 +994,7 @@ impl RoutingService {
             }
             RoutingCandidateDetails::Copper { .. } => "Add routed copper".into(),
             RoutingCandidateDetails::PlaneStitch { .. } => "Stitch copper plane island".into(),
+            RoutingCandidateDetails::Detour { .. } => "Reroute below critical nets".into(),
         };
         editor.execute_atomic(text, |tx| -> crate::Result<()> {
             let guard = crate::board_requirements::RoutingGuard::capture(

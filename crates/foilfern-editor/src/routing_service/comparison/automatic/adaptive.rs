@@ -13,6 +13,7 @@ use foilfern_core::types::{Layer, Length, Point, PositiveLength};
 use serde::Serialize;
 
 use super::{AutomaticRouting, Pours};
+use crate::commands::autoroute::usb_companion;
 use crate::commands::{
     Autoroute, NetRef, PadNeckDown, ReturnPathPreference, RoutingPairPreference, resolve_board,
 };
@@ -177,21 +178,6 @@ fn local_links(links: impl Iterator<Item = [TraceAnchor; 2]>) -> bool {
     true
 }
 
-/// Restrict inference to USB data pairs. Generic P/N, rail, LED and
-/// connector names are ambiguous. Keep the hierarchical prefix intact.
-fn companion(name: &str) -> Option<String> {
-    let upper = name.to_ascii_uppercase();
-    let leaf = upper.rsplit('/').next()?;
-    for (plus, minus) in [("D+", "D-"), ("DP", "DM"), ("D_P", "D_N")] {
-        if let Some(prefix) = leaf.strip_suffix(plus)
-            && ((prefix.is_empty() && plus == "D+") || prefix.starts_with("USB"))
-        {
-            return Some(format!("{}{minus}", upper.strip_suffix(plus)?));
-        }
-    }
-    None
-}
-
 pub(super) fn eligible(
     options: &AutomaticRouting,
     request: &Autoroute,
@@ -313,7 +299,7 @@ pub(super) fn configure(
     let mut pairs = Vec::new();
     let mut selected = BTreeSet::new();
     for (name, &a) in &names {
-        let Some(mate) = companion(name) else {
+        let Some(mate) = usb_companion(name) else {
             continue;
         };
         let Some(&b) = names.get(&mate) else { continue };
@@ -378,6 +364,7 @@ pub(super) fn configure(
                 .map_err(crate::Error::from)?,
             full_width: true,
             guide: Some(true),
+            weight: None,
         }));
     }
     request.negotiated = true;
@@ -422,20 +409,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn usb_detection_does_not_promote_supply_and_generic_pairs() {
-        for (name, expected) in [
-            ("D+", "D-"),
-            ("USB_DP", "USB_DM"),
-            ("/I/O/usb1_d+", "/I/O/USB1_D-"),
-            ("USBD_P", "USBD_N"),
-        ] {
-            assert_eq!(companion(name).as_deref(), Some(expected));
-        }
-        for name in ["D-", "DP", "LED+", "V+", "AUX_P", "/USB/CAN_P", "USB_VBUS+"] {
-            assert!(companion(name).is_none());
-        }
-    }
     #[test]
     fn pressure_is_geometric_and_rows_require_distinct_neighbors() {
         for vertical in [false, true] {

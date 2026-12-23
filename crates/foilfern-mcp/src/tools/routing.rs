@@ -26,11 +26,13 @@ use crate::outcome::ToolOutput;
 use crate::session::Session;
 use crate::units::PointMm;
 
+mod detour;
 mod diagnose_image;
 mod explicit_copper;
 pub(crate) mod placement;
 mod repair;
 pub(crate) mod repair_search;
+pub use detour::{RoutingDetourArgs, prepare_detour_job};
 pub use explicit_copper::{RoutingCopperArgs, prepare_copper_job};
 pub use placement::{RoutingPlacementArgs, finish_placement, prepare_placement, run_placement};
 
@@ -66,6 +68,9 @@ pub struct ReturnPathArgs {
     /// True guides the search, false only measures it. Automatic mode can
     /// compare both with unchanged dimensions when omitted.
     pub guide: Option<bool>,
+    /// Longest detour the search accepts to avoid an opening, as a multiple
+    /// of the opening's length (1–100, default 4).
+    pub weight: Option<u32>,
 }
 
 impl ReturnPathArgs {
@@ -119,6 +124,14 @@ impl ReturnPathArgs {
                 "Select at least one signal distinct from the reference net.",
             ));
         }
+        if self
+            .weight
+            .is_some_and(|weight| !(1..=100).contains(&weight))
+        {
+            return Err(ToolError::invalid(
+                "return_path.weight must be between 1 and 100.",
+            ));
+        }
         Ok(Box::new(foilfern_editor::commands::ReturnPathPreference {
             reference_net,
             signal_nets: signals,
@@ -129,6 +142,7 @@ impl ReturnPathArgs {
             )?,
             full_width: self.full_width,
             guide: self.guide,
+            weight: self.weight,
         }))
     }
 }
@@ -965,6 +979,13 @@ pub fn finish_comparison(session: &mut Session, trials: RoutingTrials) -> ToolRe
         }
     }
     if let Some(entry) = recommended {
+        if let Some(detours) = entry.detours.as_ref().filter(|d| !d.moved.is_empty()) {
+            output.summary = format!(
+                "{} The recommended candidate clears the pour below critical nets: {}.",
+                output.summary,
+                detour::describe(detours)
+            );
+        }
         if entry.after.unrouted > 0 {
             output = output.partial().warn(format!(
                 "Recommended candidate leaves open connections. {}",
@@ -998,7 +1019,7 @@ fn return_path_warning(nets: &[CriticalReturn]) -> Option<String> {
     let reference = &nets.first()?.reference_net;
     (!exposed.is_empty()).then(|| {
         format!(
-            "Interrupted return path: {}. Move the crossing copper or route again with return_path {{\"reference_net\":{reference:?},\"full_width\":true}}.",
+            "Interrupted return path: {}. routing_detour_prepare searches a detour for the crossing copper, also from a candidate. Or route again with return_path {{\"reference_net\":{reference:?},\"full_width\":true}}.",
             exposed.join("; ")
         )
     })
@@ -1064,6 +1085,9 @@ fn open_connection_summary(
 
 fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<ToolOutput> {
     let mut out = ToolOutput::new(summary, info)?;
+    if let RoutingCandidateDetails::Detour { detours, .. } = &info.details {
+        out.summary = format!("{summary} {}.", detour::describe(detours));
+    }
     if let Some(warning) = return_path_warning(&info.critical_return) {
         out = out.warn(warning);
     }
@@ -1660,6 +1684,9 @@ pub struct RoutingEditRouteArgs {
     /// Avoid the mounting face and through vias at these components, allowing buried traces.
     #[serde(default)]
     pub avoid_surface_courtyards: Vec<String>,
+    /// Keep the new traces from opening a reference pour below critical nets,
+    /// or critical nets from crossing its openings. Measured after refill.
+    pub return_path: Option<ReturnPathArgs>,
 }
 
 impl RoutingEditRouteArgs {
@@ -1692,6 +1719,10 @@ impl RoutingEditRouteArgs {
         command.avoid_plane_nets = net_refs(project, &self.avoid_plane_nets)?;
         command.avoid_courtyards = component_refs(project, &self.avoid_courtyards)?;
         command.avoid_surface_courtyards = component_refs(project, &self.avoid_surface_courtyards)?;
+        command.return_path = self
+            .return_path
+            .map(|args| args.resolve(project, board, &command))
+            .transpose()?;
         Ok(command)
     }
 }

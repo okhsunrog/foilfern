@@ -3,6 +3,7 @@
 
 mod common;
 mod design;
+mod detours;
 mod docs;
 mod docs_extract;
 mod embedded;

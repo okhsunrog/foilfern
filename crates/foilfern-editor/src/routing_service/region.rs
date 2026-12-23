@@ -382,6 +382,20 @@ impl Copper {
         matches!(self.geometry, Geometry::Via { .. })
     }
 
+    /// Length of a trace. Zero for a via.
+    pub(super) fn length_mm(&self) -> f64 {
+        self.trace()
+            .map_or(0., |(_, [from, to])| (to - from).length().to_mm())
+    }
+
+    /// Drill and size which a via sets itself instead of the board rules.
+    pub(super) fn own_via_size(&self) -> Option<(Option<PositiveLength>, Option<PositiveLength>)> {
+        match &self.geometry {
+            Geometry::Via { via, .. } => Some((via.drill_diameter(), via.size())),
+            Geometry::Trace { .. } => None,
+        }
+    }
+
     pub(super) fn trace(&self) -> Option<(&Trace, [Point; 2])> {
         match &self.geometry {
             Geometry::Trace { trace, endpoints } => Some((trace, *endpoints)),

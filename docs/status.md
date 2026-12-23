@@ -153,6 +153,15 @@ the next task merely because their last paragraph once said "next".
   move left off the board; `erc_run` and `design_review` report `clean`
   and the reason for a partial outcome; a path vertex on a pin names that
   pin; and the board guide no longer points at repository scripts.
+- **Detours below critical nets (2026-12-23, API 98):** Foilfern moves copper
+  which opens the ground pour below critical nets instead of only reporting
+  it. `routing_detour_prepare` returns a checked candidate, and automatic
+  comparisons do the same for their own copper. On the board of the seventh
+  run the 5 V jumper went below the USB connector in two seconds: USB D+ from
+  55 % to 91 %, D− from 93 % to 100 %, DRC 0. One crossing of 1.2 mm stays,
+  because pin 5 of the ESD chip lies between the two lines. Routed from
+  scratch, the same board has 91 % and 100 % after 6 seconds. USB pairs are
+  measured without being declared.
 - **Solder, metal and markings in 3D (2026-12-23, API 97):** the 3D view and
   the films show soldered parts. Each joint follows the lead of the part's own
   3D model, so a part beside its pads has none. Leads and terminals are metal

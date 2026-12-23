@@ -210,7 +210,7 @@ Since API 95 `docs_cache` is the datasheet cache shared by all workspaces, or
 `null` without one.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `96`, including undo history and named checkpoints across processes, ground stitching, return path warnings for critical nets, 3D model placement checks, library edits in the open project, board text and page note editing, page-wise datasheet recognition with a shared cache, whole-page schematic composition, thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `98`, including detours for copper below critical nets, chip markings, undo history and named checkpoints across processes, ground stitching, return path warnings for critical nets, 3D model placement checks, library edits in the open project, board text and page note editing, page-wise datasheet recognition with a shared cache, whole-page schematic composition, thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -2028,10 +2028,44 @@ Every candidate measures its critical nets on the finished copper, also when
 `return_path` was not requested (API 96). The reference is the net with the
 most pours. `critical_return` gives per net the share of its length over that
 pour, the nets whose traces open the pour and the middle of the longest
-opening. Below 80 % and with at least 1 mm open the tool warns, e.g.
-`Interrupted return path: USB_DP has GND under 55% of its length, opened by
-VBUS near (9.7, 11.9)`. DRC does not see this. The report does not rank or
-reject candidates.
+opening. USB data pairs are measured even if nothing declares them (API 98).
+Below 80 % with at least 1 mm open, or with 1.5 mm opened by other nets, the
+tool warns, e.g. `Interrupted return path: USB_DP has GND under 55% of its
+length, opened by VBUS near (9.7, 11.9)`. DRC does not see this. The report
+does not rank or reject candidates.
+
+`routing_detour_prepare` (API 98) moves the crossing copper out of the way.
+`{}` takes the critical nets of the board requirements and all USB data
+pairs over the net with the most pours. `signal_nets`, `reference_net` and
+`reference_layers` select others, `nets` and `layers` limit what may move and
+where to, `candidate` continues from a prepared routing candidate.
+
+For the branch with the longest openings it removes the connected traces on
+the pour's layer, and in further trials also the vias which exist only for
+them. The search then pays for each step below a critical net, so that it
+crosses at a right angle or takes a longer way. After refill and DRC the
+cheapest trial stays, with 1 mm of opening worth 10 mm of trace and a via worth
+2 mm. The next branch follows, up to eight. Width, via size and all other
+copper stay. The result is an ordinary candidate for `routing_preview` and
+`routing_apply`. On the Tendril board it moves the 5 V jumper below the USB
+connector in two seconds: USB D+ goes from 55 % to 91 % and D− to 100 %.
+
+`detours` has `before` and `after` for each critical net, `moved` with the
+open length, trace length and vias of the net before and after, and
+`remaining` with a `reason` for each opening which stays:
+
+- `best_route_crosses`: this net was routed again and still crosses here, for
+  example to reach a pin between the two lines of a pair.
+- `no_better_route`: every trial opened as much, cost more or failed a check.
+- `critical_net`, `fixed`: the copper is critical itself, protected by a board
+  requirement or not in `nets`.
+- `too_short`, `not_tried`: less than 0.2 mm, or the budget was used up.
+- `no_trace`: a pad, a hole or the edge of the pour, no trace or via.
+
+`routing_compare` with `automatic` does the same for the copper of its
+candidates after the comparison and reports it as `candidates[].detours`.
+Copper which was on the board before stays there. `"return_path":
+{"reference_net":"GND","guide":false}` turns this off.
 
 On `routing_prepare` or `routing_compare.options` specify the reference
 net and either signal names or critical nets and pair preferences.
@@ -2048,7 +2082,10 @@ under earlier signals. Automatic comparison with a second trial available
 tries an otherwise identical unguided control. When gaps remain, four
 slots allow a matched fallback. A fifth slot lets a short-first retry
 on the initial grid precede that fallback. Set `guide:true` to
-guide every trial or `guide:false` to measure only.
+guide every trial or `guide:false` to measure only. `weight` (1–100,
+default 4) is the longest detour the search takes around an opening, as a
+multiple of its length. Since API 98 `return_path` also works in the `route`
+of regional repairs, edits and explicit copper.
 
 The comparison entries and attempts report `return_path`. Preview
 and apply include its `summary`, `by_net`, up to 16 gap intervals

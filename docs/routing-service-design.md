@@ -367,6 +367,16 @@ the saved candidate's traces against fresh copper independently of these
 estimates. It also reports the closest reference through contact at each
 change of layer. The caller chooses the reference net.
 
+**Clear the pour afterwards.** Nets are routed one after the other, so a
+power trace can take the place below a critical net although a longer way is
+free. `routing_service/detour.rs` finds the foreign copper behind each opening
+and reroutes that branch alone, with the price of the guided search on the area
+below the critical nets. Four trials run side by side on snapshots: the traces
+alone or with the vias which exist only for them, each with two prices. A trial
+is accepted only after refill and DRC. `routing_detour_prepare` offers this for
+the board and `comparison/clear.rs` applies it to the chosen candidates of an
+automatic comparison. The earlier attempts and their ranking do not change.
+
 **Find the gap.** The caller selects signal nets and the reference net and
 layer. Start with straight trace segments on a signal layer next to the
 selected reference layer. Project each trace centerline onto the freshly

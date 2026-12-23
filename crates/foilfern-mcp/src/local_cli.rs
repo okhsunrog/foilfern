@@ -64,6 +64,7 @@ fn applied_by(tool: &str) -> Option<&'static str> {
         | "routing_region_prepare"
         | "routing_edit_prepare"
         | "routing_via_prepare"
+        | "routing_detour_prepare"
         | "routing_placement_compare"
         | "plane_stitch_prepare" => Some("routing_apply"),
         _ => None,

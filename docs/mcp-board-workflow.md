@@ -323,6 +323,14 @@ have separate `gap_offset` and `gap_limit` fields inside `reference`.
 Length totals cover the full lists. Keep using the candidate's DRC and
 connectivity checks when deciding whether to apply.
 
+If traces of another net open the pour below a critical net, call
+`routing_detour_prepare` with `{}`. It searches a way around the critical
+nets for them, for example below a connector body, and returns a checked
+candidate with the coverage before and after. A crossing which stays has a
+reason in `detours.remaining`. A pin between the two lines of a pair cannot
+be reached on two layers without one short crossing. Mention it in the report
+instead of moving it from one line to the other.
+
 Use `trace_path_measure` to compare the explicit routed path between two
 same-net pads without collecting trace segments manually:
 

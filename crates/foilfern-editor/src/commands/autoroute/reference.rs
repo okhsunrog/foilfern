@@ -14,6 +14,9 @@ use super::polygon_points;
 use crate::commands::resolve;
 use crate::error::{Error, Result};
 
+mod cutters;
+pub(crate) use cutters::{Cutters, longest_center};
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReturnPathPreference {
     pub reference_net: NetSignalId,
@@ -23,6 +26,9 @@ pub struct ReturnPathPreference {
     pub full_width: bool,
     /// None enables a comparison against the same settings without the hint.
     pub guide: Option<bool>,
+    /// Detour in units of an opening which the search accepts to avoid it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -36,6 +42,16 @@ pub struct ReturnPathSummary {
     pub changes_without_common_plane: usize,
     pub distant_changes: usize,
     pub penalty_nm: u64,
+}
+
+impl ReturnPathSummary {
+    /// Share of the length with the pour below, from 0 to 1.
+    pub(crate) fn covered(&self) -> f64 {
+        if self.total_nm == 0 {
+            return 1.;
+        }
+        1. - self.uncovered_nm as f64 / self.total_nm as f64
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -53,12 +69,23 @@ pub struct ReturnPathReview {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ReturnGap {
-    net: String,
+    pub(crate) net: String,
+    #[serde(skip)]
+    pub(crate) net_id: NetSignalId,
+    #[serde(skip)]
+    half_width_mm: f64,
     trace: Uuid,
     layer: Layer,
     reference: Option<Layer>,
     from: Point,
     to: Point,
+}
+
+impl ReturnGap {
+    pub(crate) fn length_mm(&self) -> f64 {
+        let (from, to) = (self.from.to_mm(), self.to.to_mm());
+        libm::hypot(to.0 - from.0, to.1 - from.1)
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -135,13 +162,62 @@ impl ReturnPathPreference {
             planes,
             contacts: self.contacts(p, b)?,
             contact_radius: self.contact_radius,
+            weight: self.weight.unwrap_or(ReturnPath::DEFAULT_WEIGHT),
         })
+    }
+
+    /// The full width of some signals over the net with the most pours, a
+    /// ground net if several have the same number. A board without pours has
+    /// no reference.
+    pub fn of_board(
+        p: &Project,
+        b: &Board,
+        signals: &BTreeSet<NetSignalId>,
+    ) -> Result<Option<Self>> {
+        let mut pours: BTreeMap<NetSignalId, BTreeSet<Layer>> = BTreeMap::new();
+        for plane in b.planes().values() {
+            if let Some(net) = plane.net() {
+                pours.entry(net).or_default().insert(plane.layer());
+            }
+        }
+        let ground = |net: NetSignalId| {
+            resolve::net_name(p, Some(net))
+                .to_ascii_uppercase()
+                .contains("GND")
+        };
+        let Some((reference_net, reference_layers)) = pours
+            .into_iter()
+            .max_by_key(|(net, layers)| (layers.len(), ground(*net)))
+        else {
+            return Ok(None);
+        };
+        let mut signal_nets = signals.clone();
+        signal_nets.remove(&reference_net);
+        if signal_nets.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            reference_net,
+            reference_layers,
+            signal_nets,
+            contact_radius: PositiveLength::new(Length::new(1_500_000))?,
+            full_width: true,
+            guide: Some(false),
+            weight: None,
+        }))
+    }
+
+    /// The measurement for a report, with a limited number of samples.
+    pub(crate) fn review(&self, p: &Project, b: &Board) -> Result<ReturnPathReview> {
+        let mut review = self.measure(p, b)?;
+        review.gaps.truncate(SAMPLE_LIMIT);
+        Ok(review)
     }
 
     /// Recompute after the routing trial and all refill passes. Score a
     /// trace only once, using the better single adjacent reference for its
     /// whole length. A layer with no adjacent reference is fully exposed.
-    pub(crate) fn review(&self, p: &Project, b: &Board) -> Result<ReturnPathReview> {
+    pub(crate) fn measure(&self, p: &Project, b: &Board) -> Result<ReturnPathReview> {
         let mut order: Vec<_> = b.copper_layers().into_iter().collect();
         order.sort_by_key(|l| l.copper_number());
         let adjacent = |layer| {
@@ -240,11 +316,11 @@ impl ReturnPathPreference {
                     (length, length)
                 };
                 output.gap_count += gap_list.len();
-                for (reference, from, to) in
-                    gap_list.into_iter().take(SAMPLE_LIMIT - output.gaps.len())
-                {
+                for (reference, from, to) in gap_list {
                     output.gaps.push(ReturnGap {
                         net: name.clone(),
+                        net_id: net,
+                        half_width_mm: trace.width().to_mm() / 2.,
                         layer,
                         trace: trace.uuid(),
                         reference,
@@ -320,9 +396,11 @@ pub struct CriticalReturn {
 }
 
 impl CriticalReturn {
-    /// Worth a warning. Pads and escapes always expose some length.
+    /// Worth a warning. Pads and escapes always expose some length, and one
+    /// short crossing of another net is often unavoidable on two layers.
     pub fn is_exposed(&self) -> bool {
-        self.covered_percent < 80. && self.uncovered_mm >= 1.
+        (self.covered_percent < 80. && self.uncovered_mm >= 1.)
+            || (!self.opened_by.is_empty() && self.uncovered_mm >= 1.5)
     }
 }
 
@@ -343,113 +421,51 @@ impl std::fmt::Display for CriticalReturn {
     }
 }
 
-fn distance_mm(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let length = dx * dx + dy * dy;
-    let t = if length > 0. {
-        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length).clamp(0., 1.)
-    } else {
-        0.
-    };
-    libm::hypot(p.0 - a.0 - t * dx, p.1 - a.1 - t * dy)
-}
-
 /// Measures critical nets on the finished copper, whether or not the search
-/// was asked to care. The reference is the net with the most pours; a board
-/// without pours has none.
+/// was asked to care.
 pub(crate) fn critical_returns(
     p: &Project,
     b: &Board,
     critical: &BTreeSet<NetSignalId>,
 ) -> Result<Vec<CriticalReturn>> {
-    let mut pours: BTreeMap<NetSignalId, BTreeSet<Layer>> = BTreeMap::new();
-    for plane in b.planes().values() {
-        if let Some(net) = plane.net() {
-            pours.entry(net).or_default().insert(plane.layer());
+    match ReturnPathPreference::of_board(p, b, critical)? {
+        Some(target) => {
+            let review = target.measure(p, b)?;
+            review.critical(p, &Cutters::collect(&target, p, b)?)
         }
+        None => Ok(Vec::new()),
     }
-    let ground = |net: NetSignalId| {
-        resolve::net_name(p, Some(net))
-            .to_ascii_uppercase()
-            .contains("GND")
-    };
-    let Some((reference_net, reference_layers)) = pours
-        .into_iter()
-        .max_by_key(|(net, layers)| (layers.len(), ground(*net)))
-    else {
-        return Ok(Vec::new());
-    };
-    let mut signal_nets = critical.clone();
-    signal_nets.remove(&reference_net);
-    if signal_nets.is_empty() {
-        return Ok(Vec::new());
-    }
-    let review = ReturnPathPreference {
-        reference_net,
-        reference_layers,
-        signal_nets,
-        contact_radius: PositiveLength::new(Length::new(1_500_000))?,
-        full_width: true,
-        guide: Some(false),
-    }
-    .review(p, b)?;
-    // Foreign traces with room for their clearance and half a signal trace.
-    let mut others = Vec::new();
-    for segment in b.net_segments().values() {
-        if segment.net() == Some(reference_net) {
-            continue;
-        }
-        let name = resolve::net_name(p, segment.net());
-        for trace in segment.traces().values() {
-            let at = |anchor| b.anchor_position(segment, anchor, p.library(), p.circuit());
-            if let (Some(from), Some(to)) = (at(trace.p1()), at(trace.p2())) {
-                others.push((
-                    name.clone(),
-                    trace.layer(),
-                    from.to_mm(),
-                    to.to_mm(),
-                    trace.width().to_mm() / 2. + 0.45,
-                ));
+}
+
+impl ReturnPathReview {
+    /// The share of each net over the pour and the nets which open it.
+    pub(crate) fn critical(&self, p: &Project, cutters: &Cutters) -> Result<Vec<CriticalReturn>> {
+        let round = |value: f64, digits: f64| (value * digits).round() / digits;
+        let mut out = Vec::new();
+        for (net, summary) in &self.by_net {
+            if summary.total_nm == 0 {
+                continue;
             }
+            let gaps = || self.gaps.iter().filter(|gap| gap.net == *net);
+            let opened_by: BTreeSet<_> = gaps()
+                .flat_map(|gap| cutters.behind(gap))
+                .map(|cutter| cutter.net)
+                .collect();
+            out.push(CriticalReturn {
+                net: net.clone(),
+                reference_net: self.reference_net.clone(),
+                covered_percent: round(summary.covered() * 100., 10.),
+                uncovered_mm: round(summary.uncovered_nm as f64 / 1e6, 1000.),
+                opened_by: opened_by
+                    .into_iter()
+                    .map(|net| resolve::net_name(p, net))
+                    .collect(),
+                at_mm: longest_center(gaps()).map(|at| {
+                    let (x, y) = at.to_mm();
+                    (round(x, 1000.), round(y, 1000.))
+                }),
+            });
         }
+        Ok(out)
     }
-    let round = |value: f64, digits: f64| (value * digits).round() / digits;
-    let mut out = Vec::new();
-    for (net, summary) in &review.by_net {
-        if summary.total_nm == 0 {
-            continue;
-        }
-        let mut opened_by = BTreeSet::new();
-        let mut longest: Option<(f64, (f64, f64))> = None;
-        for gap in review.gaps.iter().filter(|gap| gap.net == *net) {
-            let (from, to) = (gap.from.to_mm(), gap.to.to_mm());
-            let length = libm::hypot(to.0 - from.0, to.1 - from.1);
-            if longest.is_none_or(|(known, _)| length > known) {
-                longest = Some((length, ((from.0 + to.0) / 2., (from.1 + to.1) / 2.)));
-            }
-            let steps = (length / 0.2).ceil().max(1.) as usize;
-            for (name, layer, a, b, reach) in &others {
-                if Some(*layer) == gap.reference
-                    && name != net
-                    && (0..=steps).any(|i| {
-                        let t = i as f64 / steps as f64;
-                        let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
-                        distance_mm(at, *a, *b) <= *reach
-                    })
-                {
-                    opened_by.insert(name.clone());
-                }
-            }
-        }
-        let share = 1. - summary.uncovered_nm as f64 / summary.total_nm as f64;
-        out.push(CriticalReturn {
-            net: net.clone(),
-            reference_net: review.reference_net.clone(),
-            covered_percent: round(share * 100., 10.),
-            uncovered_mm: round(summary.uncovered_nm as f64 / 1e6, 1000.),
-            opened_by: opened_by.into_iter().collect(),
-            at_mm: longest.map(|(_, (x, y))| (round(x, 1000.), round(y, 1000.))),
-        });
-    }
-    Ok(out)
 }

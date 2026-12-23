@@ -1535,6 +1535,17 @@ impl FoilfernMcp {
     }
 
     #[tool(
+        description = "Search detours for traces of other nets which open the ground pour below critical nets such as USB. DRC does not see these openings. Takes the crossing traces out, routes them again around the critical nets, refills and checks. Reports the covered share before and after, what moved and which crossings stay. Use {} for the defaults, then routing_preview and routing_apply."
+    )]
+    async fn routing_detour_prepare(
+        &self,
+        Parameters(args): Parameters<crate::tools::routing::RoutingDetourArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.prepare_routing_candidate(move |s| crate::tools::routing::prepare_detour_job(s, args))
+            .await
+    }
+
+    #[tool(
         description = "Prepare checked via, junction, or trace path edits and optionally try builtin routing of selected nets on the edited board. Use routing_preview then routing_apply. Positions and dimensions are in millimeters."
     )]
     async fn routing_edit_prepare(

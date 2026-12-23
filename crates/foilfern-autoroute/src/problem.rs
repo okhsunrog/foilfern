@@ -390,6 +390,13 @@ pub struct ReturnPath {
     pub planes: BTreeMap<Layer, ReferencePlane>,
     pub contacts: Vec<Point>,
     pub contact_radius: PositiveLength,
+    /// Cost of an opening as a multiple of its length. The search takes a
+    /// detour up to this much longer to avoid the opening.
+    pub weight: u32,
+}
+
+impl ReturnPath {
+    pub const DEFAULT_WEIGHT: u32 = 4;
 }
 
 /// The complete description of a routing task.

@@ -5,7 +5,7 @@
 use super::{Core, Grid, P, Run};
 use crate::grid::FREE;
 use crate::search::STEP;
-use crate::{NetId, RoutingProblem};
+use crate::{Connection, NetId, RoutingProblem};
 use std::collections::BTreeSet;
 
 struct Plane {
@@ -35,8 +35,12 @@ pub(crate) struct Guide {
     contacts: Vec<u32>,
     via_radius: f64,
     signal_radius: f64,
+    /// Half of the widest trace which can cut below a signal.
+    cutter_radius: f64,
     reach: i64,
     via_cost: u32,
+    /// Extra cost of one grid step over an opening or below a signal.
+    void_cost: u32,
     grid: Grid,
 }
 
@@ -101,6 +105,18 @@ impl Guide {
             .max()
             .unwrap_or_default() as f64
             / 2.;
+        let cutter_radius = problem
+            .connections
+            .iter()
+            .filter_map(|c| match c {
+                Connection::Terminals(from, _) => problem.terminals.get(from.0).map(|t| t.net),
+                Connection::Net(net) => Some(*net),
+            })
+            .filter(|n| *n != target.reference_net && !target.signal_nets.contains(n))
+            .map(|n| problem.rules.trace_width_of(&n).to_nm())
+            .max()
+            .unwrap_or_default() as f64
+            / 2.;
         let margin_cells = (signal_radius / grid.pitch as f64).ceil() as u32;
         let mut via_fixed = vec![FREE; cells];
         let fixed: Vec<_> = problem
@@ -158,7 +174,7 @@ impl Guide {
                 });
                 if adjacent {
                     let margin = h + plane.clearance.to_nm().max(*clearance) as f64;
-                    grid.rasterize(&mut mask, segment, margin, 1);
+                    grid.rasterize(&mut mask, segment, margin + cutter_radius, 1);
                     grid.rasterize(&mut via_fixed, segment, margin + via_radius, 1);
                 }
             }
@@ -192,8 +208,10 @@ impl Guide {
             contacts: mask,
             via_radius,
             signal_radius,
+            cutter_radius,
             reach,
             via_cost,
+            void_cost: target.weight.saturating_mul(STEP),
             grid,
         })
     }
@@ -234,8 +252,12 @@ impl Guide {
                     for &id in &self.adjacent[run.layer] {
                         let plane = &mut self.planes[id];
                         let margin = plane.clearance.max(clearance) as f64;
-                        self.grid
-                            .rasterize(&mut plane.protected, &shape, h + margin, 1);
+                        self.grid.rasterize(
+                            &mut plane.protected,
+                            &shape,
+                            h + margin + self.cutter_radius,
+                            1,
+                        );
                         self.grid.rasterize(
                             &mut self.via_protected,
                             &shape,
@@ -305,7 +327,7 @@ impl Cost<'_> {
                 || !g.adjacent[layer]
                     .iter()
                     .any(|&id| g.planes[id].support[cell] && g.planes[id].cuts[cell] == FREE));
-        if crosses || over_void { 4 * STEP } else { 0 }
+        if crosses || over_void { g.void_cost } else { 0 }
     }
 
     pub(crate) fn transition(self, source: usize, dest: usize, cell: usize) -> u32 {
@@ -434,6 +456,7 @@ mod tests {
             .into(),
             contacts: vec![pt(4, 4)],
             contact_radius: PositiveLength::new(Length::new(1_500_000)).unwrap(),
+            weight: ReturnPath::DEFAULT_WEIGHT,
         });
         (p, net)
     }
@@ -521,6 +544,52 @@ mod tests {
         let cost = g.cost(other).unwrap();
         assert!(cost.trace(0, grid.cell_at(pt(5, 5).into()).unwrap()) > 0);
         assert_eq!(cost.trace(0, grid.cell_at(pt(5, 8).into()).unwrap()), 0);
+    }
+
+    #[test]
+    fn a_wide_trace_keeps_its_own_half_width_away_from_a_fixed_signal() {
+        let (mut p, signal) = example();
+        p.add_obstacle(crate::Obstacle::copper(
+            Shape::Segment {
+                start: pt(3, 5),
+                end: pt(7, 5),
+                width: p.rules.trace_width,
+            },
+            LayerScope::single(Layer::TOP_COPPER),
+            Some(signal),
+        ));
+        p.return_path.as_mut().unwrap().weight = 7;
+        let grid = Grid::new(pt(0, 0).into(), pt(20, 18).into(), 100_000);
+        let power = Uuid::new_random();
+        let at = |guide: &Guide, y: i64| {
+            let point = Point::from_nm(5_000_000, y / grid.pitch * grid.pitch);
+            let cell = grid.cell_at(point.into()).unwrap();
+            guide.cost(power).unwrap().trace(0, cell)
+        };
+        // The pour starts 0.2 mm beside the trace.
+        let edge = 5_000_000 + p.rules.trace_width.to_nm() / 2 + 200_000;
+        let narrow = Guide::new(&p, grid, &[1]).unwrap();
+        assert_eq!(at(&narrow, 5_000_000), 7 * STEP);
+        assert_eq!(at(&narrow, edge + 300_000), 0);
+        let ends = [pt(2, 15), pt(18, 15)].map(|position| {
+            p.add_terminal(Terminal {
+                position,
+                net: power,
+                layers: LayerScope::single(Layer::BOT_COPPER),
+                shape: Shape::Circle {
+                    center: position,
+                    diameter: p.rules.trace_width,
+                },
+                clearance: None,
+            })
+        });
+        p.connect(ends[0], ends[1]);
+        p.rules
+            .net_trace_widths
+            .insert(power, PositiveLength::new(Length::new(1_000_000)).unwrap());
+        let wide = Guide::new(&p, grid, &[1]).unwrap();
+        assert_eq!(at(&wide, edge + 300_000), 7 * STEP);
+        assert_eq!(at(&wide, edge + 700_000), 0);
     }
 
     #[test]

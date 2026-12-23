@@ -518,6 +518,10 @@ impl Search {
         self.started.elapsed() < self.options.max_time
     }
 
+    pub(super) fn deadline(&self) -> Instant {
+        self.started + self.options.max_time
+    }
+
     pub(super) fn initial_plane_nets(
         &self,
         board: &Board,
@@ -1167,6 +1171,7 @@ mod tests {
                 contact_radius: PositiveLength::new(Length::new(1_000_000)).unwrap(),
                 full_width: true,
                 guide: None,
+                weight: None,
             })),
             ..Default::default()
         };

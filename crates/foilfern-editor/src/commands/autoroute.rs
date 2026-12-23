@@ -50,16 +50,19 @@ use crate::editor::{Command, Transaction};
 use crate::error::{Error, Result};
 use foilfern_core::project::board_requirements::{Check, Requirements, Severity};
 
+mod critical;
+pub use critical::critical_signals;
+pub(crate) use critical::usb_companion;
 mod diagonal;
 mod hints;
 pub(crate) use hints::hints as placement_hints;
 pub use hints::{PlacementRole, RoutingPlacementHint};
 mod reference;
-pub(crate) use reference::critical_returns;
 pub use reference::{
     CriticalReturn, ReturnGap, ReturnPathPreference, ReturnPathReview, ReturnPathSummary,
     ReturnTransition,
 };
+pub(crate) use reference::{Cutters, critical_returns, longest_center};
 mod rules;
 pub use rules::RuleAdjustment;
 mod taps;

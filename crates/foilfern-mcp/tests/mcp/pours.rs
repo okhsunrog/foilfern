@@ -1,6 +1,8 @@
 //! What agents had to find by hand in earlier runs: stitching vias, breaks in
 //! the return path, and the parts behind a refused change.
 
+use std::path::Path;
+
 use foilfern_mcp::Session;
 use foilfern_mcp::tools::{board_edit, design, routing, schematic_edit};
 use serde_json::{Value, json};
@@ -15,14 +17,14 @@ fn pour(session: &mut Session, net: &str, layer: &str) {
     .unwrap();
 }
 
-fn copper(session: &mut Session, plan: Value) -> Value {
+pub(crate) fn copper(session: &mut Session, plan: Value) -> Value {
     let job = routing::prepare_copper_job(session, args(plan)).unwrap();
     routing::finish_prepare(session, routing::run_job(job).unwrap())
         .unwrap()
         .result
 }
 
-fn apply(session: &mut Session, candidate: &Value) {
+pub(crate) fn apply(session: &mut Session, candidate: &Value) {
     routing::routing_apply(session, args(json!({"candidate":candidate["candidate"]}))).unwrap();
 }
 
@@ -89,10 +91,9 @@ fn stitching_spreads_vias_over_the_common_pour_as_one_step() {
     }
 }
 
-#[test]
-fn a_cut_below_a_critical_net_is_reported_without_a_request() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut session = board_session(temp.path());
+/// A pour of B on the bottom and the nets A and C still to be routed.
+pub(crate) fn session_with_a_pour(dir: &Path) -> Session {
+    let mut session = board_session(dir);
     for (name, x) in [("R3", 5), ("R4", 15)] {
         schematic_edit::component_add(
             &mut session,
@@ -124,6 +125,25 @@ fn a_cut_below_a_critical_net_is_reported_without_a_request() {
     )
     .unwrap();
     pour(&mut session, "B", "bottom");
+    session
+}
+
+/// C runs on the bottom for 7 mm right below the way of A.
+pub(crate) fn cut_below_a() -> Value {
+    json!({"vias":[
+        {"label":"in","net":"C","position":{"x":6.5,"y":7}},
+        {"label":"out","net":"C","position":{"x":13.5,"y":7}}],
+    "traces":[
+        {"from":"R3.2","to":{"via":"in"},"layer":"top","width":0.3},
+        {"from":{"via":"out"},"to":"R4.2","layer":"top","width":0.3},
+        {"from":{"via":"in"},"to":{"via":"out"},"layer":"bottom","width":0.3,
+        "points":[{"x":6.5,"y":9.025},{"x":13.5,"y":9.025}]}]})
+}
+
+#[test]
+fn a_cut_below_a_critical_net_is_reported_without_a_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = session_with_a_pour(temp.path());
     let route = |session: &mut Session| {
         routing::routing_prepare(
             session,
@@ -138,18 +158,7 @@ fn a_cut_below_a_critical_net_is_reported_without_a_request() {
         "{:?}",
         open.warnings
     );
-    // C runs on the bottom for 7 mm right below the way of A.
-    let candidate = copper(
-        &mut session,
-        json!({"vias":[
-            {"label":"in","net":"C","position":{"x":6.5,"y":7}},
-            {"label":"out","net":"C","position":{"x":13.5,"y":7}}],
-        "traces":[
-            {"from":"R3.2","to":{"via":"in"},"layer":"top","width":0.3},
-            {"from":{"via":"out"},"to":"R4.2","layer":"top","width":0.3},
-            {"from":{"via":"in"},"to":{"via":"out"},"layer":"bottom","width":0.3,
-            "points":[{"x":6.5,"y":9.025},{"x":13.5,"y":9.025}]}]}),
-    );
+    let candidate = copper(&mut session, cut_below_a());
     assert_eq!(candidate["validation"]["acceptable"], true, "{candidate}");
     apply(&mut session, &candidate);
     let cut = route(&mut session);

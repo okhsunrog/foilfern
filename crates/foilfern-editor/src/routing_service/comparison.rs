@@ -5,6 +5,7 @@ use std::time::Instant;
 
 mod alignment;
 mod automatic;
+mod clear;
 mod finish;
 mod relief;
 pub use automatic::AutomaticRouting;
@@ -16,7 +17,8 @@ use foilfern_core::types::{Length, Uuid};
 use serde::Serialize;
 
 use super::{
-    RoutingCandidate, RoutingCandidateDetails, RoutingError, RoutingService, RoutingSource,
+    DetourReport, RoutingCandidate, RoutingCandidateDetails, RoutingError, RoutingService,
+    RoutingSource,
 };
 use crate::commands::{Autoroute, RoutingOrder, RoutingPairResult, resolve_board};
 use crate::routing_validation::RoutingCheckSummary;
@@ -153,6 +155,10 @@ pub struct ComparisonEntry {
     /// It does not change the ranking.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub critical_return: Vec<crate::commands::CriticalReturn>,
+    /// Copper of this candidate moved out from below the critical nets after
+    /// the comparison. All other numbers here include it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detours: Option<DetourReport>,
     /// Nets still open after the final plane fill, with sampled connections.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub open_connections: Vec<crate::routing_validation::RoutingRegression>,
@@ -523,6 +529,7 @@ impl RoutingComparisonJob {
                 candidate: info.candidate,
                 return_path: info.return_path.as_ref().map(|r| r.summary.clone()),
                 critical_return: info.critical_return.clone(),
+                detours: None,
                 pair_results: match &info.details {
                     RoutingCandidateDetails::Builtin { routing, .. } => {
                         routing.pair_results.clone()
@@ -581,6 +588,22 @@ impl RoutingComparisonJob {
         }
         if automatic.is_some() && keep > 1 {
             select_tradeoffs(&mut candidates, keep);
+        }
+        if let Some(search) = &automatic {
+            candidates = candidates
+                .into_iter()
+                .map(|(candidate, entry)| {
+                    clear::below_critical_nets(
+                        search,
+                        &self.source,
+                        &before,
+                        &critical,
+                        &self.trace_preferences,
+                        candidate,
+                        entry,
+                    )
+                })
+                .collect::<Result<_, _>>()?;
         }
         Ok(RoutingTrials {
             automatic: automatic.map(Search::report),

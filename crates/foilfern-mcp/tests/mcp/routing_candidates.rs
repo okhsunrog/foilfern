@@ -4471,7 +4471,7 @@ fn placement_comparison_rejects_scope_and_stale_publication() {
     );
 }
 
-fn automatic_comparison(session: &mut Session, params: Value) -> Value {
+pub(crate) fn automatic_comparison(session: &mut Session, params: Value) -> Value {
     let job = routing::prepare_comparison_job(session, args(params)).unwrap();
     let trials = routing::run_comparison_job(job).unwrap();
     routing::finish_comparison(session, trials).unwrap().result
