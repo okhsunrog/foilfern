@@ -8,6 +8,7 @@ mod master;
 mod overlay;
 mod paint;
 mod props;
+mod render;
 mod score;
 mod script;
 mod shapes;
@@ -19,13 +20,8 @@ mod titles;
 mod tracks;
 mod xray;
 
-use std::collections::VecDeque;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread::{self, ScopedJoinHandle};
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -35,6 +31,7 @@ use tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform};
 use film::Film;
 use master::master;
 use paint::Painter;
+use render::{Cut, render};
 use script::{Action, Script};
 use stage::Stage;
 
@@ -196,103 +193,6 @@ fn board(film: &Film, out: &Path, per_scene: usize) -> Result<()> {
         .with_context(|| out.display().to_string())
 }
 
-/// Pictures which get their texts at the same time.
-const PARALLEL: usize = 6;
-
-fn render(film: &Film, out: &Path, size: u32, fps: u32, from: f32, to: f32) -> Result<()> {
-    let (w, h) = film.script.format.size(size);
-    let mut stage = Stage::new(w, h)?;
-    let painter = Painter::new(film, &mut stage)?;
-    let sound = out.with_extension("sound.wav");
-    let mut encoder = Command::new("ffmpeg");
-    encoder
-        .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt"])
-        .args(["rgba", "-s", &format!("{w}x{h}"), "-r", &fps.to_string()])
-        .args(["-i", "-"]);
-    if film.script.audio.is_some() {
-        master(film, &sound, from, to, None)?;
-        encoder
-            .arg("-i")
-            .arg(&sound)
-            .args(["-c:a", "aac", "-b:a", "256k"]);
-    }
-    let mut encoder = encoder
-        .args(["-c:v", "libx264", "-preset", "medium", "-crf", "17"])
-        .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
-        .arg(out)
-        .stdin(Stdio::piped())
-        .spawn()
-        .context("ffmpeg, which has to be on PATH")?;
-    let mut pipe = encoder.stdin.take().context("ffmpeg input")?;
-    let count = ((to - from) * fps as f32).max(1.) as u32;
-    let start = Instant::now();
-    let (mut scene, mut gpu, mut output) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
-    let time = |i: u32| from + i as f32 / fps as f32;
-    // The GPU draws the next picture while the texts go onto the last ones.
-    let painter = &painter;
-    thread::scope(|scope| -> Result<()> {
-        let mut open: VecDeque<ScopedJoinHandle<'_, Result<Vec<u8>>>> = VecDeque::new();
-        let mut write = |picture: ScopedJoinHandle<'_, Result<Vec<u8>>>| -> Result<()> {
-            let Ok(picture) = picture.join() else {
-                bail!("drawing the texts failed");
-            };
-            Ok(pipe.write_all(&picture?)?)
-        };
-        let (mut sent, mut done) = (0, 0);
-        while done < count {
-            let clock = Instant::now();
-            if sent < count {
-                painter.apply(&mut stage, time(sent))?;
-            }
-            let applied = Instant::now();
-            scene += applied - clock;
-            let mut ready = if sent < count {
-                stage.send()?;
-                sent += 1;
-                stage.take()
-            } else {
-                stage.finish()?
-            };
-            gpu += applied.elapsed();
-            while let Some(frame) = ready {
-                let t = time(done);
-                open.push_back(scope.spawn(move || painter.finish(frame, t)));
-                done += 1;
-                if done % 100 == 0 {
-                    eprintln!(
-                        "{done}/{count} frames, {:.0} s",
-                        start.elapsed().as_secs_f32()
-                    );
-                }
-                ready = stage.take();
-            }
-            let clock = Instant::now();
-            while open.len() > PARALLEL
-                && let Some(picture) = open.pop_front()
-            {
-                write(picture)?;
-            }
-            output += clock.elapsed();
-        }
-        open.into_iter().try_for_each(write)
-    })?;
-    drop(pipe);
-    if !encoder.wait()?.success() {
-        bail!("ffmpeg failed");
-    }
-    if film.script.audio.is_some() {
-        fs::remove_file(&sound)?;
-    }
-    eprintln!(
-        "{count} frames in {:.0} s: {:.0} s for the scenes, {:.0} s for the GPU, {:.0} s waiting for texts and encoder",
-        start.elapsed().as_secs_f32(),
-        scene.as_secs_f32(),
-        gpu.as_secs_f32(),
-        output.as_secs_f32()
-    );
-    Ok(())
-}
-
 /// Makes the directories the results go to, before any work is done.
 fn prepare(task: &Task) -> Result<()> {
     let (dir, file) = match task {
@@ -352,14 +252,13 @@ fn main() -> Result<()> {
             let film = load(&script)?;
             let (small, few) = if draft { (360, 12) } else { (1080, 30) };
             let to = to.unwrap_or(film.duration()).min(film.duration());
-            render(
-                &film,
-                &out,
-                size.unwrap_or(small),
-                fps.unwrap_or(few),
+            let cut = Cut {
+                size: size.unwrap_or(small),
+                fps: fps.unwrap_or(few),
                 from,
                 to,
-            )?;
+            };
+            render(&film, &out, cut)?;
         }
     }
     Ok(())
