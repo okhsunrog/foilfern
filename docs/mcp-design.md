@@ -210,7 +210,7 @@ Since API 95 `docs_cache` is the datasheet cache shared by all workspaces, or
 `null` without one.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `98`, including detours for copper below critical nets, chip markings, undo history and named checkpoints across processes, ground stitching, return path warnings for critical nets, 3D model placement checks, library edits in the open project, board text and page note editing, page-wise datasheet recognition with a shared cache, whole-page schematic composition, thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `99`, including pins shut in by a line through their part, detours for copper below critical nets, chip markings, undo history and named checkpoints across processes, ground stitching, return path warnings for critical nets, 3D model placement checks, library edits in the open project, board text and page note editing, page-wise datasheet recognition with a shared cache, whole-page schematic composition, thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -2061,6 +2061,12 @@ open length, trace length and vias of the net before and after, and
   requirement or not in `nets`.
 - `too_short`, `not_tried`: less than 0.2 mm, or the budget was used up.
 - `no_trace`: a pad, a hole or the edge of the pour, no trace or via.
+
+`enclosed` (API 99) lists pins of the crossing net at parts where the critical
+net runs from pin to pin, e.g. `{"pin":"U2.5","joined":["U2.3","U2.4"]}`. The
+copper cannot tell whether the part joins these pins inside, so the summary
+sends the agent to the datasheet and names the way out: two net names, no trace
+below the part, and the supply between its pins.
 
 `routing_compare` with `automatic` does the same for the copper of its
 candidates after the comparison and reports it as `candidates[].detours`.

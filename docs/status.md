@@ -159,9 +159,11 @@ the next task merely because their last paragraph once said "next".
   comparisons do the same for their own copper. On the board of the seventh
   run the 5 V jumper went below the USB connector in two seconds: USB D+ from
   55 % to 91 %, D− from 93 % to 100 %, DRC 0. One crossing of 1.2 mm stays to
-  pin 5 of the ESD chip, which lies between the two lines. A way around the
-  ends of the lines exists with 100 % for both, but it is 19 mm long and its
-  slot separates the lines from the ground pins of the MCU. Routed from
+  pin 5 of the ESD chip, which lies between the two lines. It came from the
+  schematic: the same net name on both sides of the chip asks for traces below
+  it, although the chip joins its pins inside. With `USB_CONN_DP` and `USB_DP`
+  as two nets, pin 5 is free, nothing crosses and all lines have 100 %. API 99
+  names such pins, and both guides describe the two names. Routed from
   scratch, the same board has 100 % and 92 % after 6 seconds. USB pairs are
   measured without being declared. The search prices the area below a signal by
   length now, so it crosses at a right angle instead of diagonally.

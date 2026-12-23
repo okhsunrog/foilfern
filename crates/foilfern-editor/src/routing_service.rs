@@ -44,7 +44,7 @@ pub use copper::{
     CopperEndpoint, CopperPlan, PlaneFill, PlannedPadFanout, PlannedPlacement, PlannedPlane,
     PlannedTrace,
 };
-pub use detour::{Detour, DetourReport, DetourRequest, Opening, OpeningReason};
+pub use detour::{Detour, DetourReport, DetourRequest, EnclosedPin, Opening, OpeningReason};
 pub use patch::RoutingPatch;
 pub use placement::{
     PlacementComparison, PlacementJob, PlacementRequest, PlacementResults, PlacementSearchStatus,

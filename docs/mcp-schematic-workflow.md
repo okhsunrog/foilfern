@@ -195,6 +195,13 @@ net and repairing every annotation. Use stable document keys throughout.
   creation. Give fixed anchors an explicit position. Arrange signal
   flow left to right, supply above and ground below. Give separate functional
   blocks distinct areas and short titles. Keep local decoupling with its IC; `anchors` place it at the pins.
+- A line can run through a part: in at one pin and out at another which the part
+  joins inside. Arrays for ESD protection (USBLC6: 1–6 and 3–4), common mode
+  chokes and series resistors are such parts. Give the two sides different net
+  names, for example `USB_CONN_DP` at the connector and `USB_DP` at the MCU.
+  With one name for both, the board needs a trace from pin to pin below the
+  part, which shuts in the supply and ground pins between the lines. The
+  datasheet shows the inner connection and usually a layout.
 - Set each component's `connections`. Use `assign_only:true` when every
   connection will be drawn through `wire_groups`. For a component with labeled
   single-pin signal ends, leave `assign_only:false`; local groups replace their

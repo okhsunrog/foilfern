@@ -5,7 +5,7 @@ use foilfern_core::types::{Layer, Point};
 use foilfern_editor::commands::{AddZone, closed_path};
 use foilfern_mcp::Session;
 use foilfern_mcp::outcome::ToolOutput;
-use foilfern_mcp::tools::{board_requirements, routing};
+use foilfern_mcp::tools::{board_edit, board_requirements, routing, schematic_edit};
 use serde_json::{Value, json};
 
 use crate::pours::{apply, copper, cut_below_a, session_with_a_pour};
@@ -137,6 +137,48 @@ fn copper_which_may_not_move_is_named_with_the_reason() {
     )
     .unwrap();
     assert_eq!(reason(&mut session, json!({"signal_nets":["A"]})), "fixed");
+}
+
+#[test]
+fn a_pin_behind_a_line_through_its_own_part_is_named() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = session_with_a_pour(temp.path());
+    schematic_edit::component_add(
+        &mut session,
+        args(json!({"part":"Demo Device","designator":"U1"})),
+    )
+    .unwrap();
+    // Pins 2 and 6 at (18.62, 15.94) and (28.78, 15.94), pin 5 above 6.
+    board_edit::device_place(
+        &mut session,
+        args(json!({"component":"U1","position":{"x":11,"y":-12}})),
+    )
+    .unwrap();
+    for (net, pins) in [("LINE", ["U1.2", "U1.6"]), ("POWER", ["U1.5", "R3.1"])] {
+        schematic_edit::connect(&mut session, args(json!({"net":net,"pins":pins}))).unwrap();
+    }
+    let copper = copper(
+        &mut session,
+        json!({"vias":[
+            {"label":"in","net":"POWER","position":{"x":24,"y":18}},
+            {"label":"out","net":"POWER","position":{"x":24,"y":14}}],
+        "traces":[
+            {"from":"U1.2","to":"U1.6","layer":"top","width":0.2},
+            {"from":"U1.5","to":{"via":"in"},"layer":"top","width":0.3},
+            {"from":{"via":"in"},"to":{"via":"out"},"layer":"bottom","width":0.3}]}),
+    );
+    let output = detour(
+        &mut session,
+        json!({"signal_nets":["LINE"],"nets":["B"],"candidate":copper["candidate"]}),
+    );
+    let remaining = output.result["detours"]["remaining"].as_array().unwrap();
+    let power = remaining.iter().find(|opening| opening["net"] == "POWER");
+    assert_eq!(
+        power.unwrap()["enclosed"],
+        json!([{"pin":"U1.5","joined":["U1.2","U1.6"]}])
+    );
+    let advice = "U1.5 is shut in by the trace from U1.2 to U1.6";
+    assert!(output.summary.contains(advice), "{}", output.summary);
 }
 
 #[test]

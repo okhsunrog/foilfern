@@ -183,5 +183,22 @@ pub(super) fn describe(report: &DetourReport) -> String {
         parts.push("nothing moved".into());
     }
     parts.extend(report.remaining.iter().filter_map(opening));
+    parts.extend(report.remaining.iter().flat_map(way_out));
     parts.join("; ")
+}
+
+/// What a search for copper cannot know: a line may run through its part.
+fn way_out(opening: &Opening) -> Vec<String> {
+    let net = opening.net.as_deref().unwrap_or("the net");
+    opening
+        .enclosed
+        .iter()
+        .map(|pin| {
+            let [from, to] = &pin.joined;
+            format!(
+                "{} is shut in by the trace from {from} to {to} below its own part. Look at the layout advice in the datasheet: if the part joins {from} and {to} inside, as arrays for ESD protection do, give the two sides of this line different net names, remove that trace and lead {net} out below the part",
+                pin.pin
+            )
+        })
+        .collect()
 }

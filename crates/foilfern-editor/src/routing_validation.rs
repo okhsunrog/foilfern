@@ -317,7 +317,7 @@ pub struct RoutingGap {
     pub to_name: String,
 }
 
-fn anchor_name(p: &Project, board: BoardId, anchor: TraceAnchor) -> String {
+pub(crate) fn anchor_name(p: &Project, board: BoardId, anchor: TraceAnchor) -> String {
     match anchor {
         TraceAnchor::Via(_) => "via".to_owned(),
         TraceAnchor::Junction(_) => "junction".to_owned(),

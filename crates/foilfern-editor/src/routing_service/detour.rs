@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use foilfern_core::geometry::TraceAnchor;
 use foilfern_core::project::board::Board;
 use foilfern_core::project::board_requirements::Requirements;
-use foilfern_core::project::{BoardId, Mutation, NetSegmentId, NetSignalId, Project};
+use foilfern_core::project::{
+    BoardId, ComponentInstanceId, Mutation, NetSegmentId, NetSignalId, Project,
+};
 use foilfern_core::types::{Layer, Length, PositiveLength, Uuid};
 use serde::Serialize;
 
@@ -24,7 +26,9 @@ use crate::commands::{
     Autoroute, CriticalReturn, NetRef, PadNeckDown, ReturnPathPreference, ReturnPathReview,
     net_name, resolve_board,
 };
-use crate::routing_validation::{RoutingSnapshot, RoutingValidation, capture_routing_state};
+use crate::routing_validation::{
+    RoutingSnapshot, RoutingValidation, anchor_name, capture_routing_state,
+};
 use crate::{Error, ProjectEditor};
 
 /// Copper worth taking to avoid one millimeter of an opening, in millimeters.
@@ -152,6 +156,21 @@ pub struct Opening {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at_mm: Option<(f64, f64)>,
     pub reason: OpeningReason,
+    /// Pins of this net which traces below their own part shut in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub enclosed: Vec<EnclosedPin>,
+}
+
+/// A pin which can only be reached across a critical net because that net
+/// joins two pins of the same part with a trace. Arrays for ESD protection
+/// join them inside, so that the lines can end at the pins and leave the
+/// space below the part to the other pins. Only the datasheet knows this.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct EnclosedPin {
+    /// Such as `U2.5`.
+    pub pin: String,
+    /// The pins of the critical net, such as `["U2.3", "U2.4"]`.
+    pub joined: [String; 2],
 }
 
 /// The connected traces of one net on a reference layer and the vias at the
@@ -392,7 +411,7 @@ impl DetourSearch<'_> {
             (review, cutters) = self.measure(editor.project(), board)?;
         }
         report.after = review.critical(editor.project(), &cutters)?;
-        report.remaining = remaining(editor.project(), &review, &cutters, &settled);
+        report.remaining = remaining(editor.project(), board, &review, &cutters, &settled)?;
         Ok(report)
     }
 
@@ -645,10 +664,12 @@ impl Job<'_> {
 /// Groups the openings by the net behind them.
 fn remaining(
     project: &Project,
+    board: BoardId,
     review: &ReturnPathReview,
     cutters: &Cutters,
     settled: &BTreeMap<Uuid, OpeningReason>,
-) -> Vec<Opening> {
+) -> Result<Vec<Opening>, RoutingError> {
+    let model = resolve_board(project, Some(board))?;
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for gap in &review.gaps {
         // A trace and its via can open the same place for different reasons.
@@ -675,6 +696,12 @@ fn remaining(
     let mut openings: Vec<_> = groups
         .into_iter()
         .map(|((net, reason), gaps)| Opening {
+            enclosed: net
+                .map(|net| {
+                    let below = gaps.iter().map(|gap| gap.net_id).collect();
+                    enclosed(project, model, net, &below)
+                })
+                .unwrap_or_default(),
             net: (reason != OpeningReason::NoTrace).then(|| net_name(project, net)),
             below: gaps
                 .iter()
@@ -691,5 +718,46 @@ fn remaining(
         })
         .collect();
     openings.sort_by(|a, b| b.opened_mm.total_cmp(&a.opened_mm));
-    openings
+    Ok(openings)
+}
+
+/// The pins of `net` at parts where a trace of a critical net runs from pin to
+/// pin.
+fn enclosed(
+    project: &Project,
+    board: &Board,
+    net: NetSignalId,
+    critical: &BTreeSet<NetSignalId>,
+) -> Vec<EnclosedPin> {
+    let name = |anchor| anchor_name(project, board.id(), anchor);
+    let mut found = BTreeSet::new();
+    for segment in board.net_segments().values() {
+        if !segment.net().is_some_and(|net| critical.contains(&net)) {
+            continue;
+        }
+        for trace in segment.traces().values() {
+            let (from, to) = (trace.p1(), trace.p2());
+            let (
+                TraceAnchor::FootprintPad { device, .. },
+                TraceAnchor::FootprintPad { device: other, .. },
+            ) = (from, to)
+            else {
+                continue;
+            };
+            let part = board.device(ComponentInstanceId(device));
+            let Some(part) = part.filter(|_| device == other) else {
+                continue;
+            };
+            let pads = part.pads(project.library(), project.circuit());
+            for pad in pads.into_iter().flatten().filter(|p| p.net() == Some(net)) {
+                let mut joined = [name(from), name(to)];
+                joined.sort();
+                found.insert(EnclosedPin {
+                    pin: name(pad.trace_anchor()),
+                    joined,
+                });
+            }
+        }
+    }
+    found.into_iter().collect()
 }
