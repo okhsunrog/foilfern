@@ -134,6 +134,8 @@ def shade(side):
         return s * s * (3 - 2 * s)
 
     a = ramp((241 - y) / 129)
+    # Keep the playhead visible over specular highlights in the macro shot.
+    a = np.maximum(a, 0.62 * ramp((y - 935) / 120))
     b = {
         "bottom": ramp((y - 706) / 280) * 0.98,
         "hero": ramp((y - 280) / 616) * 0.98,
@@ -149,22 +151,27 @@ LUT = reduce(
     [
         np.interp(np.arange(256), knots, values).astype(int).tolist()
         for knots, values in [
-            ([0, 40, 88, 168, 255], [3, 6, 72, 175, 255]),
-            ([0, 46, 95, 168, 255], [9, 29, 105, 182, 255]),
-            ([0, 61, 110, 180, 255], [10, 32, 98, 175, 244]),
+            ([0, 40, 88, 168, 255], [3, 6, 81, 178, 255]),
+            ([0, 46, 95, 168, 255], [9, 29, 97, 178, 255]),
+            ([0, 61, 110, 180, 255], [10, 32, 105, 183, 250]),
         ]
     ],
     [],
 )
 
 
-def plate(frame, style="bottom", offset=0):
+def plate(frame, style="bottom", offset=0, *, fade_caption=0):
     im = frame.point(LUT)
     if offset:
         base = Image.new("RGB", SIZE, INK)
         base.paste(im, (offset, 0))
         im = base
-    im.paste(INK, (0, 0, W, H), shade(style))
+    mask = shade(style)
+    if fade_caption == 1:
+        mask = shade("none")
+    elif fade_caption:
+        mask = Image.blend(mask, shade("none"), fade_caption)
+    im.paste(INK, (0, 0, W, H), mask)
     return im
 
 
@@ -329,8 +336,8 @@ def inspection(t):
                 rule(im, x, y, x + side * p * 38, y, PAPER, 4)
                 rule(im, x, y, x, y + vert * p * 38, PAPER, 4)
     # A pulse follows the very same trace after the replacement.
-    if 50 <= t < 53.87:
-        x = round(1750 * ((t - 50) % 1.9) / 1.9)
+    if 50 <= t < 51.9:
+        x = round(1750 * (t - 50) / 1.9)
         flash = Image.new("L", wire.size)
         for i in range(136):
             rule(flash, x + i, 0, x + i, 960, round(244 * smooth(i / 136)))
@@ -423,7 +430,7 @@ def dimensions(im, t):
 def frame(t, src):
     if 4 <= t < 12:
         im = brief(t)
-    elif 42 <= t < 54:
+    elif 42 <= t < 52:
         im = inspection(t)
     elif t < 4:
         im = plate(src, "hero")
@@ -494,7 +501,11 @@ def frame(t, src):
         header(im, t, "TENDRIL   /   USB SIGNAL")
         subtitle(im, t, 40, 42, "The design checks missed this.", size=83)
     elif t < 64:
-        im = plate(src, "bottom" if t < 58 else "none")
+        im = plate(
+            src,
+            "bottom",
+            fade_caption=smooth((t - 54.5) / 0.5),
+        )
         header(
             im,
             t,
@@ -502,8 +513,8 @@ def frame(t, src):
             if 61.25 <= t < 63.5
             else "TENDRIL   /   FINAL BOARD",
         )
-        if t < 58:
-            subtitle(im, t, 54, 58, "All connections routed.", size=81)
+        if t < 55:
+            subtitle(im, t, 52, 55, "All connections routed.", size=81)
     elif t < 68:
         d = t - 64
         offset = round(272 * smooth(d / 0.95) - 126 * smooth((d - 3.75) / 1.75))
@@ -530,7 +541,7 @@ def frame(t, src):
         up(im, d - 1.41, 86, 860, "No human edits", 58)
         up(im, d - 1.95, 86, 962, "github.com/okhsunrog/foilfern", 33, PALE, 2)
     # A flash of the brand colour links the high-key paper to dark footage.
-    for cut in [4, 12, 42, 54]:
+    for cut in [4, 12, 42, 52]:
         if abs(t - cut) < 0.23:
             x = round((t - cut) * W / 0.23)
             ImageDraw.Draw(im).rectangle((x, 0, x + W, H), fill=MINT)
@@ -544,10 +555,10 @@ def frame(t, src):
 
 def source_time(t):
     if t < 4:
-        return t + 52.5
-    if t < 12 or 42 <= t < 54:
+        return t + 54.5
+    if t < 12 or 42 <= t < 52:
         return None
-    return t - 12 if t < 42 else t - 22
+    return t - 12 if t < 42 else t - 20
 
 
 def previews(times):
@@ -587,7 +598,7 @@ def render():
         src = None
         if s is not None:
             if previous != i - 1 or reader is None:
-                count = {0: 120, 360: 900, 1620: 600}[i]
+                count = {0: 120, 360: 900, 1560: 660}[i]
                 reader = sp.Popen(
                     [
                         "ffmpeg",

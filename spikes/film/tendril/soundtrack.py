@@ -132,16 +132,16 @@ chords = [
 ]
 for bar in range(37):
     at = 2 * bar
-    harmony = chords[((bar - 6) if bar < 21 else (bar - 11)) % 4]
-    if 42 <= at < 54:
+    harmony = chords[((bar - 6) if bar < 21 else (bar - 10)) % 4]
+    if 42 <= at < 52:
         harmony = chords[(bar - 21) % 4]
     if at >= 68:
         harmony = [50, 54, 57, 62, 64]
     root = harmony[0] - 12
     if root < 32:
         root += 12
-    lead = at < 12 or 32 <= at < 42 or 54 <= at < 72
-    quiet = 20 <= at < 32 or 42 <= at < 54
+    lead = at < 12 or 32 <= at < 42 or 52 <= at < 72
+    quiet = 20 <= at < 32 or 42 <= at < 52
     if at >= 72:
         continue
     swell(at, harmony[1:], 0.024 if quiet else 0.039)
@@ -187,7 +187,7 @@ for bar in range(37):
                 0.071 if j < 3 else 0.049,
                 (-1) ** j * 0.44,
             )
-    elif 42 <= at < 54:
+    elif 42 <= at < 52:
         for j in range(4):
             bell(at + j * 0.5, harmony[1 + j % 3] + 12, 0.05, j * 0.25 - 0.35, 0.82)
     elif at in (28, 30):
@@ -196,13 +196,13 @@ for bar in range(37):
 # Keep the actual landing, via and fly-through sounds in sync across the inserts.
 rate, fx = wavfile.read(R / "stems/effects.wav")
 assert rate == SR
-for start, end, offset in [(0, 30, 12), (30, 32, 48), (32, 52, 54)]:
+for start, end, offset in [(0, 30, 12), (30, 32, 48), (32, 54, 52)]:
     part = fx[start * SR : end * SR]
     add(mix, offset, part * fade(timeline(end - start), 0.055)[:, None], 0.75)
 
-for cut in [4, 8, 12, 20, 28, 32, 37, 40, 42, 48.5, 54, 58, 64, 68]:
+for cut in [4, 8, 12, 20, 28, 32, 37, 40, 42, 48.5, 52, 55, 58, 64, 68]:
     sweep(cut - 0.38, 0.65, 0.072, True)
-    if cut in (4, 12, 42, 54, 68):
+    if cut in (4, 12, 42, 52, 68):
         sweep(cut - 0.04, 0.65, 0.07, False)
 for i in range(9):
     tick(4.22 + i * 0.102, 0.083, -0.56 + 0.12 * i)
