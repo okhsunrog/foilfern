@@ -27,7 +27,7 @@ restarts the GPU at the first unwritten frame.
 
 The assets directory holds spec-en/SPEC.md, sheet.json, models/usb4105.step
 and the five project directories from shots.json, each with tendril.lpp.
-The Russian excerpts come from run7c/SPEC.md. The script exports the
+The Russian brief comes from run7c/SPEC.md. The script exports the
 schematic SVG from a private copy of 7-usb. In the Russian edition the
 localised SVG annotations are presentation text. Reference designators,
 net names, silkscreen, part markings and tool identifiers retain their
@@ -67,7 +67,7 @@ errors within its coverage, with incomplete role metadata for imported parts.
 | Film time | Source |
 | --- | --- |
 | 0–6 s | The last six seconds of the assembled board take |
-| 6–16 s | Excerpts from the brief and the final schematic |
+| 6–16 s | Full scrolling SPEC.md with five highlights, then the final schematic |
 | 16–46 s | First 30 seconds of the take, through placement, routing and stitching |
 | 46–57 s | Registered copper comparison before and after the USB changes |
 | 57–82 s | Seconds 31–56 of the take, including C10, the chip markings and the assembled back |

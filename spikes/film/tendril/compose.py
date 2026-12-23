@@ -314,118 +314,181 @@ def schematic():
 
 
 @cache
-def excerpts():
-    spec = " ".join((R / f"spec-{LANGUAGE}.md").read_text().split())
-    lines = tr(
-        [
-            ("Power and data from USB-C", "USB-C"),
-            ("I2C connector in Qwiic/STEMMA QT format", "I2C"),
-            ("Two layers, no larger than 45 × 30 mm.", "45 × 30 mm"),
-            ("ERC and DRC without errors, all connections routed.", "without errors"),
-        ],
-        [
-            ("Питание и данные от USB-C", "USB-C"),
-            ("Разъём I2C в формате Qwiic/STEMMA QT", "I2C"),
-            ("Два слоя, не больше 45 × 30 мм.", "45 × 30 мм"),
-            ("ERC и DRC без ошибок, все соединения разведены.", "без ошибок"),
-        ],
+def requirements():
+    # Time in the six-second shot, literal text, and a short persistent label.
+    return [
+        (
+            0.53,
+            tr("Power and data from USB-C", "Питание и данные от USB-C"),
+            tr("USB-C power + data", "Питание и данные USB-C"),
+        ),
+        (
+            1.43,
+            tr("Microcontroller with hardware USB", "Микроконтроллер с аппаратным USB"),
+            tr("MCU with USB", "МК с USB"),
+        ),
+        (
+            2.52,
+            tr("I2C connector in Qwiic", "Разъём I2C в формате Qwiic"),
+            "I²C / Qwiic",
+        ),
+        (
+            3.53,
+            tr(
+                "Two layers, no larger than 45 × 30 mm",
+                "Два слоя, не больше 45 × 30 мм",
+            ),
+            tr("2 layers · 45 × 30 mm max", "2 слоя · до 45 × 30 мм"),
+        ),
+        (
+            4.7,
+            tr("ERC and DRC without errors", "ERC и DRC без ошибок"),
+            tr("ERC + DRC · 0 errors", "0 ошибок ERC и DRC"),
+        ),
+    ]
+
+
+def paragraphs(source):
+    """Join Markdown soft line breaks, preserving every heading and list item."""
+    blocks = []
+    continuation = False
+    for raw in source.splitlines():
+        line = raw.strip()
+        if not line:
+            continuation = False
+        elif line.startswith(("# ", "## ", "- ")) or not continuation:
+            blocks.append(line)
+            continuation = True
+        else:
+            blocks[-1] += " " + line
+    return blocks
+
+
+@cache
+def spec_page(width, height):
+    source = (R / f"spec-{LANGUAGE}.md").read_text()
+    rows = []
+    markers = [[] for _ in requirements()]
+    y = 14
+    for block in paragraphs(source):
+        tag, _, body = block.partition(" ")
+        if tag not in ("#", "##", "-"):
+            tag, body = "", block
+        size = {"#": 44, "##": 39}.get(tag, 37 if TALL else 31)
+        face = 3 if tag.startswith("#") else 1
+        left = 46 if tag == "-" else 14
+        style = font(size, face)
+        line_height = round(size * 1.36)
+        y += 22 if tag.startswith("#") else 11
+        words = body.split()
+        lines = []
+        for word in words:
+            if not lines or style.getlength(lines[-1] + " " + word) > width - left - 20:
+                lines.append(word)
+            else:
+                lines[-1] += " " + word
+        offset = 0
+        for line in lines:
+            y += line_height
+            rows.append((left, y, line, size, face, tag == "-" and offset == 0))
+            for i, (_, phrase, _) in enumerate(requirements()):
+                start = body.find(phrase)
+                if start < 0:
+                    continue
+                lo = max(0, start - offset)
+                hi = min(len(line), start + len(phrase) - offset)
+                if lo < hi:
+                    x0 = left + style.getlength(line[:lo])
+                    x1 = left + style.getlength(line[:hi])
+                    markers[i].append((round(x0 - 5), y - size, round(x1 + 5), y + 9))
+            offset += len(line) + 1
+        y += 5
+    if not all(markers):
+        raise ValueError("A highlighted requirement is missing from SPEC.md")
+    # Draw the lettering once so the highlights grow behind the original words.
+    ink = Image.new("L", (width, max(y + 58, height)), 0)
+    for x, base, line, size, face, bullet in rows:
+        text(ink, x, base, line, size, 255 if face == 3 else 203, face)
+        if bullet:
+            ImageDraw.Draw(ink).circle((19, base - size * 0.34), 5, fill=210)
+    return ink, markers
+
+
+def spec_scroll(im, d):
+    left, top, w, h = (60, 286, 934, 831) if TALL else (80, 231, 1062, 737)
+    page, marks = spec_page(w, h)
+    # Each stop holds the passage still as the marker passes over it.
+    limit = page.height - h
+    scroll = 0.0
+    for i, ((at, _, _), rects) in enumerate(zip(requirements(), marks)):
+        centre = (rects[0][1] + rects[-1][3]) / 2
+        target = min(limit, max(0, centre - h * 0.53))
+        if i == 0:
+            target = 0
+        if i == len(marks) - 1:
+            target = limit
+        scroll += (target - scroll) * smooth((d - at + 0.54) / 0.54)
+    scroll = round(scroll)
+    panel = Image.new("RGB", (w, h), PAPER)
+    for (at, _, _), rects in zip(requirements(), marks):
+        phase = clamp((d - at) / 0.39)
+        for j, (x0, y0, x1, y1) in enumerate(rects):
+            u = ease(phase * len(rects) - j)
+            if u > 0:
+                panel.paste(
+                    MINT, (x0, y0 - scroll, round(x0 + (x1 - x0) * u), y1 - scroll)
+                )
+    panel.paste(INK, (0, 0, w, h), page.crop((0, scroll, w, scroll + h)))
+    # Fade clipped lines into the page at both edges.
+    ramp = np.arange(h)
+    alpha = np.minimum(
+        ramp / (min(scroll, 45) + 1), (h - ramp) / (min(limit - scroll, 54) + 1)
     )
-    for line, phrase in lines:
-        if line not in spec or phrase not in line:
-            raise ValueError(f"Missing passage in SPEC.md: {line}")
-    return lines
+    mask = Image.fromarray((255 * alpha.clip(0, 1)).astype("uint8")[:, None]).resize(
+        (w, h)
+    )
+    im.paste(panel, (left, top), mask)
+    # Folded page icon, filename and scroll thumb.
+    x, y = left + 10, top - 58
+    pen = ImageDraw.Draw(im)
+    pen.line(
+        [(x, y), (x, y - 43), (x + 21, y - 43), (x + 34, y - 30), (x + 34, y), (x, y)],
+        fill=GREEN,
+        width=4,
+    )
+    pen.line(
+        [(x + 20, y - 42), (x + 20, y - 29), (x + 33, y - 29)], fill=GREEN, width=3
+    )
+    text(im, x + 58, y, "SPEC.md", 47, GREEN, 2)
+    rule(im, left, top - 24, left + w, top - 24, "#B9C9BE", 2)
+    rule(im, left + w + 10, top, left + w + 10, top + h, "#D3DBD0", 5)
+    thumb = round(h * h / page.height)
+    pos = top + round(h * scroll / page.height)
+    rule(im, left + w + 10, pos, left + w + 10, pos + thumb, GREEN, 7)
+
+    x, base, width = (62, 1213, 950) if TALL else (1228, 255, 612)
+    text(im, x, base, tr("Requirements", "Требования"), 60 if TALL else 65, INK, 3)
+    pitch = 96 if TALL else 134
+    size = min(
+        fit(label, 51 if TALL else 50, width - 88) for _, _, label in requirements()
+    )
+    for i, (at, _, label) in enumerate(requirements()):
+        age = d - at - 0.1
+        y = base + pitch * (i + 1)
+        rule(im, x, y - pitch * 0.65, x + width, y - pitch * 0.65, "#C3CEC3")
+        text(im, x, y, f"{i + 1:02}", 32, GREEN if age > 0 else "#90A59A", 2)
+        up(im, age, x + 80, y, label, size, GREEN if i != 4 else INK)
+        if 0 < age < 0.7:
+            rule(
+                im, x, y + 12, x + 40 * math.sin(math.pi * age / 0.7), y + 12, GREEN, 4
+            )
 
 
 def brief(t):
     im = Image.new("RGB", SIZE, PAPER)
     if t < 12:
-        d = t - 6
-        header(im, t, tr("AGENT RUN 07   /   INPUT", "ЗАПУСК 07   /   ТЗ"), True)
-        title = tr("It started with a text file.", "Всё началось с файла ТЗ.")
-        up(
-            im,
-            d,
-            64 if TALL else 80,
-            382 if TALL else 260,
-            title,
-            fit(title, 88, 938 if TALL else 1360, 3),
-            INK,
-            3,
-        )
-        up(
-            im,
-            d - 0.1,
-            65 if TALL else 1836,
-            273 if TALL else 253,
-            "SPEC.md",
-            46,
-            GREEN,
-            2,
-            "l" if TALL else "r",
-        )
-        y = 470 if TALL else 322
-        margin = 65 if TALL else 82
-        rule(im, margin, y, margin + (W - margin * 2) * ease(d / 0.52), y, GREEN, 3)
-        for i, (line, phrase) in enumerate(excerpts()):
-            age = d - 0.3 - i * 0.45
-            y = (595 + 205 * i) if TALL else (435 + 107 * i)
-            if TALL:
-                split = [
-                    None,
-                    "Qwiic",
-                    "45 ×",
-                    tr("all connections", "все соединения"),
-                ][i]
-                block = (
-                    [line]
-                    if not split
-                    else [line[: line.index(split)].strip(), line[line.index(split) :]]
-                )
-            else:
-                block = [line]
-            left = 124 if TALL else 158
-            up(im, age, margin, y, "–", 46, GREEN)
-            for j, row in enumerate(block):
-                sz = fit(row, 55 if TALL else 49, W - left - margin, 1)
-                base = y + 70 * j
-                if age > 0.52 and phrase in row:
-                    start = left + font(sz, 1).getlength(row[: row.index(phrase)])
-                    width = font(sz, 1).getlength(phrase)
-                    im.paste(
-                        MINT,
-                        (
-                            round(start - 7),
-                            base - sz,
-                            round(start - 7 + (width + 14) * ease((age - 0.52) / 0.6)),
-                            base + 12,
-                        ),
-                    )
-                up(im, age - j * 0.06, left, base, row, sz, INK, 1)
-        y = 1390 if TALL else 836
-        rule(im, margin, y, W - margin, y, "#A2B7A9")
-        up(
-            im,
-            d - 2.3,
-            margin,
-            1530 if TALL else 962,
-            "Tendril   /   USB-C → I²C",
-            74,
-            GREEN,
-        )
-        up(
-            im,
-            d - 2.4,
-            margin if TALL else 1836,
-            1630 if TALL else 951,
-            tr(
-                "EXCERPTS   /   TRANSLATED FROM RUSSIAN",
-                "ФРАГМЕНТЫ ИЗ ТЕХНИЧЕСКОГО ЗАДАНИЯ",
-            ),
-            26,
-            GREEN,
-            2,
-            "l" if TALL else "r",
-        )
+        header(im, t, tr("TENDRIL   /   THE BRIEF", "TENDRIL   /   ЗАДАНИЕ"), True)
+        spec_scroll(im, t - 6)
     else:
         d = t - 12
         header(im, t, "parts_acquire" if d < 2 else "schematic_compose", True)
