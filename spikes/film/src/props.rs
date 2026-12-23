@@ -171,9 +171,13 @@ fn step(
             outline.fit(start, pads).best
         })
         .into_iter()
-        .reduce(|a, b| {
-            let rank = |p: &PlacedModel| (p.contact.touched, p.contact.covered);
-            if rank(&b) > rank(&a) { b } else { a }
+        .reduce(|a: PlacedModel, b| {
+            // The board of a module covers its pads in either direction.
+            // Then the file knows better than a small difference.
+            let (old, new) = (a.contact, b.contact);
+            let better = new.touched > old.touched
+                || new.touched == old.touched && new.covered > old.covered + 0.03;
+            if better { b } else { a }
         })
         .context("no direction")?;
     ensure!(
