@@ -429,8 +429,6 @@ impl RoutingJob {
                     }
                     None => (None, Vec::new()),
                 };
-                let mut plan = plan;
-                let stitching = std::mem::take(&mut plan.stitching);
                 let plan_counts = copper::PlanCounts::from(&plan);
                 let mut added = plan.run(sandbox)?;
                 if !planes.is_empty() {
@@ -444,7 +442,6 @@ impl RoutingJob {
                     plan_counts,
                     added,
                     route.map(|request| *request),
-                    stitching,
                     || false,
                 )?
             }

@@ -615,7 +615,6 @@ impl PlacementJob {
                 counts,
                 added,
                 self.request.route.clone(),
-                Vec::new(),
                 interrupted,
             ) {
                 Ok(details) => details,

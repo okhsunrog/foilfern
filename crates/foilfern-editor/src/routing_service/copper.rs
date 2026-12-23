@@ -261,6 +261,8 @@ pub(super) struct StagedCopper {
     pub vias: Vec<Uuid>,
     pub trace_segments: usize,
     pub planes: Vec<PlaneFill>,
+    /// Still to be done, after all other copper.
+    pub stitching: Vec<PlannedStitching>,
 }
 
 impl CopperPlan {
@@ -394,6 +396,7 @@ impl CopperPlan {
             vias,
             trace_segments: segments,
             planes,
+            stitching: self.stitching,
         })
     }
 }
@@ -427,7 +430,6 @@ pub(super) fn finish_copper(
     counts: PlanCounts,
     added: StagedCopper,
     route: Option<Autoroute>,
-    stitching: Vec<PlannedStitching>,
     cancelled: impl Fn() -> bool,
 ) -> std::result::Result<RoutingCandidateDetails, RoutingError> {
     let route = if let Some(mut request) = route {
@@ -448,8 +450,8 @@ pub(super) fn finish_copper(
     } else {
         None
     };
-    let mut stitched = Vec::with_capacity(stitching.len());
-    for plan in stitching {
+    let mut stitched = Vec::with_capacity(added.stitching.len());
+    for plan in added.stitching {
         sandbox
             .update_derived_data(|project| project.rebuild_planes(board, None))?
             .map_err(Error::from_export)?;
