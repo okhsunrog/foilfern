@@ -120,7 +120,7 @@ def header(im, t, title, light=False):
     text(im, 144, 97, "Foilfern", 44, color)
     text(im, 1840, 94, title, 29, color, 2, "r")
     # A small travelling playhead, clear of the bottom titles.
-    x = 80 + 1760 * t / 72
+    x = 80 + 1760 * t / 74
     rule(im, 80, 1022, 1840, 1022, "#C3CDC1" if light else "#38504A", 2)
     rule(im, 80, 1022, x, 1022, GREEN if light else MINT, 4)
 
@@ -404,7 +404,7 @@ def annotate_vias(im, t, offset):
 
 
 def dimensions(im, t):
-    p = min(ease((t - 63) / 0.6), smooth((65.78 - t) / 0.3))
+    p = min(ease((t - 65) / 0.6), smooth((67.78 - t) / 0.3))
     if p <= 0:
         return
     for sign in [-1, 1]:
@@ -414,7 +414,7 @@ def dimensions(im, t):
         rule(im, x, 913, x - sign * 344 * p, 913, MINT, 3)
         rule(im, 1765, y, 1765 + 30 * p, y, MINT, 3)
         rule(im, 1780, y, 1780, y - sign * 215 * p, MINT, 3)
-    age = min(t - 63.12, 65.78 - t)
+    age = min(t - 65.12, 67.78 - t)
     up(im, age, 1232, 934, "42 mm", 57, PAPER, 0, "m")
     up(im, age, 1780, 542, "25", 54, PAPER, 0, "m")
     up(im, age, 1780, 589, "mm", 36, PAPER, 1, "m")
@@ -493,13 +493,19 @@ def frame(t, src):
         im = plate(src)
         header(im, t, "TENDRIL   /   USB SIGNAL")
         subtitle(im, t, 40, 42, "The design checks missed this.", size=83)
-    elif t < 62:
+    elif t < 64:
         im = plate(src, "bottom" if t < 58 else "none")
-        header(im, t, "TENDRIL   /   FINAL BOARD")
+        header(
+            im,
+            t,
+            "TENDRIL   /   BACK SIDE"
+            if 61.25 <= t < 63.5
+            else "TENDRIL   /   FINAL BOARD",
+        )
         if t < 58:
             subtitle(im, t, 54, 58, "All connections routed.", size=81)
-    elif t < 66:
-        d = t - 62
+    elif t < 68:
+        d = t - 64
         offset = round(272 * smooth(d / 0.95) - 126 * smooth((d - 3.75) / 1.75))
         im = plate(src, "left", offset)
         header(im, t, "TENDRIL   /   FINAL CHECKS")
@@ -510,7 +516,7 @@ def frame(t, src):
             up(im, d - 0.46 - i * 0.36, 84, 428 + 224 * i, kind, 49)
         dimensions(im, t)
     else:
-        d = t - 66
+        d = t - 68
         im = plate(
             src,
             "left",
@@ -529,16 +535,16 @@ def frame(t, src):
             x = round((t - cut) * W / 0.23)
             ImageDraw.Draw(im).rectangle((x, 0, x + W, H), fill=MINT)
 
-    if t > 71.57 or t < 0.16:
+    if t > 73.57 or t < 0.16:
         im = Image.blend(
-            Image.new("RGB", SIZE, INK), im, smooth(min(t / 0.16, (72 - t) / 0.43))
+            Image.new("RGB", SIZE, INK), im, smooth(min(t / 0.16, (74 - t) / 0.43))
         )
     return im
 
 
 def source_time(t):
     if t < 4:
-        return t + 50.5
+        return t + 52.5
     if t < 12 or 42 <= t < 54:
         return None
     return t - 12 if t < 42 else t - 22
@@ -575,13 +581,13 @@ def previews(times):
 def render():
     previous = -1
     reader = None
-    for i in range(2160):
+    for i in range(2220):
         t = i / 30
         s = source_time(t)
         src = None
         if s is not None:
             if previous != i - 1 or reader is None:
-                count = {0: 120, 360: 900, 1620: 540}[i]
+                count = {0: 120, 360: 900, 1620: 600}[i]
                 reader = sp.Popen(
                     [
                         "ffmpeg",
@@ -603,11 +609,11 @@ def render():
                 )
             src = Image.frombytes("RGB", SIZE, reader.stdout.read(W * H * 3))
             previous = i
-            if i in (119, 1259, 2159) and reader.wait():
+            if i in (119, 1259, 2219) and reader.wait():
                 raise RuntimeError("Input decoding failed")
         sys.stdout.buffer.write(frame(t, src).tobytes())
         if i % 150 == 0:
-            print(f"{i}/2160", file=sys.stderr)
+            print(f"{i}/2220", file=sys.stderr)
 
 
 if __name__ == "__main__":

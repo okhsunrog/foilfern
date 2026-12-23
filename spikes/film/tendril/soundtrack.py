@@ -1,4 +1,4 @@
-"""A 120 BPM score for the 72-second cut. Layer it with the board's event stem."""
+"""A 120 BPM score for the 74-second cut. Layer it with the board's event stem."""
 
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ from scipy.signal import butter, fftconvolve, sosfilt
 R = Path(os.environ["R"])
 SR = 48000
 rng = np.random.default_rng(421)
-mix = np.zeros((SR * 72, 2))
+mix = np.zeros((SR * 74, 2))
 keys = np.zeros_like(mix)
 drums = np.zeros_like(mix)
 duck = np.ones(len(mix))
@@ -130,22 +130,22 @@ chords = [
     [41, 48, 53, 57, 60],
     [48, 55, 60, 62, 64],
 ]
-for bar in range(36):
+for bar in range(37):
     at = 2 * bar
     harmony = chords[((bar - 6) if bar < 21 else (bar - 11)) % 4]
     if 42 <= at < 54:
         harmony = chords[(bar - 21) % 4]
-    if at >= 66:
+    if at >= 68:
         harmony = [50, 54, 57, 62, 64]
     root = harmony[0] - 12
     if root < 32:
         root += 12
-    lead = at < 12 or 32 <= at < 42 or 54 <= at < 70
+    lead = at < 12 or 32 <= at < 42 or 54 <= at < 72
     quiet = 20 <= at < 32 or 42 <= at < 54
-    if at >= 70:
+    if at >= 72:
         continue
     swell(at, harmony[1:], 0.024 if quiet else 0.039)
-    if not quiet and at < 66:
+    if not quiet and at < 68:
         for pos in [0, 0.75, 1.5] if bar % 2 == 0 else [0, 1, 1.625]:
             kick(at + pos, 0.39 if at >= 8 else 0.29)
             bass(
@@ -179,7 +179,7 @@ for bar in range(36):
         for j, (pos, step) in enumerate(
             [(0, 2), (0.375, 4), (0.75, 3), (1.25, 1), (1.75, 2)]
         ):
-            if (bar % 2 and j in (1, 3)) or (at >= 66 and j > 1):
+            if (bar % 2 and j in (1, 3)) or (at >= 68 and j > 1):
                 continue
             bell(
                 at + pos,
@@ -196,13 +196,13 @@ for bar in range(36):
 # Keep the actual landing, via and fly-through sounds in sync across the inserts.
 rate, fx = wavfile.read(R / "stems/effects.wav")
 assert rate == SR
-for start, end, offset in [(0, 30, 12), (30, 32, 48), (32, 50, 54)]:
+for start, end, offset in [(0, 30, 12), (30, 32, 48), (32, 52, 54)]:
     part = fx[start * SR : end * SR]
     add(mix, offset, part * fade(timeline(end - start), 0.055)[:, None], 0.75)
 
-for cut in [4, 8, 12, 20, 28, 32, 37, 40, 42, 48.5, 54, 58, 62, 66]:
+for cut in [4, 8, 12, 20, 28, 32, 37, 40, 42, 48.5, 54, 58, 64, 68]:
     sweep(cut - 0.38, 0.65, 0.072, True)
-    if cut in (4, 12, 42, 54, 66):
+    if cut in (4, 12, 42, 54, 68):
         sweep(cut - 0.04, 0.65, 0.07, False)
 for i in range(9):
     tick(4.22 + i * 0.102, 0.083, -0.56 + 0.12 * i)
@@ -211,11 +211,11 @@ for i in range(12):
 for i in range(17):
     tick(29.35 + i * 0.059, 0.041, -0.13 + 0.05 * i, 0.032)
 for i in range(3):
-    bell(62.35 + i * 0.36, [69, 72, 76][i], 0.095, -0.36 + i * 0.24)
+    bell(64.35 + i * 0.36, [69, 72, 76][i], 0.095, -0.36 + i * 0.24)
 for i, n in enumerate([50, 57, 62, 66, 69, 76]):
-    bell(66 + 0.069 * i, n, 0.097, -0.44 + i * 0.17, 3.6)
+    bell(68 + 0.069 * i, n, 0.097, -0.44 + i * 0.17, 3.6)
 for i, n in enumerate([69, 66, 62]):
-    bell(69 + i * 0.31, n, 0.085, -0.24 + i * 0.3, 2.3)
+    bell(71 + i * 0.31, n, 0.085, -0.24 + i * 0.3, 2.3)
 for sec in (45, 49):
     for i, n in enumerate([64, 57] if sec == 45 else [62, 69, 74]):
         bell(sec + i * 0.16, n, 0.105, -0.3 + i * 0.3)
@@ -227,6 +227,6 @@ for k in range(2):
     mix[:, k] += fftconvolve(keys[:, k], ir)[: len(keys)] * 0.135
     mix[18000:, k] += keys[:-18000, 1 - k] * 0.105
 mix += keys * duck[:, None] + drums
-mix *= fade(timeline(72), 0.013)[:, None]
+mix *= fade(timeline(74), 0.013)[:, None]
 mix[-SR:] *= np.linspace(1, 0, SR)[:, None]
 wavfile.write(R / "mix.wav", SR, (0.96 * np.tanh(1.46 * mix)).astype("float32"))

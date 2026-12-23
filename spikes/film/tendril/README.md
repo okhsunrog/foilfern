@@ -1,6 +1,6 @@
 # Tendril — Spec in. Board out.
 
-A 72-second edit of Foilfern run 7. This directory holds the shot list,
+A 74-second edit of Foilfern run 7. This directory holds the shot list,
 titles, graphics and score. The source projects and rendered film live
 outside Git.
 
@@ -31,7 +31,7 @@ The result is Foilfern-Tendril.mp4. To adjust titles or music after the
 
 ```sh
 export F=/absolute/path/to/run7-film-assets R=/absolute/path/to/output
-uv run --locked python compose.py 31 46 51 64 69
+uv run --locked python compose.py 31 46 51 62 66 71
 uv run --locked python soundtrack.py
 ./encode.sh
 ```
@@ -41,7 +41,9 @@ uv run --locked python soundtrack.py
 The opening comes from the last four seconds of full.mp4. The shot of
 the schematic uses the project's SVG. At 12 seconds the film cuts to the
 start of the board render. At 42 seconds a top-down comparison takes over
-for twelve seconds. The assembly resumes at second 32 of full.mp4.
+for twelve seconds. The assembly resumes at second 32 of full.mp4. The
+assembled back is visible from 61.5 to 63.5 seconds in the edit, between
+two half turns.
 
 Both X-ray images use the same physical crop, viewing the bottom copper
 from above. The data line is drawn at its actual width using the transform

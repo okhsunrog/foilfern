@@ -11,6 +11,6 @@ uv run --locked python compose.py |
         -c:v libx264 -preset fast -crf 16 -c:a aac -b:a 256k -movflags +faststart \
         -metadata title="Foilfern — Spec in. Board out." "$R/encode.mp4"
 ffprobe -loglevel error -show_streams -of json "$R/encode.mp4" | jq -e '
-  (.streams[0] | .width == 1920 and .height == 1080 and .nb_frames == "2160")
-  and (.streams[1] | .channels == 2 and .duration == "72.000000")'
+  (.streams[0] | .width == 1920 and .height == 1080 and .nb_frames == "2220")
+  and (.streams[1] | .channels == 2 and .duration == "74.000000")'
 mv "$R/encode.mp4" "$R/Foilfern-Tendril.mp4"
