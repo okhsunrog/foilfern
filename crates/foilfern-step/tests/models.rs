@@ -82,6 +82,22 @@ fn board_only_export_is_read_only() {
 }
 
 #[test]
+fn a_placement_listed_beside_its_solid_is_no_loss() {
+    let step = include_str!("data/placement-beside-solid.step");
+    assert_eq!(
+        StepModel::from_step(step.as_bytes()).unwrap().solid_count(),
+        1
+    );
+    // A point is neither a solid nor a placement, so something may be missing.
+    let items = "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#167,#163)";
+    assert!(step.contains(items));
+    let point = step.replace(items, &items.replace("#167", "#164"));
+    assert!(point.contains("#164=CARTESIAN_POINT"));
+    let error = StepModel::from_step(point.as_bytes()).err().unwrap();
+    assert!(error.to_string().contains("#164"), "{error}");
+}
+
+#[test]
 fn upstream_models_export_and_mesh_without_a_display() {
     let root = Path::new(env!("LIBREPCB_UPSTREAM_DIR"))
         .join("tests/data/unittests/librepcbcommon/OccModelTest");

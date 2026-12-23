@@ -3,7 +3,11 @@
 //! these lower-level routines and expose errors through the crate API.
 use crate::{materials, metadata};
 use anyhow::{Context, Result, ensure};
-use monstertruck_io::step::load::convert::StepCompressedSolid;
+use monstertruck_io::step::load::{
+    Table,
+    convert::StepCompressedSolid,
+    step_p21::{ast::Name, tables::PlaceHolder},
+};
 use monstertruck_meshing::prelude::*;
 #[cfg(any(test, feature = "diagnostics"))]
 use serde_json::{Value, json};
@@ -71,6 +75,27 @@ pub fn tessellate_solid(
     Ok((combined, groups))
 }
 
+fn entity<T>(value: &PlaceHolder<T>) -> Option<u64> {
+    match value {
+        PlaceHolder::Ref(Name::Entity(id)) => Some(*id),
+        _ => None,
+    }
+}
+
+/// How many placements the representations related to `representation` list.
+/// The usual file names there the axes in which its solids are given.
+fn related_placements(table: &Table, representation: u64) -> usize {
+    table
+        .shape_representation_relationship
+        .values()
+        .filter(|relation| entity(&relation.rep_1) == Some(representation))
+        .filter_map(|relation| table.shape_representation.get(&entity(&relation.rep_2)?))
+        .flat_map(|related| &related.items)
+        .filter_map(entity)
+        .filter(|item| table.axis2_placement_3d.contains_key(item))
+        .count()
+}
+
 pub fn placed_solids(document: &metadata::StepDocument) -> Result<Vec<PlacedSolid>> {
     let table = &document.table;
     let styles = document.records.surface_styles()?;
@@ -93,7 +118,10 @@ pub fn placed_solids(document: &metadata::StepDocument) -> Result<Vec<PlacedSoli
                 .collect();
             if let Some(representation) = table.shape_representation_of_node(node.entity()) {
                 let (related, report) = table.solids_via_shape_relationship(representation);
-                report.require_lossless()?;
+                // Placements beside the solids count as lost, but nothing is missing.
+                if report.total_lost() > related_placements(table, representation) {
+                    report.require_lossless()?;
+                }
                 ids.extend(related);
             }
             for id in ids {
