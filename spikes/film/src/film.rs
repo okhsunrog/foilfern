@@ -193,7 +193,7 @@ impl Film {
         // Most of the time goes into 3D models, for each state again.
         let states = thread::scope(|scope| {
             let load = |(name, file): (&String, &PathBuf)| {
-                let state = State::load(file, &script.models, &script.markings)
+                let state = State::load(file, &script)
                     .with_context(|| format!("state {name:?}, {}", file.display()))?;
                 Ok((name.clone(), state))
             };
@@ -209,7 +209,11 @@ impl Film {
         })?;
         let models = script.models.keys().map(|name| ("models", name));
         let markings = script.markings.keys().map(|name| ("markings", name));
-        for (field, name) in models.chain(markings) {
+        let metal = script.metal.keys().map(|name| ("metal", name));
+        for text in script.metal.values() {
+            color(text)?;
+        }
+        for (field, name) in models.chain(markings).chain(metal) {
             ensure!(
                 states.values().any(|s| s.poses.contains_key(name)),
                 "{field}: no part {name:?} on the board"
@@ -829,7 +833,8 @@ impl Film {
         let start = self.tracks.get("camera.yaw", span.start);
         let yaw = yaw.unwrap_or(start + 24.);
         self.key("camera.yaw", span.start, span.time, yaw, Ease::Smooth)?;
-        let steps = (span.time / STEP).ceil() as usize;
+        // A key at the very end would override the next camera move.
+        let steps = (span.time / STEP - 0.01).ceil() as usize;
         for i in 0..steps {
             let at = span.start + STEP * i as f32;
             let ahead = at + STEP - grow;

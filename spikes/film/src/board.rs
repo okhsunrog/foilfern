@@ -1,7 +1,7 @@
 //! Recorded board states and what changed between them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -11,7 +11,7 @@ use foilfern_core::export::BoardSide;
 use foilfern_core::fileio::{
     FilePath, FileSystem, TransactionalDirectory, TransactionalFileSystem,
 };
-use foilfern_core::geometry::TraceAnchor;
+use foilfern_core::geometry::{Path as Outline, TraceAnchor};
 use foilfern_core::library::pkg::Footprint;
 use foilfern_core::project::board::{
     Board, BoardDevice, BoardPhysicalGeometry, ReferenceSelection,
@@ -22,7 +22,9 @@ use foilfern_core::utils::clipper_helpers as ch;
 use foilfern_render3d::{BoardMesh, BoardSnapshot, Marking, MeshPart, Pose, SurfaceRole};
 use foilfern_step::{ModelFootprint, StepModel, pad_areas};
 
-use crate::{props, script};
+use crate::props;
+use crate::script::Script;
+use crate::xray::bytes;
 
 pub type Polygons = Vec<clipper::Path>;
 
@@ -36,6 +38,8 @@ pub struct Trace {
     pub b: Vec2,
     pub width: f32,
     pub top: bool,
+    /// Height above the bottom side of a trace inside the board, otherwise 0.
+    pub inside: f32,
     pub net: String,
     pub a_pad: bool,
     pub b_pad: bool,
@@ -61,11 +65,22 @@ pub struct Side {
     pub silk: Polygons,
 }
 
+/// The copper of a plane on one of the two sides.
+#[derive(Debug, Clone)]
+pub struct Pour {
+    pub net: String,
+    pub top: bool,
+    pub copper: Polygons,
+}
+
 pub struct State {
     pub traces: Vec<Trace>,
     pub vias: Vec<Via>,
     pub poses: BTreeMap<String, Pose>,
     pub sides: [Side; 2],
+    /// Copper inside the board, from above.
+    pub inner: Vec<Polygons>,
+    pub pours: Vec<Pour>,
     pub outline: Vec<Vec2>,
     pub thickness: f32,
     /// Where the pours start to flow.
@@ -87,11 +102,19 @@ pub fn um(p: Vec2) -> Spot {
     ((p.x * 1000.).round() as i32, (p.y * 1000.).round() as i32)
 }
 
-/// Trace lengths of all nets with a pour next to them and in total, for
+/// Trace lengths of some nets with a pour next to them and in total, for
 /// [`State::covered`].
-fn coverage(project: &Project, id: BoardId) -> Result<BTreeMap<String, [f64; 2]>> {
+fn coverage(
+    project: &Project,
+    id: BoardId,
+    nets: &BTreeSet<String>,
+) -> Result<BTreeMap<String, [f64; 2]>> {
+    if nets.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let board = project.board(id).context("no board")?;
-    let signals = project.circuit().net_signals();
+    let mut signals = project.circuit().net_signals().clone();
+    signals.retain(|_, net| nets.contains(net.name().as_str()));
     let pours = board.planes().values();
     let pours: BTreeSet<_> = pours.filter_map(|p| Some((p.layer(), p.net()?))).collect();
     let mut lengths = BTreeMap::<_, [f64; 2]>::new();
@@ -126,6 +149,37 @@ fn footprint<'a>(project: &'a Project, device: &BoardDevice) -> Option<&'a Footp
     let element = library.device(&device.lib_device())?;
     let package = library.package(&element.package_uuid())?;
     package.footprints().by_uuid(&device.lib_footprint())
+}
+
+/// All copper of a layer inside the board. No view of a finished board shows
+/// it, so [`BoardPhysicalGeometry`] leaves it out.
+fn inner_copper(project: &Project, board: &Board, layer: Layer) -> Result<Polygons> {
+    let planes = board.planes().iter().filter(|(_, p)| p.layer() == layer);
+    let mut shapes: Vec<_> = planes
+        .flat_map(|(id, _)| board.derived().fragments_of(*id).iter().cloned())
+        .collect();
+    let mut drills = Vec::new();
+    for segment in board.net_segments().values() {
+        let at =
+            |anchor| board.anchor_position(segment, anchor, project.library(), project.circuit());
+        for trace in segment.traces().values().filter(|t| t.layer() == layer) {
+            if let (Some(a), Some(b)) = (at(trace.p1()), at(trace.p2())) {
+                shapes.push(Outline::obround_line(a, b, trace.width()));
+            }
+        }
+        for via in segment.vias().values() {
+            let real = board.via_properties(via, segment.net(), project.circuit());
+            let round = |diameter| Outline::circle(diameter).translated(via.position());
+            shapes.push(round(real.size));
+            drills.push(round(real.drill_diameter));
+        }
+    }
+    let tolerance = BoardPhysicalGeometry::arc_tolerance();
+    let mut copper = ch::paths_to_clipper(&shapes, tolerance);
+    ch::unite(&mut copper, NonZero)?;
+    let drills = ch::paths_to_clipper(&drills, tolerance);
+    ch::subtract(&mut copper, &drills, EvenOdd, NonZero)?;
+    Ok(copper)
 }
 
 /// Shifts bodies whose library places them beside their pads.
@@ -187,12 +241,9 @@ fn substrate_z(z: f32, thickness: f32) -> f32 {
 }
 
 impl State {
-    /// `models` are the bodies for parts whose library has none.
-    pub fn load(
-        file: &Path,
-        models: &BTreeMap<String, PathBuf>,
-        markings: &BTreeMap<String, script::Marking>,
-    ) -> Result<Self> {
+    /// Loads the project `file` with what the script adds to it.
+    pub fn load(file: &Path, script: &Script) -> Result<Self> {
+        let markings = &script.markings;
         let file = FilePath::new(file.canonicalize()?).context("project path")?;
         let fs = TransactionalFileSystem::open_ro(&file.parent_dir().context("no parent")?)?;
         let dir = TransactionalDirectory::new(Arc::new(fs), "");
@@ -241,6 +292,7 @@ impl State {
         };
         let mut traces = Vec::new();
         let mut vias = Vec::new();
+        let slabs = data.inner_layer_count as f32 + 1.;
         for segment in board.net_segments().values() {
             let net = net_name(segment.net());
             let at = |anchor| board.anchor_position(segment, anchor, project.library(), circuit);
@@ -269,6 +321,11 @@ impl State {
                     b: vec(b),
                     width: trace.width().to_mm() as f32,
                     top: trace.layer() == Layer::TOP_COPPER,
+                    inside: if trace.layer().is_inner() {
+                        thickness * (1. - trace.layer().copper_number() as f32 / slabs)
+                    } else {
+                        0.
+                    },
                     net: net.clone(),
                     a_pad,
                     b_pad,
@@ -295,7 +352,7 @@ impl State {
             let name = c.name().to_string();
             let pose = Pose::from(&device.transform());
             if !mesh.parts.iter().any(|p| p.name == name) {
-                if let Some(model) = models.get(&name) {
+                if let Some(model) = script.models.get(&name) {
                     let areas = footprint(&project, device).map_or(Vec::new(), pad_areas);
                     let (body, covered) = props::build(model, &name, pose, thickness, &areas)
                         .with_context(|| format!("the model of {name}"))?;
@@ -314,6 +371,17 @@ impl State {
         }
         // Only now all bodies are where they stay.
         mesh.solder(&data);
+        for part in &mut mesh.parts {
+            let Some(color) = script.metal.get(&part.name) else {
+                continue;
+            };
+            let own = [0, 1, 2].map(|i| (part.color[i] * 255.).round() as u8);
+            if own == bytes(color) {
+                // Tinned sheet, darker than the paint it has in the model.
+                part.color = [0.72, 0.73, 0.74, 1.];
+                (part.metallic, part.roughness) = (0.9, 0.36);
+            }
+        }
         let mut prints = snapshot.markings;
         for (name, marking) in markings.iter().filter(|(n, _)| poses.contains_key(*n)) {
             let font = &board.settings().default_font;
@@ -349,6 +417,18 @@ impl State {
                 silk: clip(&surface.silkscreen),
             };
         }
+        let inner = (1..=data.inner_layer_count as usize)
+            .filter_map(Layer::inner_copper)
+            .map(|layer| inner_copper(&project, board, layer))
+            .collect::<Result<_>>()?;
+        let outer = board.planes().iter().filter(|(_, p)| !p.layer().is_inner());
+        let pours = outer
+            .map(|(id, plane)| Pour {
+                net: net_name(plane.net()),
+                top: plane.layer() == Layer::TOP_COPPER,
+                copper: clip(board.derived().fragments_of(*id)),
+            })
+            .collect();
         let mut outline: Vec<Vec2> = data
             .outlines
             .first()
@@ -372,10 +452,12 @@ impl State {
             vias,
             poses,
             sides,
+            inner,
+            pours,
             outline,
             thickness,
             seeds,
-            covered: coverage(&project, id)?,
+            covered: coverage(&project, id, &script.measured)?,
             mesh,
             bare,
             notes,
@@ -416,13 +498,13 @@ impl State {
     }
 }
 
-type Key = (bool, String, Spot, Spot, i32);
+type Key = (bool, String, Spot, Spot, Spot);
 
 impl Trace {
     pub fn key(&self) -> Key {
         let (a, b) = (um(self.a), um(self.b));
-        let width = (self.width * 1000.) as i32;
-        (self.top, self.net.clone(), a.min(b), a.max(b), width)
+        let form = um(Vec2::new(self.width, self.inside));
+        (self.top, self.net.clone(), a.min(b), a.max(b), form)
     }
 
     pub fn length(&self) -> f32 {

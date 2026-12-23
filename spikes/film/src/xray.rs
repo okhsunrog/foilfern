@@ -11,7 +11,7 @@ use resvg::tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
 };
 
-use crate::board::{State, Trace};
+use crate::board::{Polygons, State, Trace};
 use crate::film::Span;
 use crate::tracks::{part, smooth};
 
@@ -87,21 +87,31 @@ impl Plate {
         let place = Transform::from_translate(-view.center.x, -view.center.y)
             .post_scale(scale, -scale)
             .post_translate(size.0 as f32 / 2., size.1 as f32 * 0.45);
-        let mut copper = PathBuilder::new();
-        for path in &state.sides[usize::from(!view.top)].copper {
-            for (i, p) in path.iter().enumerate() {
-                let (x, y) = (p.x as f32 / 1e6, p.y as f32 / 1e6);
-                if i == 0 {
-                    copper.move_to(x, y);
-                } else {
-                    copper.line_to(x, y);
+        let fill = |map: &mut Pixmap, copper: &Polygons, color| {
+            let mut shape = PathBuilder::new();
+            for path in copper {
+                for (i, p) in path.iter().enumerate() {
+                    let (x, y) = (p.x as f32 / 1e6, p.y as f32 / 1e6);
+                    if i == 0 {
+                        shape.move_to(x, y);
+                    } else {
+                        shape.line_to(x, y);
+                    }
                 }
+                shape.close();
             }
-            copper.close();
-        }
-        if let Some(copper) = copper.finish() {
-            let ground = paint(bytes(GROUND));
-            side.fill_path(&copper, &ground, FillRule::EvenOdd, place, None);
+            if let Some(shape) = shape.finish() {
+                map.fill_path(&shape, &paint(color), FillRule::EvenOdd, place, None);
+            }
+        };
+        let copper = &state.sides[usize::from(!view.top)].copper;
+        fill(&mut side, copper, bytes(GROUND));
+        // A pour has the color of its net, darker than the traces.
+        for pour in state.pours.iter().filter(|p| p.top == view.top) {
+            if let Some(tint) = view.nets.iter().find(|t| t.nets.contains(&pour.net)) {
+                let color = tint.color.map(|c| (u16::from(c) * 5 / 8) as u8);
+                fill(&mut side, &pour.copper, color);
+            }
         }
         let draw = |map: &mut Pixmap, trace: &Trace, color| {
             let mut line = PathBuilder::new();
@@ -121,7 +131,8 @@ impl Plate {
         // are pale where they run on the other side, they cut nothing here.
         for (i, tint) in view.nets.iter().enumerate().rev() {
             let own = state.traces.iter().filter(|t| tint.nets.contains(&t.net));
-            let (near, far): (Vec<_>, Vec<_>) = own.partition(|t| t.top == view.top);
+            let (near, far): (Vec<_>, Vec<_>) =
+                own.partition(|t| t.top == view.top && t.inside == 0.);
             let ground = bytes(GROUND);
             let pale =
                 |c: usize| ((u16::from(tint.color[c]) * 2 + u16::from(ground[c]) * 3) / 5) as u8;

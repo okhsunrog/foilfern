@@ -390,6 +390,7 @@ mod tests {
             b: b.into(),
             width: 0.2,
             top,
+            inside: 0.,
             net: "N".into(),
             a_pad: pads.0,
             b_pad: pads.1,

@@ -2,7 +2,7 @@
 //! is an action with a start and a length. Scenes follow each other unless
 //! they say otherwise, so they can also overlap.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -43,6 +43,9 @@ struct File {
     /// marking of the project.
     #[serde(default)]
     markings: BTreeMap<String, Marking>,
+    /// Color of what is metal in the 3D model of a part, by designator.
+    #[serde(default)]
+    metal: BTreeMap<String, String>,
     /// Music and sounds. Without it the film is silent.
     audio: Option<Audio>,
     /// How the agent's log is shown.
@@ -451,12 +454,15 @@ pub struct Script {
     pub sheet: Option<PathBuf>,
     pub models: BTreeMap<String, PathBuf>,
     pub markings: BTreeMap<String, Marking>,
+    pub metal: BTreeMap<String, String>,
     pub audio: Option<Audio>,
     pub feed: Feed,
     pub scenes: Vec<Scene>,
     /// Log lines with their absolute times.
     pub log: Vec<(f32, Line)>,
     pub end: f32,
+    /// Nets whose `{covered:NET:state}` a text tells.
+    pub measured: BTreeSet<String>,
 }
 
 /// Fields every scene may have.
@@ -573,13 +579,20 @@ fn states_of(action: &Action) -> Vec<&String> {
     }
 }
 
+/// The nets in all `{covered:NET:state}` of a script. Measuring one takes
+/// seconds on a board with many pours.
+fn measured(script: &str) -> BTreeSet<String> {
+    let numbers = script.split("{covered:").skip(1);
+    let nets = numbers.filter_map(|rest| rest.split_once(':'));
+    nets.flat_map(|(nets, _)| listed(nets)).collect()
+}
+
 impl Script {
     pub fn load(file: &Path) -> Result<Self> {
         let base = file.parent().unwrap_or(Path::new("."));
-        let raw: File = serde_json::from_slice(
-            &std::fs::read(file).with_context(|| file.display().to_string())?,
-        )?;
-        let mut script = Self::new(raw)?;
+        let text = std::fs::read_to_string(file).with_context(|| file.display().to_string())?;
+        let mut script = Self::new(serde_json::from_str(&text)?)?;
+        script.measured = measured(&text);
         let models = script.models.values_mut();
         let specs = script
             .scenes
@@ -684,11 +697,13 @@ impl Script {
             sheet: raw.sheet,
             models: raw.models,
             markings: raw.markings,
+            metal: raw.metal,
             audio: raw.audio,
             feed: raw.log,
             scenes,
             log,
             end: cursor,
+            measured: BTreeSet::new(),
         })
     }
 }
@@ -718,6 +733,13 @@ mod tests {
         assert_eq!(starts, [0., 0.5, 0.5, 3.5, 3.5, 7.]);
         // A camera move or a caption does not make the film longer.
         assert_eq!(s.end, 4.5);
+    }
+
+    #[test]
+    fn only_nets_named_in_texts_are_measured() {
+        let script = r#"["{covered:USB_DP,USB_DM:a} of {vias:a}","{covered:SCL:b}"]"#;
+        let nets: Vec<_> = measured(script).into_iter().collect();
+        assert_eq!(nets, ["SCL", "USB_DM", "USB_DP"]);
     }
 
     #[test]

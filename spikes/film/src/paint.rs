@@ -69,6 +69,10 @@ struct Levels {
     silk: [f32; 2],
     body: f32,
     parts: f32,
+    /// Copper layers inside the board, and the distance between these and the
+    /// slabs of the board while the layers are apart.
+    inner: usize,
+    gap: f32,
 }
 
 impl Levels {
@@ -80,6 +84,23 @@ impl Levels {
         } else {
             (-offset + lift[1], -1.)
         }
+    }
+
+    /// Like [`Self::at`] for a trace, which can be inside the board.
+    fn of(&self, trace: &Trace, lift: [f32; 2], offset: f32) -> (f32, f32) {
+        let (z, up) = self.at(usize::from(!trace.top), lift, offset);
+        (z + trace.inside, up)
+    }
+
+    /// The slabs between the copper layers from above: their lower and upper
+    /// height in the closed board and how far they moved.
+    fn slabs(&self) -> impl Iterator<Item = [f32; 3]> {
+        let count = self.inner + 1;
+        let height = move |i: usize| self.thickness * (1. - i as f32 / count as f32);
+        (0..count).map(move |i| {
+            let lift = self.gap * (self.inner as f32 - 2. * i as f32);
+            [height(i + 1), height(i), self.body + lift]
+        })
     }
 }
 
@@ -205,7 +226,7 @@ impl Front {
             .trace
             .a
             .lerp(g.trace.b, (own - g.start) / (g.end - g.start));
-        let (z, up) = levels.at(side, levels.copper, 0.06);
+        let (z, up) = levels.of(&g.trace, levels.copper, 0.06);
         let flicker = 1. + 0.18 * (own * 47. + g.trace.a.x * 9.).sin();
         self.sparks[side].disc(at, (g.trace.width * 0.62).max(0.17) * flicker, z, up);
     }
@@ -218,6 +239,10 @@ const WETTING: f32 = 0.4;
 fn solder(part: &str, top: bool) -> String {
     format!("{part} solder {}", SIDE_NAMES[usize::from(!top)])
 }
+
+/// Distance between an inner copper layer and the next slab of the board per
+/// millimeter of `explode`, like that of the outer layers.
+const SLAB_GAP: f32 = 0.7;
 
 /// Seconds of a cut through black on each side.
 const DIP: f32 = 0.24;
@@ -309,14 +334,28 @@ impl<'a> Painter<'a> {
 
     fn levels(&self, t: f32) -> Levels {
         let tracks = &self.film.tracks;
-        let both = |layer: &str| SIDE_NAMES.map(|side| tracks.lift(&format!("{layer}.{side}"), t));
+        let base = self.film.state(&self.film.base);
+        let inner = base.inner.len();
+        // Layers inside the board need room between the outer ones.
+        let gap = if inner > 0 {
+            SLAB_GAP * tracks.get("explode", t)
+        } else {
+            0.
+        };
+        let more = gap * inner as f32;
+        let both = |layer: &str| {
+            let lift = |side: &str| tracks.lift(&format!("{layer}.{side}"), t);
+            [lift("top") + more, lift("bottom") - more]
+        };
         Levels {
-            thickness: self.film.state(&self.film.base).thickness,
+            thickness: base.thickness,
             copper: both("copper"),
             mask: both("mask"),
             silk: both("silk"),
             body: tracks.lift("body", t),
-            parts: tracks.lift("parts", t),
+            parts: tracks.lift("parts", t) + more,
+            inner,
+            gap,
         }
     }
 
@@ -540,15 +579,27 @@ impl<'a> Painter<'a> {
                 .iter()
                 .filter(|p| p.role == role)
             {
-                let raised = p
-                    .positions
-                    .iter()
-                    .map(|[x, y, z]| [*x, *y, z + levels.body]);
-                out.positions.extend(raised);
-                out.normals.extend(&p.normals);
+                // The board stays in one piece until its layers move apart.
+                let whole = [0., levels.thickness, levels.body];
+                let apart: Vec<_> = levels.slabs().collect();
+                for [low, high, lift] in if levels.gap > 0. { apart } else { vec![whole] } {
+                    let share = (high - low) / levels.thickness;
+                    let raised = p.positions.iter();
+                    let raised = raised.map(|[x, y, z]| [*x, *y, low + z * share + lift]);
+                    out.positions.extend(raised);
+                    out.normals.extend(&p.normals);
+                }
             }
             out
         };
+        let slabs = levels.slabs().zip(&film.state(state).inner);
+        for (i, ([low, _, lift], copper)) in slabs.enumerate() {
+            let mut plate = Triangles::default();
+            if levels.gap > 0. {
+                plate.polygons(copper, low + lift - levels.gap, 1.)?;
+            }
+            stage.surface(&format!("copper inside {i}"), plate, COPPER);
+        }
         let opacity = film.tracks.opacity("body", t);
         let dark = Look::flat([0.10, 0.135, 0.18, 1.]);
         let board = Look::flat([0.20, 0.25, 0.19, 1.]);
@@ -606,7 +657,7 @@ impl<'a> Painter<'a> {
     fn copper(&self, stage: &mut Stage, t: f32, flood: f32, levels: &Levels) -> Result<()> {
         let film = self.film;
         let line = |out: &mut Triangles, t: &Trace| {
-            let (z, up) = levels.at(usize::from(!t.top), levels.copper, 0.04);
+            let (z, up) = levels.of(t, levels.copper, 0.04);
             out.capsule(t.a, t.b, t.width, z, up);
         };
         // Copper of a net in the light is drawn on its own.
@@ -677,7 +728,7 @@ impl<'a> Painter<'a> {
                 if let Some(i) = light(&trace.net) {
                     let side = usize::from(!trace.top);
                     let lift = if covered { levels.mask } else { levels.copper };
-                    let (z, up) = levels.at(side, lift, 0.09);
+                    let (z, up) = levels.of(trace, lift, 0.09);
                     lit[i][side].capsule(trace.a, trace.b, trace.width, z, up);
                 }
             }
@@ -757,7 +808,7 @@ impl<'a> Painter<'a> {
             let own = t - l.start;
             if own < l.time + TRAIL[3].1 {
                 let line = |out: &mut Triangles, t: &Trace| {
-                    let (z, up) = levels.at(usize::from(!t.top), levels.copper, 0.1);
+                    let (z, up) = levels.of(t, levels.copper, 0.1);
                     out.capsule(t.a, t.b, t.width * 1.25, z, up);
                 };
                 for g in &plan.traces {

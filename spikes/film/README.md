@@ -69,6 +69,7 @@ one, all moves are the script's.
 | `sheet` | The schematic page as SVG, from an output job. |
 | `models` | STEP files by designator for parts whose library has no 3D model. They are placed on the pads by themselves. `usb-c` is a drawn one. |
 | `markings` | What is printed on parts, by designator, instead of the marking in the project: `{"U1":{"lines":["STM32F","042K6T6"],"date":"6 51"}}`. |
+| `metal` | The color of what is metal in the 3D model of a part, such as the shield of a radio module: `{"U6":"#ffffff"}`. |
 | `audio` | Music and sounds, see below. Without it the film is silent. |
 | `log` | How the lines of the agent's log are shown: `panel` (default) lists the last ones beside the board, `line` only the newest at the bottom. Choose `line` for a film with titles. |
 
@@ -110,7 +111,7 @@ A scene starts when the one before it ends. Every scene can also have:
 | `parts` | The parts of `state` fall onto the board. |
 | `route` | Copper changes to that of state `to`: removed traces burn, moved parts travel, new traces grow and new parts fall. |
 | `fly` | Like `route` for the listed `nets`, one after the other. The camera follows the head of the trace and goes below the board where the trace does. |
-| `explode`, `join` | The layers move apart by `by` (default 7) and together again. |
+| `explode`, `join` | The layers move apart by `by` (default 7) and together again. Copper inside the board comes out between the slabs. |
 | `flip` | The board turns over by `by` degrees (default 180). |
 | `pour` | Planes flow out of their vias. The board gets its body. `state` is optional. |
 | `mask` | Solder mask and print sweep over the board. |
@@ -151,8 +152,10 @@ All copper of one `side` (`bottom` by default) is dark, the `nets` have their
 colors. `"net":"USB_DP,USB_DM"` gives a pair one color. A net needs copper in one
 of the two states only, it may be split in between. The first entry is what
 the picture is about: its traces on the other side lie on top, and light runs
-along them at the end. Those of other nets are pale. `focus` and `zoom` are
-those of `camera`; the default is the first entry.
+along them at the end. Those of other nets are pale. The pour of a net has its
+color too, a bit darker, so the X-ray also shows a trace which cuts through a
+power pour. `focus` and `zoom` are those of `camera`; the default is the first
+entry.
 Change the board to the same state meanwhile, with a `route` of style `flash`
 and `"wait": false`.
 
