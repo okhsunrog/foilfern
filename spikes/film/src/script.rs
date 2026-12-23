@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
+use crate::marking::Marking;
 use crate::overlay::Line;
 
 #[derive(Debug, Deserialize)]
@@ -28,6 +29,9 @@ struct File {
     /// or `usb-c`. They are placed on the pads of the part.
     #[serde(default)]
     models: BTreeMap<String, PathBuf>,
+    /// What is printed on chips, by designator.
+    #[serde(default)]
+    markings: BTreeMap<String, Marking>,
     /// Music and sounds. Without it the film is silent.
     audio: Option<Audio>,
     scenes: Vec<Map<String, Value>>,
@@ -315,6 +319,7 @@ pub struct Script {
     pub states: BTreeMap<String, PathBuf>,
     pub sheet: Option<PathBuf>,
     pub models: BTreeMap<String, PathBuf>,
+    pub markings: BTreeMap<String, Marking>,
     pub audio: Option<Audio>,
     pub scenes: Vec<Scene>,
     /// Log lines with their absolute times.
@@ -531,6 +536,7 @@ impl Script {
             states: raw.states,
             sheet: raw.sheet,
             models: raw.models,
+            markings: raw.markings,
             audio: raw.audio,
             scenes,
             log,

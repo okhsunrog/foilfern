@@ -351,8 +351,8 @@ impl Stage {
         let material = self.material(Look {
             color: part.color,
             glow: [0.; 3],
-            metallic: 0.2,
-            roughness: 0.42,
+            metallic: part.metallic,
+            roughness: part.roughness,
         });
         let board = self.board;
         let world = self.app.world_mut();

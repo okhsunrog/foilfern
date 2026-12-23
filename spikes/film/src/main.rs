@@ -4,6 +4,7 @@
 mod board;
 mod film;
 mod growth;
+mod marking;
 mod master;
 mod overlay;
 mod paint;
@@ -18,6 +19,7 @@ mod synth;
 mod tracks;
 
 use std::collections::VecDeque;
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -58,7 +60,7 @@ enum Task {
     /// Single pictures.
     Still {
         script: PathBuf,
-        /// Existing directory.
+        /// Directory for the pictures.
         dir: PathBuf,
         /// Seconds after the start.
         #[arg(required = true)]
@@ -72,7 +74,7 @@ enum Task {
         script: PathBuf,
         /// WAV, M4A or another audio file.
         out: PathBuf,
-        /// Existing directory for music and effects on their own.
+        /// Directory for music and effects on their own.
         #[arg(long)]
         stems: Option<PathBuf>,
     },
@@ -269,7 +271,7 @@ fn render(film: &Film, out: &Path, size: u32, fps: u32, from: f32, to: f32) -> R
         bail!("ffmpeg failed");
     }
     if film.script.audio.is_some() {
-        std::fs::remove_file(&sound)?;
+        fs::remove_file(&sound)?;
     }
     eprintln!(
         "{count} frames in {:.0} s: {:.0} s for the scenes, {:.0} s for the GPU, {:.0} s waiting for texts and encoder",
@@ -281,8 +283,25 @@ fn render(film: &Film, out: &Path, size: u32, fps: u32, from: f32, to: f32) -> R
     Ok(())
 }
 
+/// Makes the directories the results go to, before any work is done.
+fn prepare(task: &Task) -> Result<()> {
+    let (dir, file) = match task {
+        Task::Check { .. } => (None, None),
+        Task::Still { dir, .. } => (Some(dir), None),
+        Task::Sound { out, stems, .. } => (stems.as_ref(), Some(out)),
+        Task::Board { out, .. } | Task::Render { out, .. } => (None, Some(out)),
+    };
+    let parent = file.and_then(|f| f.parent());
+    for dir in dir.map(PathBuf::as_path).into_iter().chain(parent) {
+        fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
-    match Cli::parse().command {
+    let task = Cli::parse().command;
+    prepare(&task)?;
+    match task {
         Task::Check { script } => timeline(&load(&script)?),
         Task::Board {
             script,

@@ -166,7 +166,7 @@ impl Film {
         // Most of the time goes into 3D models, for each state again.
         let states = thread::scope(|scope| {
             let load = |(name, file): (&String, &PathBuf)| {
-                let state = State::load(file, &script.models)
+                let state = State::load(file, &script.models, &script.markings)
                     .with_context(|| format!("state {name:?}, {}", file.display()))?;
                 Ok((name.clone(), state))
             };
@@ -180,6 +180,14 @@ impl Film {
                 .map(|l| l.join().unwrap_or_else(|_| bail!("loading a state failed")))
                 .collect::<Result<BTreeMap<_, _>>>()
         })?;
+        let models = script.models.keys().map(|name| ("models", name));
+        let markings = script.markings.keys().map(|name| ("markings", name));
+        for (field, name) in models.chain(markings) {
+            ensure!(
+                states.values().any(|s| s.poses.contains_key(name)),
+                "{field}: no part {name:?} on the board"
+            );
+        }
         let shown = script.scenes.iter().find_map(|s| match &s.action {
             Action::Parts { state } => Some(state.clone()),
             Action::Route(r) => Some(r.to.clone()),
@@ -737,6 +745,7 @@ impl Film {
         Some(Pose {
             at: a.at.lerp(b.at, f),
             angle: a.angle + (b.angle - a.angle) * f,
+            bottom: b.bottom,
         })
     }
 

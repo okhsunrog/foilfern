@@ -9,13 +9,15 @@ use foilfern_step::{ModelFootprint, ModelPose, PadArea, PlacedModel, StepModel};
 
 use crate::board::Pose;
 
+/// Heights are above the side of the part.
 struct Builder {
     part: MeshPart,
     pose: Pose,
+    board: f32,
 }
 
 impl Builder {
-    fn new(name: &str, pose: Pose, color: [f32; 4]) -> Self {
+    fn new(name: &str, pose: Pose, board: f32, color: [f32; 4]) -> Self {
         Self {
             part: MeshPart {
                 name: name.to_owned(),
@@ -27,15 +29,13 @@ impl Builder {
                 normals: Vec::new(),
             },
             pose,
+            board,
         }
     }
 
     fn vertex(&mut self, p: [f32; 3], n: [f32; 3]) {
-        let turn = Vec2::from_angle(self.pose.angle.to_radians());
-        let at = turn.rotate(Vec2::new(p[0], p[1])) + self.pose.at;
-        let normal = turn.rotate(Vec2::new(n[0], n[1]));
-        self.part.positions.push([at.x, at.y, p[2]]);
-        self.part.normals.push([normal.x, normal.y, n[2]]);
+        self.part.positions.push(self.pose.place(p, self.board));
+        self.part.normals.push(self.pose.turn(n));
     }
 
     /// Both sides are lit, by the winding; it has to agree with the normals.
@@ -97,9 +97,9 @@ fn slot(width: f32, height: f32, middle: f32) -> Vec<([f32; 2], [f32; 2])> {
 /// A 16-pin USB-C receptacle, 8.94 x 7.35 x 3.16 mm. It mates toward -Y of
 /// the footprint.
 fn usb_c(name: &str, pose: Pose, board: f32) -> Vec<MeshPart> {
-    let (front, rear, middle) = (-4.2, 3.15, board + 1.62);
-    let mut shell = Builder::new(name, pose, [0.70, 0.72, 0.75, 1.]);
-    let mut dark = Builder::new(name, pose, [0.03, 0.03, 0.035, 1.]);
+    let (front, rear, middle) = (-4.2, 3.15, 1.62);
+    let mut shell = Builder::new(name, pose, board, [0.70, 0.72, 0.75, 1.]);
+    let mut dark = Builder::new(name, pose, board, [0.03, 0.03, 0.035, 1.]);
     let (outer, inner) = (slot(8.94, 3.16, middle), slot(8.34, 2.56, middle));
     let count = outer.len();
     for i in 0..count {
@@ -192,13 +192,11 @@ fn step(
         file.display()
     );
     let own = Vec2::from_angle((best.pose.rotation_deg[2] as f32).to_radians());
-    let turn = Vec2::from_angle(pose.angle.to_radians());
     let [dx, dy, dz] = best.pose.position_mm.map(|v| v as f32);
     // Pins reach through the board, so the lowest point is no reference.
     let place = |[x, y, z]: [f32; 3]| {
         let p = own.rotate(Vec2::new(x, y)) + Vec2::new(dx, dy);
-        let p = turn.rotate(p) + pose.at;
-        [p.x, p.y, z + dz + board]
+        pose.place([p.x, p.y, z + dz], board)
     };
     let surfaces = model.triangle_surfaces(0.02)?;
     let parts = surfaces
@@ -216,8 +214,8 @@ fn step(
                     .normals
                     .into_iter()
                     .map(|[x, y, z]| {
-                        let n = turn.rotate(own.rotate(Vec2::new(x, y)));
-                        [n.x, n.y, z]
+                        let n = own.rotate(Vec2::new(x, y));
+                        pose.turn([n.x, n.y, z])
                     })
                     .collect(),
             }
