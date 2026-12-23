@@ -98,6 +98,34 @@ fn a_placement_listed_beside_its_solid_is_no_loss() {
 }
 
 #[test]
+fn a_part_stands_the_same_whichever_side_its_placement_begins_with() {
+    // A box of 2 x 1 x 0.5 mm, turned by 90 degrees and moved to (10, 20, 3).
+    let part_first = include_str!("data/part-in-assembly.step").to_owned();
+    let swap = |text: String, from: &str, to: &str| {
+        assert!(text.contains(from));
+        text.replace(from, to)
+    };
+    // SolidWorks writes the assembly first.
+    let assembly_first = swap(part_first.clone(), "('','',#167,#181)", "('','',#181,#167)");
+    let assembly_first = swap(assembly_first, "('','',#168,#182)", "('','',#182,#168)");
+    for step in [part_first, assembly_first] {
+        let model = StepModel::from_step(step.as_bytes()).unwrap();
+        let surfaces = model.triangle_surfaces(0.01).unwrap();
+        let mut low = [f32::INFINITY; 3];
+        let mut high = [f32::NEG_INFINITY; 3];
+        for point in surfaces.iter().flat_map(|s| &s.positions) {
+            for axis in 0..3 {
+                low[axis] = low[axis].min(point[axis]);
+                high[axis] = high[axis].max(point[axis]);
+            }
+        }
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+        assert!(near(low, [9.5, 19., 3.]), "{low:?}");
+        assert!(near(high, [10.5, 21., 3.5]), "{high:?}");
+    }
+}
+
+#[test]
 fn upstream_models_export_and_mesh_without_a_display() {
     let root = Path::new(env!("LIBREPCB_UPSTREAM_DIR"))
         .join("tests/data/unittests/librepcbcommon/OccModelTest");

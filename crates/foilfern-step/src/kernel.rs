@@ -100,6 +100,13 @@ pub fn placed_solids(document: &metadata::StepDocument) -> Result<Vec<PlacedSoli
     let table = &document.table;
     let styles = document.records.surface_styles()?;
     let assembly = table.step_assy()?;
+    // Which representation a placement names first. The loader takes that one
+    // for the part, but SolidWorks begins with the assembly.
+    let placements: BTreeSet<_> = table
+        .shape_representation_relationship_with_transformation
+        .values()
+        .filter_map(|relation| Some((entity(&relation.rep_1)?, entity(&relation.rep_2)?)))
+        .collect();
     let mut solids = Vec::new();
     let mut reached = BTreeSet::new();
     for root in assembly.top_nodes() {
@@ -107,8 +114,19 @@ pub fn placed_solids(document: &metadata::StepDocument) -> Result<Vec<PlacedSoli
             let node = path.terminal_node();
             let mut matrix = Matrix4::identity();
             for edge in path.edges() {
-                matrix =
-                    matrix * Matrix4::try_from(edge.matrix()).map_err(anyhow::Error::from_boxed)?;
+                let mut placed =
+                    Matrix4::try_from(edge.matrix()).map_err(anyhow::Error::from_boxed)?;
+                let (parent, child) = edge.nodes();
+                let of = |index| table.shape_representation_of_node(assembly.node(index).entity());
+                if let (Some(parent), Some(child)) = (of(parent), of(child))
+                    && placements.contains(&(parent, child))
+                    && !placements.contains(&(child, parent))
+                {
+                    placed = placed
+                        .invert()
+                        .context("a placement in the assembly has no inverse")?;
+                }
+                matrix = matrix * placed;
             }
             let mut ids: BTreeSet<_> = node
                 .shape()
