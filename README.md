@@ -1,174 +1,171 @@
 <p align="center">
-  <img src="docs/assets/foilfern.svg" width="176" height="176" alt="Foilfern logo" />
+  <img src="docs/assets/foilfern.svg" width="96" height="96" alt="Foilfern logo" />
 </p>
 
 <h1 align="center">Foilfern</h1>
 
 <p align="center">
-  <strong>Open-source PCB design in Rust for engineers and AI agents.</strong><br />
-  Go from a design brief to an editable schematic, a routed board, and manufacturing files.
-  Work in the Slint desktop editor, run checks from the command line, or let an agent drive the
-  same project through MCP.
+  <strong>PCB design for AI agents. Open source, written in Rust, compatible with LibrePCB.</strong><br />
+  Give an agent a brief. It picks the parts, reads the datasheets, draws the schematic,
+  places and routes the board, and exports the files for manufacturing.
 </p>
 
 <p align="center">
-  <a href="#build-from-source">Build from source</a> ·
-  <a href="#ai-agents-over-mcp">Connect an agent</a> ·
-  <a href="#stm32g474-routing-example">Routing example</a> ·
-  <a href="docs/status.md">Project status</a>
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#state-of-the-project">State of the project</a> ·
+  <a href="docs/status.md">Changes</a>
 </p>
 
 <p align="center">
-  <img src="docs/assets/stm32g474-3d.png" width="840"
-       alt="3D render of the STM32G474 board with a buck converter footprint, SWD and GPIO headers" />
+  <a href="https://github.com/okhsunrog/foilfern/actions/workflows/ci.yml"><img
+     src="https://github.com/okhsunrog/foilfern/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
-*Codex designed this STM32G474 development board from scratch in Foilfern
-through MCP. It created the schematic, placed the components, and routed
-the entire PCB, including the 5 V to 3.3 V buck converter. Foilfern rendered
-the finished layout in 3D.
-[Read the board and routing experiment](docs/mcp-routing-reliability.md#stm32g474-with-buck-converter-and-bottom-gnd-pour).*
+<p align="center">
+  <img src="docs/assets/tendril.webp" width="960"
+       alt="Parts drop onto a small board, copper traces grow between them, the ground pour flows in, and the finished green board turns" />
+</p>
 
-## What works
+<p align="center"><sub>
+  An agent designed this USB-to-I²C adapter from a half-page brief: 27 parts on two layers,
+  48 minutes, 451 tool calls. Nobody edited the project by hand. A person pointed out one
+  badly routed supply trace, and the agent fixed it.
+</sub></p>
 
-- **Schematics.** Install libraries, pick parts and footprints, place symbols,
-  connect pins, and run electrical rule checks (ERC).
-- **PCB layout.** Set the board outline and rules, place components, and edit
-  traces, vias, and copper pours. Inspect the board in the interactive 3D view.
-- **Routing.** Compare candidates from the same board snapshot by new design
-  rule check (DRC) errors, open connections, via count, and trace length.
-  Preview the changes and apply the chosen candidate as one undo step.
-- **Manufacturing.** Run ERC and DRC, save an editable LibrePCB project, and
-  export Gerber, Excellon, BOM, and pick-and-place files.
+## How it works
 
-## Linux downloads
+Foilfern is an [MCP](https://modelcontextprotocol.io/) server with 119 tools. The
+same tools run from the command line, so any agent with a shell can use them.
 
-Download the GUI AppImage or the GUI/CLI/MCP archive from
-[GitHub Releases](https://github.com/okhsunrog/foilfern/releases).
-See [download instructions and release checks](docs/releases.md) for requirements,
-checksums and console entry points.
+1. **Parts.** The agent searches libraries and suppliers and downloads the
+   datasheets. It checks pinouts and land patterns against their pages.
+2. **Schematic.** The agent says what connects to what. Foilfern draws the page.
+3. **Placement.** The agent decides where parts go and why. Foilfern checks
+   clearances, courtyards and legends, and names the parts that collide.
+4. **Routing.** The agent says what matters, for example that USB goes first and
+   the bottom layer should stay ground. The built-in router tries several
+   strategies and returns candidates to compare. The board stays as it is until
+   the agent applies one, and a single undo takes it back.
+5. **Checks.** Electrical and design rules, and what the rules cannot see: return
+   paths, 3D models beside their pads, chips without a marking.
+6. **Files.** Gerber, drill, BOM, pick and place, STEP, PDF, and an ordinary
+   LibrePCB project that you can open and change.
 
-[![CI](https://github.com/okhsunrog/foilfern/actions/workflows/ci.yml/badge.svg)](https://github.com/okhsunrog/foilfern/actions/workflows/ci.yml)
+![Schematic of the adapter in titled blocks: USB-C input with ESD protection, regulator, microcontroller, buttons, I2C and SWD connectors](docs/assets/tendril-schematic.png)
 
-## Build from source
+### Answers an agent can act on
 
-From the repository root, use a recent stable Rust toolchain. On Debian or
-Ubuntu, [the setup script](scripts/cloud-setup.sh) installs the development
-dependencies and prepares the upstream LibrePCB checkout used by the tests.
+A tool that only says "routing failed" makes an agent guess. On this board every
+rule check passed, yet the 5 V trace cut the ground below the USB lines:
 
-On Linux with Nix, enter the development shell:
+| Before | After |
+| --- | --- |
+| ![The orange 5 V trace runs below the green USB lines and opens the ground layer](docs/assets/usb-ground-before.png) | ![The 5 V trace goes around the USB lines and the ground below them is closed](docs/assets/usb-ground-after.png) |
+| 55 % of USB D+ has ground below it | 100 % |
+
+Foilfern moved the trace out of the way and answered:
+
+> USB_DP has GND under 91% of its length, before 55%; moved VBUS: 28.4 mm of trace
+> instead of 24.9 mm, no more vias; VBUS still opens 1.17 mm below USB_DP near
+> (11.5, 11.7)
+
+The agent learns what got better, what is still in the way, and where. For the rest
+it looked into the datasheet of the ESD chip, found that the chip joins its line
+pins inside, and led the supply out below it.
+
+## Quick start
+
+Release 0.1.0 is older than most of what you read here, so build from source for
+now. Linux on x86_64 is the tested platform.
 
 ```sh
+git clone https://github.com/okhsunrog/foilfern
+cd foilfern
 nix develop
-```
-
-The lock file pins Rust (including Cargo, rustfmt and Clippy), native build and
-desktop libraries, and the upstream sources with their test data and stroke
-fonts. `LIBREPCB_UPSTREAM_DIR` defaults to those read-only sources in the Nix
-store; set it before entering the shell to use your own upstream checkout.
-Normal Cargo output and cache settings remain in effect. The shell supports
-Wayland/X11 and supplies the Vulkan loader; GPU rendering uses the host's
-graphics driver and still requires a supported adapter.
-
-The upstream CLI oracle and Freerouting are optional external tools. Set
-`LIBREPCB_CLI` to the upstream CLI and configure Freerouting separately if you
-want their integration comparisons; the development shell does not install
-either or enable otherwise skipped comparisons automatically.
-
-```sh
-cargo run --locked --release -p foilfern-app -- --project /path/to/board.lpp
-cargo run --locked --release -p foilfern-cli -- open-project /path/to/board.lpp --erc --drc
-```
-
-Add `--tab board3d` to the desktop command to open the 3D view.
-[3D controls and graphics requirements](crates/foilfern-render3d/README.md)
-
-## AI agents over MCP
-
-Foilfern exposes project editing, validation, and exports through the
-[Model Context Protocol](https://modelcontextprotocol.io/). The standalone
-server runs headless. With the embedded server, you can watch the agent work
-in the open project and undo its edits from the desktop editor's history.
-
-Install the standalone server from the checkout.
-
-```sh
 cargo install --locked --path crates/foilfern-mcp
 ```
 
-Tools also run directly without an MCP client:
+Without Nix, [`scripts/cloud-setup.sh`](scripts/cloud-setup.sh) prepares Debian or
+Ubuntu. The build needs an upstream LibrePCB checkout for its stroke font, and both
+ways provide it.
+
+Then connect your agent:
 
 ```sh
-foilfern-mcp call server_info '{}'
-foilfern-mcp --project /path/to/project.lpp batch calls.json --save
-```
+# Claude Code
+claude mcp add --transport stdio foilfern -- foilfern-mcp --workspace "$HOME/LibrePCB-Workspace"
 
-Batch calls share one session and can reference earlier results. Output is JSON
-Lines; errors produce a nonzero exit status. See the [local call contract](docs/mcp-design.md#local-calls-without-an-mcp-client)
-for file/stdin input, preview/apply references and explicit saving.
-
-Register it with your MCP client. The server opens the workspace you pass and
-creates it if needed.
-
-**Codex**
-
-```sh
+# Codex
 codex mcp add foilfern -- foilfern-mcp --workspace "$HOME/LibrePCB-Workspace"
 ```
 
-**Claude Code**
+Other clients need a stdio server with the command `foilfern-mcp`, the argument
+`--workspace` and an absolute path. Foilfern creates the workspace if it does not
+exist.
+
+Try the brief of the board above:
+
+> Design a two-layer USB-to-I2C adapter, no larger than 45 × 30 mm: USB-C with ESD
+> protection, a 3.3 V regulator, a microcontroller with hardware USB, SWD, reset and
+> user buttons, two LEDs and a Qwiic connector. Schematic, parts, placement and
+> routing are your decisions. ERC and DRC have to be clean. Export the files for
+> manufacturing.
+
+To let the agent read datasheets with tables and drawings, install
+[`mistral_ocr`](https://github.com/okhsunrog/mistral_ocr) and set `MISTRAL_API_KEY`;
+recognized pages are paid. With Poppler alone it gets the text layer.
+`foilfern-mcp call server_info '{}'` shows what your machine has.
+
+### Without MCP
 
 ```sh
-claude mcp add --transport stdio foilfern -- foilfern-mcp --workspace "$HOME/LibrePCB-Workspace"
+foilfern-mcp tools                 # all tools with their schemas
+foilfern-mcp guide board           # the workflow an agent follows, also: schematic
+foilfern-mcp --project board.lpp call drc_run '{}'
+foilfern-mcp --project board.lpp batch calls.json --save
 ```
 
-For other clients, configure a stdio server with the command `foilfern-mcp`
-and arguments `--workspace` and the absolute workspace path. To connect to an
-open desktop project, launch the editor with `--mcp` and point a Streamable
-HTTP client at `http://127.0.0.1:8766/mcp`.
+Calls of a batch share a session and can refer to earlier results.
+[Local calls in detail](docs/mcp-design.md#local-calls-without-an-mcp-client)
 
-Try a first design brief.
+### Desktop editor
 
-> Create a 3.3 V LED indicator board with a two-pin power header. Select an LED
-> and series resistor, draw the schematic, and place the parts on a two-layer
-> board. Run ERC and prepare a routing candidate. Show me the preview and DRC
-> result before applying it, then save the project and export the fabrication
-> files.
+```sh
+cargo run --locked --release -p foilfern-app -- --project board.lpp --mcp
+```
 
-[MCP board workflow](docs/mcp-board-workflow.md) · [Server design](docs/mcp-design.md)
+With `--mcp` you can watch an agent work in the open project at
+`http://127.0.0.1:8766/mcp` and undo what it does. `--tab board3d` opens the
+[3D view](crates/foilfern-render3d/README.md).
 
-## STM32G474 routing example
+## State of the project
 
-In a recorded run on an earlier version of the STM32G474 board, the built-in
-router tried three orders from the same placement, design rules, and 57 open
-connections.
+- **Works well:** simple boards with two or four layers, from the brief to the files.
+- **Needs you:** review every board before you order it. Clean checks do not prove
+  that a circuit works.
+- **Still rough:** the desktop editor. It opens, edits and shows projects, but the
+  tools for agents come first.
+- **Hard for it:** dense boards. [Routing experiments and their limits](docs/mcp-routing-reliability.md)
 
-| Initial routing order | Open connections | New DRC errors | Vias | Total trace length |
-| --- | ---: | ---: | ---: | ---: |
-| Constrained pads first | **0** | 0 | **47** | 765.49 mm |
-| Longest connections first | **0** | 0 | 56 | 741.53 mm |
-| Shortest connections first | 1 | 0 | 40 | 719.54 mm |
+Work log and evidence are in [the status page](docs/status.md), plans in
+[the roadmap](docs/roadmap.md).
 
-The chosen route closed every connection with nine fewer vias than the other
-complete candidate. It was previewed, applied, saved, and reopened. Upstream
-LibrePCB reported two pre-existing silkscreen warnings.
-[Routing settings and results](docs/mcp-routing-reliability.md#stm32-comparison-of-initial-orders)
+## LibrePCB
 
-## LibrePCB compatibility
+Foilfern began in September 2026 as a rewrite of
+[LibrePCB](https://github.com/LibrePCB/LibrePCB) in Rust. Both open each other's
+projects and libraries. More than 2,000 tests cover it, many of them against files
+and the command line tool of LibrePCB.
+[Differences and gaps](COMPAT.md)
 
-Foilfern started as `librepcb-rs`, an independent Rust implementation of
-[LibrePCB](https://github.com/LibrePCB/LibrePCB). It aims to preserve
-interoperability with native LibrePCB projects and libraries. Tests cover file
-round trips, migrations, checks, and selected exports against upstream
-fixtures and `librepcb-cli`.
-[Compatibility and known gaps](COMPAT.md) · [Roadmap](docs/roadmap.md)
+## The animation
+
+It comes from [a small tool in this repository](spikes/film/README.md): Bevy renders
+the saved states of a project and works out which traces and parts appeared, moved or
+went. It makes whole films as well, with music and sounds computed from the board.
 
 ## Contributing
-
-[The porting guide](docs/porting-guide.md) covers the upstream reference and
-test setup. The default upstream checkout is `../LibrePCB`; set
-`LIBREPCB_UPSTREAM_DIR` if yours is elsewhere. Set `LIBREPCB_CLI` to an
-upstream CLI binary to enable reference comparisons.
 
 ```sh
 cargo fmt --check
@@ -176,11 +173,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-[Project model and undo](docs/project-model-design.md) ·
-[Routing service](docs/routing-service-design.md)
+`LIBREPCB_UPSTREAM_DIR` points to the LibrePCB checkout, `../LibrePCB` by default.
+Set `LIBREPCB_CLI` to its command line tool to run the comparisons as well.
+[Porting guide](docs/porting-guide.md) ·
+[Project model](docs/project-model-design.md) ·
+[Routing](docs/routing-service-design.md) ·
+[MCP server](docs/mcp-design.md)
 
 ## License
 
-GNU General Public License v3.0 or later. [Full license](LICENSE.txt).
-The original design, file formats, and reference implementation are the work
-of the upstream LibrePCB developers.
+GNU General Public License v3.0 or later, see [LICENSE.txt](LICENSE.txt). The
+original design, the file formats and the reference implementation are the work of
+the LibrePCB developers.
