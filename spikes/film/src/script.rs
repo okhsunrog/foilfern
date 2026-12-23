@@ -258,9 +258,6 @@ pub struct Task {
     /// Passages to mark, in the order of the text.
     #[serde(default)]
     pub marks: Vec<Mark>,
-    /// Small text beside the file name.
-    #[serde(default)]
-    pub note: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

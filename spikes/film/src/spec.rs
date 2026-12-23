@@ -41,7 +41,6 @@ pub struct Spec {
     rows: Vec<Row>,
     marks: Vec<Passage>,
     name: String,
-    note: String,
     columns: usize,
     time: f32,
 }
@@ -200,7 +199,6 @@ impl Spec {
             rows,
             marks,
             name,
-            note: task.note.clone(),
             columns,
             time,
         })
@@ -251,15 +249,12 @@ impl Spec {
         let shift = -170. * leave + 40. * (1. - enter);
         write!(
             svg,
-            r##"<g opacity="{}" transform="translate({shift} 0)"><defs><clipPath id="p"><rect x="{left}" y="{}" width="{width}" height="{view}"/></clipPath><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0f151c" stop-opacity="0"/><stop offset="1" stop-color="#0f151c"/></linearGradient></defs><rect x="{left}" y="{top}" width="{width}" height="{height}" rx="14" fill="#0f151c" stroke="#263340" stroke-width="1.5"/><text x="{}" y="{}" font-size="22" font-weight="700" fill="#ffb38a">{}</text><text x="{}" y="{}" font-size="18" fill="#74879a">{}</text><path d="M{left} {} h{width}" stroke="#1e2933"/><g clip-path="url(#p)">"##,
+            r##"<g opacity="{}" transform="translate({shift} 0)"><defs><clipPath id="p"><rect x="{left}" y="{}" width="{width}" height="{view}"/></clipPath><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0f151c" stop-opacity="0"/><stop offset="1" stop-color="#0f151c"/></linearGradient></defs><rect x="{left}" y="{top}" width="{width}" height="{height}" rx="14" fill="#0f151c" stroke="#263340" stroke-width="1.5"/><text x="{}" y="{}" font-size="22" font-weight="700" fill="#ffb38a">{}</text><path d="M{left} {} h{width}" stroke="#1e2933"/><g clip-path="url(#p)">"##,
             enter * (1. - leave),
             top + head,
             left + inset,
             top + 45.,
             escape(&self.name),
-            left + inset + (self.name.chars().count() as f32 + 2.) * 22. * ADVANCE,
-            top + 45.,
-            escape(&self.note),
             top + head - 6.,
         )?;
         let place = |row: usize, column: usize| {
@@ -391,7 +386,6 @@ mod tests {
         let task = Task {
             file: "SPEC.md".into(),
             marks: marks.collect(),
-            note: String::new(),
         };
         Spec::new(TEXT, "SPEC.md".into(), &task, Format::Tall, 6., Some(0.3))
     }

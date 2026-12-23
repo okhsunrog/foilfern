@@ -88,7 +88,7 @@ A scene starts when the one before it ends. Every scene can also have:
 
 | `do` | |
 |---|---|
-| `spec` | The text the work started from. `file` is Markdown or plain text, `note` a small text beside its name. `marks` are passages to mark: `[{"text":"no larger than 45 × 30 mm","label":"max 45 × 30 mm"}]`, exact words in the order of the text. The labels gather in a list beside the page. |
+| `spec` | The text the work started from. `file` is Markdown or plain text. `marks` are passages to mark: `[{"text":"no larger than 45 × 30 mm","label":"max 45 × 30 mm"}]`, exact words in the order of the text. The labels gather in a list beside the page. |
 | `sheet` | The schematic draws itself. |
 | `outline` | The edge of the board draws itself, the body appears. |
 | `parts` | The parts of `state` fall onto the board. |
