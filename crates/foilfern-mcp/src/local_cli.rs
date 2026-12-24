@@ -213,6 +213,10 @@ pub enum Status {
     Unsaved,
 }
 
+fn with_period(sentence: &str) -> String {
+    format!("{}.", sentence.trim_end().trim_end_matches('.'))
+}
+
 pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Result<Status, String> {
     match &command {
         Command::Tools { name } => {
@@ -273,6 +277,15 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
         Some(_) => Some(patch_call(&calls, save)?),
         None => None,
     };
+    // Known before a long search and not only after it.
+    if let (Some(path), Some(target)) = (&patch_file, target)
+        && !calls[target].tool.ends_with("_apply")
+        && std::path::Path::new(path).exists()
+    {
+        return Err(format!(
+            "Cannot create patch {path}: the file exists. Name another one or remove it."
+        ));
+    }
     // Whether a later call of the batch applies or discards a session-only
     // result.
     let applied_later: Vec<bool> = (0..calls.len())
@@ -316,34 +329,32 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
                 Err(error) => json!({"isError":true,"error":{"message":error}}),
             };
             images.extract(index, &mut response)?;
-            // Without a checked candidate there is no patch to write, but the
-            // trial evidence is still printed so the search need not be rerun.
+            // Without a patch the result is still printed, so that a long
+            // search need not be repeated to see what it found.
             let mut patch_missing = false;
-            if let Some((path, expected)) = patch && response["isError"] != true {
-                match call.tool.as_str(){
-                    "design_preview" => {
-                        patch::save(&runner,path,expected,None)?;
-                        response["structuredContent"]["result"]["patch_path"] = json!(path);
-                    }
-                    "routing_prepare"|"routing_compare" => {
-                        let field=if call.tool=="routing_compare" {"recommended"}else{"candidate"};
-                        match response["structuredContent"]["result"][field].as_str().map(str::to_owned) {
-                            Some(id) => {
-                                patch::save(&runner,path,expected,Some(&id))?;
-                                response["structuredContent"]["result"]["patch_path"] = json!(path);
-                            }
-                            None => {
-                                const MISSING: &str = "No checked routing candidate to save, so no patch was written. The trial result above is complete; inspect it instead of rerunning the search.";
-                                eprintln!("foilfern-mcp: {MISSING}");
-                                let result = &mut response["structuredContent"]["result"];
-                                result["patch_path"] = Value::Null;
-                                result["patch_error"] = json!(MISSING);
-                                patch_missing = true;
-                            }
-                        }
-                    }
-                    _=>{
-                        response["structuredContent"]["result"]["patch_path"] = json!(path);
+            if let Some((path, expected)) = patch
+                && response["isError"] != true
+            {
+                let found = &response["structuredContent"]["result"];
+                let save = |candidate: &Value| match candidate.as_str() {
+                    Some(id) => patch::save(&runner, path, expected, Some(id)),
+                    None => Err("No checked routing candidate to save.".to_owned()),
+                };
+                let saved = match call.tool.as_str() {
+                    "design_preview" => patch::save(&runner, path, expected, None),
+                    "routing_prepare" => save(&found["candidate"]),
+                    "routing_compare" => save(&found["recommended"]),
+                    _ => Ok(()),
+                };
+                let result = &mut response["structuredContent"]["result"];
+                match saved {
+                    Ok(()) => result["patch_path"] = json!(path),
+                    Err(error) => {
+                        let error = format!("{} So no patch was written. The result above is complete, inspect it instead of repeating the call.", with_period(&error));
+                        eprintln!("foilfern-mcp: {error}");
+                        result["patch_path"] = Value::Null;
+                        result["patch_error"] = json!(error);
+                        patch_missing = true;
                     }
                 }
             }

@@ -505,6 +505,13 @@ fn routing_patch_applies_the_selected_copper_in_a_new_process() {
     );
     assert!(result["automatic"].is_object(), "{result}");
     assert!(!std::path::Path::new(&none).exists());
+    // An existing file is refused before the search, not after it.
+    std::fs::write(&none, b"keep").unwrap();
+    let taken = prepare("routing_compare", r#"{"automatic":{}}"#, &none);
+    assert!(!taken.status.success());
+    assert!(taken.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&taken.stderr).contains("the file exists"));
+    assert_eq!(std::fs::read(&none).unwrap(), b"keep");
 }
 
 const PAIR_PCB: &str = r#"(kicad_pcb (version 20260206)
@@ -1099,6 +1106,8 @@ fn png_directory_follows_image_indices_and_reserves_batch_paths_before_edits() {
         assert!(!one(&args).status.success());
         assert!(!single.exists());
     }
+    // An empty directory will do.
+    std::fs::create_dir(&single).unwrap();
     let output = one(&input);
     assert!(
         output.status.success(),
@@ -1156,7 +1165,7 @@ fn png_directory_follows_image_indices_and_reserves_batch_paths_before_edits() {
         &args,
     );
     assert!(!refused.status.success() && refused.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("cannot create PNG directory"));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("is not empty"));
     let missing = run(&[
         "--project",
         project.to_str().unwrap(),

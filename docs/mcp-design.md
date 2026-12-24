@@ -542,9 +542,10 @@ but do not authenticate the producer.
 
 For builtin routing, `call routing_prepare --patch FILE` saves an acceptable
 trial. `call routing_compare --patch FILE` saves the recommended candidate.
-Without a recommendation (or candidate) no file is written; since API 90 the
-trial result is still printed, with `patch_path: null` and `patch_error`, and
-the process exits with status 1.
+Without a recommendation, or if the candidate is not acceptable, no file is
+written. The trial result is still printed, with `patch_path: null` and
+`patch_error`, and the process exits with status 1. An existing file is refused
+before the search begins.
 In a new process `call routing_apply --patch FILE --save` restores the exact
 copper, including retained refill operations. The CLI repeats board checks
 on a snapshot before ordinary apply and never reruns pathfinding. Design
@@ -3109,8 +3110,8 @@ text, warnings and base64 image blocks. Logs and diagnostics go to stderr.
 Protocol dispatch errors have `response.isError: true` and an `error` object.
 Malformed input/setup errors print a diagnostic and return a nonzero exit code.
 
-Use `--png-dir DIR` on `call` or `batch` to save all returned PNGs in a new
-directory. Its parent must exist. Never combine this flag with `--png`.
+Use `--png-dir DIR` on `call` or `batch` to save all returned PNGs in a new or
+empty directory. Its parent must exist. Never combine this flag with `--png`.
 Image indices refer to `response.structuredContent.result.png_paths` instead
 of inline image blocks. Other content and image metadata are preserved.
 The option only changes local delivery. Request images in the tool arguments

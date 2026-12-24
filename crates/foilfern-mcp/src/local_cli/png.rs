@@ -135,8 +135,20 @@ impl Output {
     }
 }
 
+/// An empty directory is as good as a new one. Another one has files which
+/// the new images could be mistaken for.
 fn create_dir(path: &str) -> Result<(), String> {
-    fs::create_dir(path).map_err(|e| format!("cannot create PNG directory {path}: {e}"))
+    match fs::read_dir(path) {
+        Ok(mut files) => match files.next() {
+            None => Ok(()),
+            Some(_) => Err(format!(
+                "The PNG directory {path} is not empty. Name a new one."
+            )),
+        },
+        Err(_) => {
+            fs::create_dir(path).map_err(|e| format!("cannot create PNG directory {path}: {e}"))
+        }
+    }
 }
 
 fn save(block: &Value, path: &Path) -> Result<(), String> {
