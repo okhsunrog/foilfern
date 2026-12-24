@@ -129,6 +129,15 @@ fn is_rail(name: &str) -> bool {
     {
         return true;
     }
+    // A measured, detected or switched supply is a signal: VBUS_SENSE.
+    let words = name.split(['_', '-', '.']).skip(1);
+    let signal = [
+        "SENSE", "SNS", "SEN", "DET", "DETECT", "DIV", "MON", "MEAS", "ADC", "FB", "EN", "PG",
+        "GOOD", "OK", "FLT", "FAULT", "OVP", "UVLO", "ILIM",
+    ];
+    if words.clone().any(|word| signal.contains(&word)) {
+        return false;
+    }
     [
         "VBUS", "VCC", "VDD", "VIN", "VBAT", "VSYS", "VOUT", "VEXT", "VMOT",
     ]
@@ -939,7 +948,10 @@ mod tests {
         for name in ["+3V3", "VBUS", "3V3", "5V", "VDDA", "VBAT_SW", "/VCC"] {
             assert!(is_rail(name), "{name}");
         }
-        for name in ["VREF", "SDA", "3", "V", "EN_5V", "LED_USER", "NRST"] {
+        for name in ["VREF", "SDA", "3", "V", "EN_5V", "LED_USER", "NRST"]
+            .into_iter()
+            .chain(["VBUS_SENSE", "VBUS_FS_DET", "VBAT_DIV", "VOUT_FB", "VCC_EN"])
+        {
             assert!(!is_rail(name), "{name}");
         }
         assert!(is_ground("GND") && is_ground("AGND") && !is_ground("GND_SENSE"));
