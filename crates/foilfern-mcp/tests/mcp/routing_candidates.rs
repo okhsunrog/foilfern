@@ -878,7 +878,7 @@ fn pad_fanout_checks_ambiguous_edits_and_layer_geometry_without_touching_the_boa
             json!(["R1.1",{"component":"R1","pad":"1"}]),
             "only one fanout",
         ),
-        ("pads", json!(vec!["R1.1"; 257]), "512"),
+        ("pads", json!(vec!["R1.1"; 2049]), "at most 4096"),
         ("pads", json!(["R1.missing"]), "does not exist"),
         ("size", json!(0.3), "exceed"),
         ("width", json!(0.71), "contain the trace"),

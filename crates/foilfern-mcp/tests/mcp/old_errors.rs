@@ -1,6 +1,9 @@
-//! Errors which were on the board before do not block a candidate.
+//! Errors which were on the board before do not block a candidate, and a
+//! refusal names what does.
 
 use foilfern_mcp::Session;
+use foilfern_mcp::error::ToolResult;
+use foilfern_mcp::outcome::ToolOutput;
 use foilfern_mcp::tools::{board_edit, output, routing};
 use serde_json::{Value, json};
 
@@ -13,12 +16,33 @@ fn vias(session: &mut Session, distance: f64) {
     }
 }
 
-fn copper(session: &mut Session, traces: Value) {
-    let request = args(json!({ "traces": traces }));
-    let job = routing::prepare_copper_job(session, request).unwrap();
+/// Prepares explicit copper and tries to apply it.
+fn try_copper(session: &mut Session, request: Value) -> ToolResult<ToolOutput> {
+    let job = routing::prepare_copper_job(session, args(request)).unwrap();
     let candidate = routing::finish_prepare(session, routing::run_job(job).unwrap()).unwrap();
     let key = json!({"candidate": candidate.result["candidate"]});
-    routing::routing_apply(session, args(key)).unwrap();
+    routing::routing_apply(session, args(key))
+}
+
+fn copper(session: &mut Session, traces: Value) {
+    try_copper(session, json!({ "traces": traces })).unwrap();
+}
+
+#[test]
+fn a_refusal_names_the_reason() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let straight = json!({"from": "R1.1", "to": "R2.1", "layer": "top", "width": 0.2});
+    copper(&mut session, json!([straight]));
+    let board = &session.project().unwrap().project().boards()[0];
+    let segments = board.net_segments().values();
+    let trace = segments.flat_map(|segment| segment.traces().keys()).next();
+    let trace = trace.unwrap().to_string();
+    let error = try_copper(&mut session, json!({"remove_traces": [trace]})).unwrap_err();
+    let reason = "Nets lose connections: A has 1 open connections instead of 0, now R1.1 to R2.1";
+    let other = reason.replace("R1.1 to R2.1", "R2.1 to R1.1");
+    let text = error.to_string();
+    assert!(text.contains(reason) || text.contains(&other), "{text}");
 }
 
 fn clearance_errors(session: &mut Session) -> usize {

@@ -76,9 +76,10 @@ impl RoutingService {
             ));
         };
         if !info.validation.acceptable {
-            return Err(RoutingError::Refused(
-                "Cannot save a routing patch that failed validation.".into(),
-            ));
+            return Err(RoutingError::Refused(format!(
+                "Cannot save a routing patch that failed validation. {}",
+                info.validation.refusal()
+            )));
         }
         let patch = RoutingPatch {
             project: info.project,

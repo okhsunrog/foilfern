@@ -291,7 +291,10 @@ impl RoutingCandidate {
             return if v.acceptable {
                 Ok(())
             } else {
-                Err(RoutingError::Refused("The candidate failed routing validation. Inspect its DRC, connectivity and board requirements.".into()))
+                Err(RoutingError::Refused(format!(
+                    "The candidate failed routing validation. {}",
+                    v.refusal()
+                )))
             };
         }
         let RoutingCandidateDetails::Builtin { request, .. } = &self.info.details else {

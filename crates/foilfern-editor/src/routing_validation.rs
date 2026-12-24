@@ -25,6 +25,7 @@ use crate::commands::autoroute::{RoutingObject, RoutingObjectKind};
 use crate::{ProjectEditor, Result, routing_stats};
 
 mod identity;
+mod refusal;
 mod spare;
 mod supply;
 use identity::same_findings;

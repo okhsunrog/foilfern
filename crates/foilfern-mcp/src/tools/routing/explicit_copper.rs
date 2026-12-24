@@ -301,10 +301,12 @@ impl RoutingCopperArgs {
                 .iter()
                 .map(|trace| trace.points.len())
                 .sum::<usize>();
-        if total > 512 {
-            return Err(ToolError::invalid(
-                "Supply at most 512 placements, vias, traces, removals, intermediate points, planes, outline vertices, required pads and aperture pad selections combined. Each fanout pad counts as two plus one for an optional exit.",
-            ));
+        // The power copper of one board needs several hundred.
+        const MAX_ITEMS: usize = 4096;
+        if total > MAX_ITEMS {
+            return Err(ToolError::invalid(format!(
+                "Supply at most {MAX_ITEMS} placements, vias, traces, removals, intermediate points, planes, outline vertices, required pads and aperture pad selections combined, not {total}. Each fanout pad counts as two plus one for an optional exit.",
+            )));
         }
         let native_board = project
             .board(board)
