@@ -196,7 +196,8 @@ then use `design_rules_preview` to see the changes and their effect on DRC.
 Apply the reviewed patch with `design_rules_set` and the preview's revision.
 `inner_layers` counts inner copper layers. A value of `0` means two total
 layers, and `2` means four. Save the applied profile with `project_save`.
-`net_class_set` assigns routing dimensions to selected nets.
+`net_class_set` assigns routing dimensions to selected nets, and a
+`min_clearance` larger than the one of the board where nets need more distance.
 Omit `trace_width` from builtin routing requests to honor the per-net
 widths. An explicit value applies to all selected nets. A net class sets
 the default for future routing, so use `trace_update` or reroute selected

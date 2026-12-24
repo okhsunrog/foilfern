@@ -31,6 +31,7 @@ use crate::error::{ToolError, ToolResult};
 use crate::outcome::ToolOutput;
 use crate::resolve;
 use crate::session::Session;
+use crate::tools::board_edit::unsigned;
 use crate::tools::circuit::{component_detail, nets_json};
 use crate::tools::write::write;
 use crate::units::{PointMm, angle, length};
@@ -241,6 +242,17 @@ pub struct NetClassSetArgs {
     /// Default via drill diameter of the class in mm.
     #[serde(default)]
     pub default_via_drill: Option<f64>,
+    /// Least distance of these nets to copper of other nets in mm, on the
+    /// whole board. It can only widen the distance of the board rules, and 0
+    /// takes that one.
+    #[serde(default)]
+    pub min_clearance: Option<f64>,
+    /// Least trace width in mm, 0 for the board rule.
+    #[serde(default)]
+    pub min_trace_width: Option<f64>,
+    /// Least via drill diameter in mm, 0 for the board rule.
+    #[serde(default)]
+    pub min_via_drill: Option<f64>,
     /// Fail with `stale_revision` if the project revision differs.
     #[serde(default)]
     pub expected_revision: Option<u64>,
@@ -1077,6 +1089,10 @@ pub fn net_class_set(session: &mut Session, args: NetClassSetArgs) -> ToolResult
         .default_via_drill
         .map(|d| positive(d, "default_via_drill"))
         .transpose()?;
+    let minimum = |value: Option<f64>, name| value.map(|v| unsigned(v, name)).transpose();
+    let clearance = minimum(args.min_clearance, "min_clearance")?;
+    let min_width = minimum(args.min_trace_width, "min_trace_width")?;
+    let min_drill = minimum(args.min_via_drill, "min_via_drill")?;
     let done = write(session, "net_class_set", args.expected_revision, |tx| {
         let class = match existing {
             Some(id) => {
@@ -1097,6 +1113,20 @@ pub fn net_class_set(session: &mut Session, args: NetClassSetArgs) -> ToolResult
                 default_via_drill: drill,
             })?,
         };
+        if clearance.or(min_width).or(min_drill).is_some() {
+            let edited = tx.project().circuit().net_class(class);
+            let mut edited = edited.cloned().expect("the class was just edited");
+            if let Some(clearance) = clearance {
+                edited.set_min_copper_copper_clearance(clearance);
+            }
+            if let Some(width) = min_width {
+                edited.set_min_copper_width(width);
+            }
+            if let Some(drill) = min_drill {
+                edited.set_min_via_drill_diameter(drill);
+            }
+            tx.apply(Mutation::UpdateNetClass(edited))?;
+        }
         for net in nets {
             tx.run(EditNet {
                 net: NetRef::Id(net),
@@ -1122,6 +1152,9 @@ pub fn net_class_set(session: &mut Session, args: NetClassSetArgs) -> ToolResult
         "name": nc.map(|n| n.name().as_str()),
         "default_trace_width": nc.and_then(|n| n.default_trace_width()).map(crate::units::mm),
         "default_via_drill": nc.and_then(|n| n.default_via_drill()).map(crate::units::mm),
+        "min_clearance": nc.map(|n| n.min_copper_copper_clearance().to_mm()),
+        "min_trace_width": nc.map(|n| n.min_copper_width().to_mm()),
+        "min_via_drill": nc.map(|n| n.min_via_drill_diameter().to_mm()),
         "nets": members,
     });
     done.output(

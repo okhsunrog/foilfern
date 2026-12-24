@@ -951,8 +951,9 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Create or edit a net class (default trace width, via drill) and \
-                       assign nets to it (e.g. wider power traces)."
+        description = "Create or edit a net class (default trace width and via drill, minimum \
+                       clearance, width and drill) and assign nets to it (e.g. wider power \
+                       traces). Router and DRC use its limits on the whole board."
     )]
     async fn net_class_set(
         &self,

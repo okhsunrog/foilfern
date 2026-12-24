@@ -291,11 +291,21 @@ fn design_rc_circuit_with_populated_library() {
             nets: vec!["VCC".into(), "GND".into()],
             default_trace_width: Some(0.5),
             default_via_drill: None,
+            min_clearance: Some(0.3),
+            min_trace_width: Some(0.4),
+            min_via_drill: None,
             expected_revision: None,
         },
     )
     .unwrap();
     assert_eq!(out.result["nets"].as_array().unwrap().len(), 2);
+    // Another edit changes only what it names.
+    let edit = serde_json::json!({"net_class": "Power", "min_trace_width": 0});
+    let out = schematic_edit::net_class_set(&mut session, serde_json::from_value(edit).unwrap());
+    let class = out.unwrap().result;
+    assert_eq!(class["min_clearance"], 0.3);
+    assert_eq!(class["min_trace_width"], 0.0);
+    assert_eq!(class["default_trace_width"], 0.5);
     schematic_edit::symbol_move(
         &mut session,
         SymbolMoveArgs {
