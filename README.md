@@ -79,9 +79,9 @@ pins inside, and led the supply out below it.
 Download the tool server for Linux on x86_64 (glibc 2.35 or newer):
 
 ```sh
-curl -LO https://github.com/okhsunrog/foilfern/releases/download/v0.2.0/foilfern-0.2.0-linux-x86_64.tar.gz
-tar xf foilfern-0.2.0-linux-x86_64.tar.gz
-install -D foilfern-0.2.0-linux-x86_64/bin/foilfern-mcp ~/.local/bin/foilfern-mcp
+curl -LO https://github.com/okhsunrog/foilfern/releases/download/v0.2.1/foilfern-0.2.1-linux-x86_64.tar.gz
+tar xf foilfern-0.2.1-linux-x86_64.tar.gz
+install -D foilfern-0.2.1-linux-x86_64/bin/foilfern-mcp ~/.local/bin/foilfern-mcp
 ```
 
 The archive also has the desktop editor and the command line tool, and there is an

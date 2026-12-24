@@ -1,16 +1,16 @@
 [package]
 name = "foilfern-editor"
-version = "0.2.0"
+version = "0.2.1"
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 bitflags = "2.13.2"
-clipper = { version = "0.2.0", path = "../clipper" }
+clipper = { version = "0.2.1", path = "../clipper" }
 libm = "0.2.16"
-foilfern-autoroute = { version = "0.2.0", path = "../foilfern-autoroute" }
-foilfern-core = { version = "0.2.0", path = "../foilfern-core" }
-foilfern-i18n = { version = "0.2.0", path = "../foilfern-i18n" }
+foilfern-autoroute = { version = "0.2.1", path = "../foilfern-autoroute" }
+foilfern-core = { version = "0.2.1", path = "../foilfern-core" }
+foilfern-i18n = { version = "0.2.1", path = "../foilfern-i18n" }
 log = "0.4.34"
 parking_lot = { version = "0.12.5", features = ["arc_lock"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -18,7 +18,7 @@ static_assertions = "1.1.0"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 which = "8.0.6"
-foilfern-scene = { version = "0.2.0", path = "../foilfern-scene" }
+foilfern-scene = { version = "0.2.1", path = "../foilfern-scene" }
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 sha2 = "0.11.1"

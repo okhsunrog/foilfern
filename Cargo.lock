@@ -2133,7 +2133,7 @@ dependencies = [
 
 [[package]]
 name = "clipper"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libm",
  "thiserror 2.0.21",
@@ -3161,7 +3161,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "foilfern-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "clap",
@@ -3195,7 +3195,7 @@ dependencies = [
 
 [[package]]
 name = "foilfern-app-ui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "foilfern-i18n",
  "slint",
@@ -3204,7 +3204,7 @@ dependencies = [
 
 [[package]]
 name = "foilfern-autoroute"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "foilfern-core",
  "foilfern-i18n",
@@ -3215,7 +3215,7 @@ dependencies = [
 
 [[package]]
 name = "foilfern-canvas"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "foilfern-core",
  "kurbo 0.13.1",
@@ -3231,7 +3231,7 @@ dependencies = [
 
 [[package]]
 name = "foilfern-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "env_logger",
@@ -3248,7 +3248,7 @@ dependencies = [
 
 [[package]]
 name = "foilfern-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alphanumeric-sort",
  "bitflags 2.13.2",
@@ -3295,7 +3295,7 @@ dependencies = [
 
 [[package]]
 name = "foilfern-editor"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bitflags 2.13.2",
  "chrono",
@@ -3319,7 +3319,7 @@ dependencies = [
 
 [[package]]
 name = "foilfern-graphics"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.23.1",
  "foilfern-canvas",
@@ -3339,14 +3339,14 @@ dependencies = [
 
 [[package]]
 name = "foilfern-i18n"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "sys-locale",
 ]
 
 [[package]]
 name = "foilfern-import"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3372,7 +3372,7 @@ dependencies = [
 
 [[package]]
 name = "foilfern-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alphanumeric-sort",
  "axum",
@@ -3411,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "foilfern-network"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.23.1",
  "foilfern-core",
@@ -3435,7 +3435,7 @@ dependencies = [
 
 [[package]]
 name = "foilfern-render3d"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bevy",
  "clipper",
@@ -3451,7 +3451,7 @@ dependencies = [
 
 [[package]]
 name = "foilfern-scene"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clipper",
  "fastrand",
@@ -3471,7 +3471,7 @@ dependencies = [
 
 [[package]]
 name = "foilfern-step"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clipper",
@@ -9510,7 +9510,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "ts2po"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "foilfern-i18n",

@@ -1,6 +1,6 @@
 [package]
 name = "foilfern-core"
-version = "0.2.0"
+version = "0.2.1"
 edition.workspace = true
 license.workspace = true
 
@@ -8,7 +8,7 @@ license.workspace = true
 alphanumeric-sort = "1.5.8"
 bitflags = "2.13.2"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
-clipper = { version = "0.2.0", path = "../clipper" }
+clipper = { version = "0.2.1", path = "../clipper" }
 csv = "1.4.0"
 dashu-ratio = { version = "0.6.1", default-features = false, features = ["std"] }
 dunce = "1.0.5"
@@ -20,7 +20,7 @@ icu_collator = "2.3.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 interactive-html-bom = "0.2.0"
 libm = "0.2.16"
-foilfern-i18n = { version = "0.2.0", path = "../foilfern-i18n" }
+foilfern-i18n = { version = "0.2.1", path = "../foilfern-i18n" }
 log = "0.4.34"
 md-5 = "0.11.0"
 path-clean = "1.0.1"

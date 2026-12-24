@@ -16,8 +16,8 @@ Linux x86_64 releases provide:
 For the AppImage, enable execution and start it:
 
 ```sh
-chmod +x Foilfern-0.2.0-x86_64.AppImage
-./Foilfern-0.2.0-x86_64.AppImage
+chmod +x Foilfern-0.2.1-x86_64.AppImage
+./Foilfern-0.2.1-x86_64.AppImage
 ```
 
 If FUSE is unavailable, use `APPIMAGE_EXTRACT_AND_RUN=1` before the command.
@@ -27,8 +27,8 @@ a supported graphics adapter. The headless CLI and MCP do not need a display.
 The same AppImage can run either console program:
 
 ```sh
-./Foilfern-0.2.0-x86_64.AppImage --run-cli --help
-./Foilfern-0.2.0-x86_64.AppImage --run-mcp call server_info '{}'
+./Foilfern-0.2.1-x86_64.AppImage --run-cli --help
+./Foilfern-0.2.1-x86_64.AppImage --run-mcp call server_info '{}'
 ```
 
 For the native archive, unpack it and run a program from `bin/`. GUI use also
@@ -57,7 +57,7 @@ evidence (screenshot and JSON reports) are retained as workflow artifacts for
 14 days.
 
 To publish, align the GUI/CLI/MCP package versions and push the corresponding
-`vVERSION` tag, for example `v0.2.0`. The version guard rejects mismatches. After
+`vVERSION` tag, for example `v0.2.1`. The version guard rejects mismatches. After
 all checks, packaging and checksum validation succeed, the workflow creates a
 draft GitHub Release, attaches the checked files, then publishes it. Failed
 builds never publish a release. Rerunning publication against an existing release
