@@ -622,6 +622,16 @@ async fn seeded_runner_with(
     root: &std::path::Path,
     source: Value,
 ) -> foilfern_mcp::local::LocalRunner {
+    let model =
+        crate::common::test_data_dir().join("unittests/librepcbcommon/OccModelTest/model.step");
+    seeded_runner_with_model(root, source, std::fs::read(model).unwrap()).await
+}
+
+async fn seeded_runner_with_model(
+    root: &std::path::Path,
+    source: Value,
+    model: Vec<u8>,
+) -> foilfern_mcp::local::LocalRunner {
     let mut session = Session::new();
     project::workspace_open(
         &mut session,
@@ -631,10 +641,8 @@ async fn seeded_runner_with(
     .unwrap();
     let mock = MockServer::start().await;
     mount(&mock, source).await;
-    let model =
-        crate::common::test_data_dir().join("unittests/librepcbcommon/OccModelTest/model.step");
     Mock::given(path(format!("/qAxj6KHrDKw4blvCG8QJPs7Y/{MODEL}")))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(std::fs::read(model).unwrap()))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(model))
         .mount(&mock)
         .await;
     let provider = EasyEdaProvider::with_base(
@@ -911,6 +919,61 @@ async fn edit_library(runner: &foilfern_mcp::local::LocalRunner, edit: Value) ->
         preview["result"]["apply"].clone(),
     )
     .await
+}
+
+#[tokio::test]
+async fn a_turned_model_is_found_and_corrected() {
+    // A bar of 3 x 0.4 mm over both pads. The file has a box of 2 x 1 mm,
+    // turned and moved in an assembly.
+    let file = include_str!("../../../foilfern-step/tests/data/part-in-assembly.step");
+    let bar = |line: &str| {
+        if !line.contains("=CARTESIAN_POINT") {
+            // The direction of the box in the assembly.
+            return line
+                .replace("#180=DIRECTION('',(0.0", "#180=DIRECTION('',(1.0")
+                .replace("(1.000000,1.000000,", "(1.000000,0.000000,");
+        }
+        line.replace("(10.000000,20.000000,3.", "(0.000000,0.000000,0.")
+            .replace("1.000000,", "1.500000,")
+            .replace("0.500000,0", "0.200000,0")
+    };
+    let model: Vec<_> = file.lines().map(bar).collect();
+    let mut raw = source();
+    let node = json!({"attrs":{"uuid":MODEL,"title":"Body","c_origin":"200,200"}});
+    raw["result"]["packageDetail"]["dataStr"]["shape"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(format!("SVGNODE~{node}")));
+    let tmp = tempfile::tempdir().unwrap();
+    let model = model.join("\n").into_bytes();
+    let runner = seeded_runner_with_model(tmp.path(), raw, model).await;
+    let import = json!({"lcsc":"C123","cache":"offline"});
+    let imported = invoke(&runner, "part_import", import).await;
+    let device = imported["result"]["device"]["uuid"].clone();
+    invoke(&runner, "project_create", json!({"name":"Models"})).await;
+    let part = imported["result"]["add_component"].clone();
+    let added = invoke(&runner, "component_add", part).await;
+    let place = json!({"component":added["result"]["designator"],"position":{"x":20,"y":20}});
+    invoke(&runner, "device_place", place).await;
+    let review = async || {
+        let review = invoke(&runner, "board_assembly_review", json!({})).await;
+        (
+            review["result"]["models"].clone(),
+            review["warnings"].clone(),
+        )
+    };
+    let clean = json!({"parts":1,"missing":[],"off_pads":[],"unreadable":[]});
+    assert_eq!(review().await.0, clean);
+
+    let wrong = json!({"device":device,"model":{"rotation":{"z":90}},"update_project":true});
+    edit_library(&runner, wrong).await;
+    let (models, warnings) = review().await;
+    assert!(warnings.to_string().contains("seems to be turned"));
+    assert_eq!(models["off_pads"], json!([]), "{models}");
+    let row = &models["turned"][0];
+    assert_eq!(row["designator"], added["result"]["designator"], "{models}");
+    edit_library(&runner, row["library_edit_preview"].clone()).await;
+    assert_eq!(review().await.0, clean);
 }
 
 #[tokio::test]

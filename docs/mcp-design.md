@@ -1354,6 +1354,10 @@ change. The review does not gate apply.
   `off_pads` lists models which leave pads free, with `pads`,
   `pads_with_model` and, where a better position is known, the
   `library_edit_preview` arguments which correct library and project.
+  `turned` (API 101) lists models whose leads stand beside the pads and would
+  stand on them after a quarter or half turn, with the same kind of
+  correction. A body above the pads can hide this from `off_pads`. Square
+  chips and bodies without leads look right in more than one direction.
   `unreadable` lists files the STEP reader refuses. Test points and bare
   copper are not counted. `unmarked` (API 97) names chips without the
   attribute `MARKING`. It is a hint and no warning, only the look of 3D views

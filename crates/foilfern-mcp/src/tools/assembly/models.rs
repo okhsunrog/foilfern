@@ -23,11 +23,17 @@ pub(super) struct ModelReview {
     pub warnings: Vec<String>,
 }
 
+struct Measured {
+    fit: ModelFit,
+    /// The pose after a turn, if the leads stand beside the pads now.
+    turned: Option<ModelPose>,
+}
+
 fn measure(
     package: &Package,
     footprint: &Footprint,
     model: &PackageModel,
-) -> Result<ModelFit, String> {
+) -> Result<Measured, String> {
     let bytes = package
         .directory()
         .read(&model.file_name())
@@ -35,7 +41,12 @@ fn measure(
     let outline = StepModel::from_step(&bytes)
         .and_then(|model| ModelFootprint::new(&model))
         .map_err(|e| e.to_string())?;
-    Ok(outline.fit(ModelPose::from(footprint), &pad_areas(footprint)))
+    let (pose, pads) = (ModelPose::from(footprint), pad_areas(footprint));
+    let fit = outline.fit(pose, &pads);
+    // Where moving helps, the model is misplaced and not turned.
+    let moves = fit.is_improved();
+    let turned = (!moves).then(|| outline.turned(pose, &pads)).flatten();
+    Ok(Measured { fit, turned })
 }
 
 /// Checks the model of every mounted part of the board. Parts of one
@@ -48,6 +59,7 @@ pub(super) fn review(project: &Project, board: BoardId) -> ToolResult<ModelRevie
     let mut measured = BTreeMap::new();
     let mut missing = Vec::new();
     let mut off_pads = Vec::new();
+    let mut turned = Vec::new();
     let mut unreadable = Vec::new();
     let mut unmarked = Vec::new();
     let mut parts = 0;
@@ -96,8 +108,17 @@ pub(super) fn review(project: &Project, board: BoardId) -> ToolResult<ModelRevie
             Entry::Vacant(entry) => entry.insert(measure(package, footprint, model)),
         };
         match fit {
-            Ok(fit) if fit.given.contact.is_complete() => {}
-            Ok(fit) => {
+            Ok(Measured {
+                turned: Some(pose), ..
+            }) => {
+                let [x, y, _] = pose.position_mm;
+                let better = json!({"device":device.lib_device(),"footprint":footprint.uuid(),
+                    "model":{"rotation":{"z":pose.rotation_deg[2]},"position":{"x":x,"y":y}},
+                    "update_project":true});
+                turned.push(json!({"designator":name,"library_edit_preview":better}));
+            }
+            Ok(Measured { fit, .. }) if fit.given.contact.is_complete() => {}
+            Ok(Measured { fit, .. }) => {
                 let contact = fit.given.contact;
                 let better = fit.is_improved().then(|| {
                     json!({"device":device.lib_device(),"footprint":footprint.uuid(),
@@ -126,12 +147,24 @@ pub(super) fn review(project: &Project, board: BoardId) -> ToolResult<ModelRevie
             names.join(", ")
         ));
     }
+    if !turned.is_empty() {
+        let names: Vec<_> = (turned.iter())
+            .filter_map(|row: &Value| row["designator"].as_str())
+            .collect();
+        warnings.push(format!(
+            "The 3D model seems to be turned, its leads stand beside the pads: {}. models.turned has the correction. Look at the part afterwards.",
+            names.join(", ")
+        ));
+    }
     if !unreadable.is_empty() {
         warnings.push("Some 3D models could not be read. See models.unreadable.".into());
     }
     let off_pads: Vec<_> = off_pads.into_iter().map(|(_, row)| row).collect();
     let mut json =
         json!({"parts":parts,"missing":missing,"off_pads":off_pads,"unreadable":unreadable});
+    if !turned.is_empty() {
+        json["turned"] = json!(turned);
+    }
     // Only the look of the 3D view depends on it, so this is no warning.
     if !unmarked.is_empty() {
         json["unmarked"] = json!({"designators":unmarked,

@@ -36,7 +36,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     String::new()
                 };
-                println!("{name}: {}{better}", show(fit.given));
+                let pose = fit.given.pose;
+                let standing = outline.standing_on(pose, &pads).unwrap_or(0.) * 100.;
+                let turned = outline.turned(pose, &pads);
+                let turned = turned.map(|pose| format!(" | turned: {:?}", pose.rotation_deg));
+                // Whether a wrong direction would be found.
+                let wrong = [90., 180., 270.].map(|turn| {
+                    let mut wrong = pose;
+                    wrong.rotation_deg[2] += turn;
+                    outline.turned(wrong, &pads).is_some()
+                });
+                let found = wrong.iter().filter(|found| **found).count();
+                println!(
+                    "{name}: {}, {standing:.0}% of the leads on pads, {found} of 3 wrong turns seen{better}{}",
+                    show(fit.given),
+                    turned.unwrap_or_default()
+                );
             }
         }
     }

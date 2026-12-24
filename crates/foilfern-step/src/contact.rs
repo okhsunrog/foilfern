@@ -11,6 +11,10 @@ const CONTACT_HEIGHT: f64 = 0.35;
 /// Tolerance of the tessellation. Leads are flat, so it can be coarse.
 const TOLERANCE: f64 = 0.05;
 const SAMPLES: usize = 7;
+/// Leads are flat within this height, and the body between them is higher.
+const FOOT_HEIGHT: f64 = 0.04;
+/// Rows of samples in a triangle.
+const FOOT_SAMPLES: usize = 6;
 
 /// A pad as rectangle, in footprint coordinates (millimetres, degrees).
 #[derive(Debug, Clone, Copy)]
@@ -18,6 +22,22 @@ pub struct PadArea {
     pub center: [f64; 2],
     pub size: [f64; 2],
     pub rotation_deg: f64,
+}
+
+impl PadArea {
+    fn contains(&self, [x, y]: [f64; 2]) -> bool {
+        let angle = self.rotation_deg.to_radians();
+        let (sin, cos) = (libm::sin(angle), libm::cos(angle));
+        let (x, y) = (x - self.center[0], y - self.center[1]);
+        let own = [x * cos + y * sin, y * cos - x * sin];
+        (0..2).all(|i| own[i].abs() <= self.size[i] / 2.)
+    }
+
+    /// Whether the pad can reach into a rectangle.
+    fn is_near(&self, lo: [f64; 2], hi: [f64; 2]) -> bool {
+        let reach = libm::hypot(self.size[0], self.size[1]) / 2.;
+        (0..2).all(|i| self.center[i] + reach >= lo[i] && self.center[i] - reach <= hi[i])
+    }
 }
 
 /// The pads of a footprint a part is soldered to.
@@ -203,6 +223,77 @@ impl ModelFootprint {
         }
     }
 
+    /// Share of the area on which the model stands that lies on `pads`, 0 to 1.
+    /// A body above the pads hides a wrong direction from [`Self::contact`],
+    /// but then its leads stand beside them. None without material there.
+    pub fn standing_on(&self, pose: ModelPose, pads: &[PadArea]) -> Option<f64> {
+        let [dx, dy, dz] = pose.position_mm;
+        let place = |p| {
+            let [x, y, z] = pose.rotate(p);
+            [x + dx, y + dy, z + dz]
+        };
+        let placed: Vec<_> = self.triangles.iter().map(|t| t.map(place)).collect();
+        // Pins below the board stand nowhere.
+        let above = |z: f64| z > -FOOT_HEIGHT;
+        let heights = placed.iter().flatten().map(|p| p[2]);
+        let lowest = heights.filter(|z| above(*z)).reduce(f64::min)?;
+        let flat = |t: &[[f64; 3]; 3]| t.iter().all(|p| above(p[2]) && p[2] < lowest + FOOT_HEIGHT);
+        let (mut all, mut on_pads) = (0., 0.);
+        for t in placed.iter().filter(|t| flat(t)) {
+            let [a, b, c] = *t;
+            let area = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() / 2.;
+            all += area;
+            let [lo, hi] = bounds(t.iter().copied());
+            let near: Vec<_> = pads.iter().filter(|pad| pad.is_near(lo, hi)).collect();
+            if near.is_empty() {
+                continue;
+            }
+            // Centers of equal parts of the triangle.
+            let mut hits = 0;
+            for i in 0..FOOT_SAMPLES {
+                for j in 0..FOOT_SAMPLES - i {
+                    let share = |k: usize| (k as f64 + 1. / 3.) / FOOT_SAMPLES as f64;
+                    let (u, v) = (share(i), share(j));
+                    let at = [0, 1].map(|k| a[k] + u * (b[k] - a[k]) + v * (c[k] - a[k]));
+                    hits += usize::from(near.iter().any(|pad| pad.contains(at)));
+                }
+            }
+            on_pads += area * hits as f64 / (FOOT_SAMPLES * (FOOT_SAMPLES + 1) / 2) as f64;
+        }
+        (all > 0.).then(|| on_pads / all)
+    }
+
+    /// The pose after a quarter or half turn on the board, if the leads stand
+    /// on the pads there and mostly beside them now.
+    pub fn turned(&self, pose: ModelPose, pads: &[PadArea]) -> Option<ModelPose> {
+        // Some leads can also be on other pads after a wrong turn. A body
+        // which stands on its whole underside covers the pads less.
+        let is_better = |now: f64, turned: f64| now < 0.3 * turned && turned > 0.25;
+        let now = self.standing_on(pose, pads)?;
+        if !is_better(now, 1.) {
+            return None;
+        }
+        let touched = self.contact(pose, pads).touched;
+        let turns = [90., -90., 180.].into_iter().map(|turn: f64| {
+            let [x, y, z] = pose.position_mm;
+            let (sin, cos) = (libm::sin(turn.to_radians()), libm::cos(turn.to_radians()));
+            let [a, b, c] = pose.rotation_deg;
+            let c = c + turn;
+            let c = if c > 180. { c - 360. } else { c };
+            let digits = |v: f64| libm::round(v * 1e6) / 1e6;
+            ModelPose {
+                position_mm: [digits(x * cos - y * sin), digits(x * sin + y * cos), z],
+                rotation_deg: [a, b, if c <= -180. { c + 360. } else { c }],
+            }
+        });
+        let better = turns.filter_map(|pose| Some((self.standing_on(pose, pads)?, pose)));
+        let better = better.filter(|(share, pose)| {
+            is_better(now, *share) && self.contact(*pose, pads).touched >= touched
+        });
+        let best = better.reduce(|a, b| if b.0 > a.0 + 1e-6 { b } else { a });
+        best.map(|(_, pose)| pose)
+    }
+
     /// Checks `pose` and corrects it when the model misses pads. Suppliers
     /// store the position of a model in several ways: of its origin, of its
     /// center, or of something unrelated while the model belongs in the center
@@ -293,6 +384,29 @@ mod tests {
         let mut high = pose(0., 0.);
         high.position_mm[2] = 1.;
         assert_eq!(model.contact(high, &[pad(1., 0.)]).touched, 0);
+    }
+
+    #[test]
+    fn leads_beside_the_pads_tell_a_turned_body() {
+        // A square body closely above the board, which covers all pads.
+        let mut model = leads(0.);
+        let [a, b, c, d] = [[-1.3, -1.3], [1.3, -1.3], [1.3, 1.3], [-1.3, 1.3]];
+        let [a, b, c, d] = [a, b, c, d].map(|[x, y]| [x, y, 0.1]);
+        model.triangles.extend([[a, b, c], [a, c, d]]);
+        let pads = [pad(-1., 0.), pad(1., 0.)];
+        let [right, turned] = [0., 90.].map(|turn| pose(0., turn));
+        assert_eq!(model.contact(right, &pads), model.contact(turned, &pads));
+        assert_eq!(model.standing_on(right, &pads), Some(1.));
+        assert_eq!(model.standing_on(turned, &pads), Some(0.));
+        let half = model.standing_on(pose(0.3, 0.), &pads).unwrap();
+        assert!((0.4..0.6).contains(&half), "{half}");
+        assert_eq!(model.turned(turned, &pads).unwrap().rotation_deg[2], 180.);
+        assert_eq!(model.turned(right, &pads), None);
+        // The position belongs to the model and turns with it.
+        let moved = [pad(0., 1.), pad(0., 3.)];
+        let aside = model.turned(pose(2., 0.), &moved).unwrap();
+        assert_eq!(aside.position_mm, [0., 2., 0.]);
+        assert_eq!(aside.rotation_deg[2], 90.);
     }
 
     #[test]
