@@ -20,7 +20,7 @@ use foilfern_core::project::{AssemblyVariantId, BoardId, Project, ProjectLoader}
 use foilfern_core::types::{Layer, Point};
 use foilfern_core::utils::clipper_helpers as ch;
 use foilfern_render3d::{BoardMesh, BoardSnapshot, Marking, MeshPart, Pose, SurfaceRole};
-use foilfern_step::{ModelFootprint, StepModel, pad_areas};
+use foilfern_step::{Lands, ModelFootprint, StepModel};
 
 use crate::props;
 use crate::script::Script;
@@ -204,8 +204,8 @@ fn settle(project: &Project, board: &Board, mesh: &mut BoardMesh) -> Result<Vec<
         let Ok(outline) = StepModel::from_step(&bytes).and_then(|m| ModelFootprint::new(&m)) else {
             continue;
         };
-        let fit = outline.fit(footprint.into(), &pad_areas(footprint));
-        if !fit.is_improved() {
+        let fit = outline.fit(footprint.into(), &footprint.into());
+        if fit.given.pose == fit.best.pose {
             continue;
         }
         let (old, new) = (fit.given.pose.position_mm, fit.best.pose.position_mm);
@@ -215,14 +215,17 @@ fn settle(project: &Project, board: &Board, mesh: &mut BoardMesh) -> Result<Vec<
         }
         let shift = Vec2::from_angle(device.rotation().to_rad() as f32).rotate(shift);
         let name = component.name().as_str();
+        let up = fit.raised_mm() as f32;
         notes.push(format!(
-            "{name}: moved the 3D model by {:.2} mm onto its pads",
+            "{name}: moved the 3D model by {:.2} mm and up by {up:.2} mm onto its pads",
             shift.length()
         ));
+        let up = if device.mirrored() { -up } else { up };
         for part in mesh.parts.iter_mut().filter(|p| p.name == name) {
             for p in &mut part.positions {
                 p[0] += shift.x;
                 p[1] += shift.y;
+                p[2] += up;
             }
         }
     }
@@ -353,12 +356,13 @@ impl State {
             let pose = Pose::from(&device.transform());
             if !mesh.parts.iter().any(|p| p.name == name) {
                 if let Some(model) = script.models.get(&name) {
-                    let areas = footprint(&project, device).map_or(Vec::new(), pad_areas);
-                    let (body, covered) = props::build(model, &name, pose, thickness, &areas)
+                    let lands =
+                        footprint(&project, device).map_or_else(Lands::default, Lands::from);
+                    let (body, covered) = props::build(model, &name, pose, thickness, &lands)
                         .with_context(|| format!("the model of {name}"))?;
                     mesh.parts.extend(body);
-                    if covered < areas.len() {
-                        let count = areas.len();
+                    if covered < lands.pads.len() {
+                        let count = lands.pads.len();
                         notes.push(format!(
                             "{name}: its model covers {covered} of {count} pads"
                         ));

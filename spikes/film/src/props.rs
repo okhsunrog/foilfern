@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 use bevy::math::{Vec2, Vec3};
 use foilfern_render3d::{MeshPart, Pose};
-use foilfern_step::{ModelFootprint, ModelPose, PadArea, PlacedModel, StepModel};
+use foilfern_step::{Lands, ModelFootprint, ModelPose, PlacedModel, StepModel};
 
 /// Heights are above the side of the part.
 struct Builder {
@@ -158,7 +158,7 @@ fn step(
     name: &str,
     pose: Pose,
     board: f32,
-    pads: &[PadArea],
+    lands: &Lands,
 ) -> Result<(Vec<MeshPart>, usize)> {
     let model = StepModel::from_step(&std::fs::read(file)?)?;
     let outline = ModelFootprint::new(&model)?;
@@ -168,17 +168,25 @@ fn step(
                 position_mm: [0.; 3],
                 rotation_deg: [0., 0., turn],
             };
-            outline.fit(start, pads).best
+            outline.fit(start, lands).best
         })
         .into_iter()
-        .reduce(|a: PlacedModel, b| {
+        .map(|placed| {
+            (
+                placed,
+                outline.standing_on(placed.pose, lands).unwrap_or(0.),
+            )
+        })
+        .reduce(|a: (PlacedModel, f64), b| {
             // The board of a module covers its pads in either direction.
             // Then the file knows better than a small difference.
-            let (old, new) = (a.contact, b.contact);
+            let (old, new) = (a.0.contact, b.0.contact);
             let better = new.touched > old.touched
-                || new.touched == old.touched && new.covered > old.covered + 0.03;
+                || new.touched == old.touched
+                    && (b.1 > a.1 + 0.1 || b.1 > a.1 - 0.1 && new.covered > old.covered + 0.03);
             if better { b } else { a }
         })
+        .map(|(best, _)| best)
         .context("no direction")?;
     ensure!(
         best.contact.touched > 0,
@@ -187,14 +195,22 @@ fn step(
     );
     let own = Vec2::from_angle((best.pose.rotation_deg[2] as f32).to_radians());
     let [dx, dy, dz] = best.pose.position_mm.map(|v| v as f32);
-    // Pins reach through the board, so the lowest point is no reference.
     let place = |[x, y, z]: [f32; 3]| {
         let p = own.rotate(Vec2::new(x, y)) + Vec2::new(dx, dy);
         pose.place([p.x, p.y, z + dz], board)
     };
+    // Suppliers lay a white plate with their name on the lid. It has no
+    // height and reaches over the edge of small parts.
+    let is_label = |positions: &[[f32; 3]]| {
+        let heights = positions.iter().map(|p| p[2]);
+        let low = heights.clone().fold(f32::MAX, f32::min);
+        let high = heights.fold(f32::MIN, f32::max);
+        high - low < 0.005 && low > 0.1
+    };
     let surfaces = model.triangle_surfaces(0.02)?;
     let parts = surfaces
         .into_iter()
+        .filter(|s| !is_label(&s.positions))
         .map(|s| {
             let [r, g, b] = s.material.color.map(|c| c as f32);
             MeshPart {
@@ -221,11 +237,11 @@ pub fn build(
     name: &str,
     pose: Pose,
     board: f32,
-    pads: &[PadArea],
+    lands: &Lands,
 ) -> Result<(Vec<MeshPart>, usize)> {
     match model.to_str() {
-        Some("usb-c") => Ok((usb_c(name, pose, board), pads.len())),
-        _ if model.extension().is_some() => step(model, name, pose, board, pads),
+        Some("usb-c") => Ok((usb_c(name, pose, board), lands.pads.len())),
+        _ if model.extension().is_some() => step(model, name, pose, board, lands),
         _ => bail!(
             "unknown model {:?}. Use a STEP file or usb-c",
             model.display()
