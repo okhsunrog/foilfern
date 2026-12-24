@@ -36,6 +36,7 @@ mod escapes;
 mod negotiation;
 mod pad_exit;
 mod paired;
+pub(crate) mod pours;
 pub(crate) mod reference;
 pub(crate) mod regions;
 pub use local_via::{
@@ -152,6 +153,7 @@ pub(crate) struct Router<'p> {
     congestion: Option<Congestion>,
     plan: Option<regions::Plan>,
     reference: Option<reference::Guide>,
+    pours: Option<pours::Pours>,
     wires: Vec<Wire>,
     pairs: Vec<crate::PairedRoute>,
     exits: BTreeMap<usize, escapes::Exit>,
@@ -599,6 +601,8 @@ impl<'p> Router<'p> {
 
         let n_wires = wires.len();
         let reference = reference::Guide::new(problem, grid, &routing);
+        let number = |net: NetId| nets.binary_search(&net).ok().map(|i| i as u32);
+        let pours = pours::Pours::new(problem, grid, &routing, number);
         Ok(Self {
             problem,
             grid,
@@ -621,6 +625,7 @@ impl<'p> Router<'p> {
             congestion: None,
             plan: None,
             reference,
+            pours,
             wires,
             pairs: Vec::new(),
             exits: BTreeMap::new(),
@@ -658,6 +663,15 @@ impl<'p> Router<'p> {
 
     fn reference_cost(&self, net: u32) -> Option<reference::Cost<'_>> {
         self.reference.as_ref()?.cost(self.nets[net as usize])
+    }
+
+    /// What a path costs beside its length: openings in the return path and
+    /// crossings of supply pours, as a length.
+    fn toll_nm(&self, net: u32, layer: usize, points: &[P]) -> i64 {
+        let reference = self.reference_cost(net);
+        let reference = reference.map_or(0, |c| c.trace_nm(layer, points));
+        let pours = self.pours.as_ref();
+        reference.saturating_add(pours.map_or(0, |p| p.cost(net).trace_nm(layer, points)))
     }
 
     fn reference_signal(&self, net: u32) -> bool {
@@ -1296,10 +1310,7 @@ impl<'p> Router<'p> {
                 .find(|&p| inside(p) && clear(start, p) && clear(p, end))?;
             vec![start, turn, end]
         };
-        if self
-            .reference_cost(wire.net)
-            .is_some_and(|c| c.trace_nm(layer, &points) > 0)
-        {
+        if self.toll_nm(wire.net, layer, &points) > 0 {
             return None;
         }
         Some(Run {
@@ -1444,6 +1455,7 @@ impl<'p> Router<'p> {
                 .reference
                 .as_ref()
                 .and_then(|g| g.cost(self.nets[wire.net as usize])),
+            pours: self.pours.as_ref().map(|p| p.cost(wire.net)),
             guide: guide.as_ref(),
             edges: self.exact_edges.then(|| {
                 crate::search::Edges::new(&map.guard, &self.items, &self.routing, wire.net, h)
@@ -1682,6 +1694,11 @@ impl<'p> Router<'p> {
                                         .windows(2)
                                         .map(|p| cost.segment(run.layer, p[0], p[1]))
                                         .sum()
+                        })
+                        && self.pours.as_ref().is_none_or(|pours| {
+                            let cost = pours.cost(wire.net);
+                            let direct = cost.trace_nm(run.layer, &[pts[i], pts[j]]);
+                            direct == 0 || direct <= cost.trace_nm(run.layer, &pts[i..=j])
                         })
                         && self.check_segment_strict(pts[i], pts[j], run.layer, wire.net, h)
                     {

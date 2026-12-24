@@ -399,6 +399,15 @@ impl ReturnPath {
     pub const DEFAULT_WEIGHT: u32 = 4;
 }
 
+/// Connected copper of a net which carries more than a signal, such as a
+/// supply. Traces of other nets can cross it, but go a long way around first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupplyPour {
+    pub net: NetId,
+    pub layer: Layer,
+    pub fragments: Vec<Vec<Point>>,
+}
+
 /// The complete description of a routing task.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RoutingProblem {
@@ -442,6 +451,7 @@ pub struct RoutingProblem {
     /// Try explicit pairs before individual paths in their priority tier.
     pub pair_preferences: Vec<PairPreference>,
     pub return_path: Option<ReturnPath>,
+    pub supply_pours: Vec<SupplyPour>,
     /// The connections to route.
     pub connections: Vec<Connection>,
     /// Design rules and settings.

@@ -363,12 +363,12 @@ impl Router<'_> {
     fn reference_loss(&self, wires: [Wire; 2], runs: &[Vec<Run>; 2]) -> i128 {
         let mut loss = 0i128;
         for (wire, lane) in wires.iter().zip(runs) {
+            for r in lane {
+                loss += i128::from(self.toll_nm(wire.net, r.layer, &r.points));
+            }
             let Some(cost) = self.reference_cost(wire.net) else {
                 continue;
             };
-            for r in lane {
-                loss += i128::from(cost.trace_nm(r.layer, &r.points));
-            }
             for w in lane.windows(2) {
                 if let Some(end) = w[0].points.last() {
                     loss += i128::from(cost.transition_nm(w[0].layer, w[1].layer, *end));
@@ -676,10 +676,7 @@ impl Router<'_> {
                 let loss: i128 = wires
                     .iter()
                     .zip(&lanes)
-                    .filter_map(|(w, line)| {
-                        self.reference_cost(w.net)
-                            .map(|cost| i128::from(cost.trace_nm(layer, line)))
-                    })
+                    .map(|(w, line)| i128::from(self.toll_nm(w.net, layer, line)))
                     .sum();
                 let score = base * i128::from(weight) + 100 * loss;
                 if best.as_ref().is_some_and(|c: &Candidate| c.score <= score) {

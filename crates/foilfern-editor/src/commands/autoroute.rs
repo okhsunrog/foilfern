@@ -55,6 +55,7 @@ pub use critical::critical_signals;
 pub(crate) use critical::usb_companion;
 mod diagonal;
 mod hints;
+pub(crate) mod pours;
 pub(crate) use hints::hints as placement_hints;
 pub use hints::{PlacementRole, RoutingPlacementHint};
 mod reference;
@@ -288,6 +289,11 @@ pub struct Autoroute {
     /// nets' planes on all layers, including the space below switch nodes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid_plane_nets: Vec<NetRef>,
+    /// Let traces cross the pours of other nets like bare board. By default
+    /// they go a long way around pours smaller than half of the board, which
+    /// carry a supply rather than fill the layer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cross_pours: bool,
     /// Project these placed components' courtyards onto every copper layer
     /// for new grid routes, including through vias.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1840,6 +1846,9 @@ fn extract_with_branches(
     }
     if !options.avoid_plane_nets.is_empty() {
         builder.avoid_planes(p, b, &options.avoid_plane_nets)?;
+    }
+    if !options.cross_pours {
+        builder.problem.supply_pours = pours::supply_pours(b);
     }
     let components = |refs: &[ComponentRef]| {
         refs.iter()

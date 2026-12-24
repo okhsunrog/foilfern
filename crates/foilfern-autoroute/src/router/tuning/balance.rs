@@ -113,11 +113,7 @@ impl Context<'_, '_> {
             }
             let old = path_length(&path.points);
             let aligned = projections(path, paths, self.gap);
-            let reference = |p: &Path| {
-                self.router
-                    .reference_cost(self.nets[lane])
-                    .map_or(0, |c| c.trace_nm(p.layer, &p.points))
-            };
+            let reference = |p: &Path| self.router.toll_nm(self.nets[lane], p.layer, &p.points);
             let original_cost = reference(path);
             for end in 0..2 {
                 if !path.vias[end] {

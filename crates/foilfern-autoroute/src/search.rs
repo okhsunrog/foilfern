@@ -83,6 +83,7 @@ pub(crate) struct Query<'a> {
     /// Trace layers plus the via plane of otherwise free mask openings.
     pub exposure: Option<&'a [bool]>,
     pub reference: Option<crate::router::reference::Cost<'a>>,
+    pub pours: Option<crate::router::pours::Cost<'a>>,
     pub guide: Option<&'a crate::router::regions::Guide<'a>>,
     pub edges: Option<Edges<'a>>,
     pub grid: &'a Grid,
@@ -716,6 +717,9 @@ impl Search {
                     let opening = reference.trace(layer, nc);
                     cost = cost.saturating_add(opening.saturating_mul(step) / STEP);
                 }
+                if let Some(pours) = q.pours {
+                    cost = cost.saturating_add(pours.trace(layer, nc, step));
+                }
                 if let Some(guide) = q.guide {
                     cost = cost.saturating_add(guide.cost(layer, c, nc));
                 }
@@ -733,6 +737,9 @@ impl Search {
                     && q.via_routes[c] != q.owner
                 {
                     cost = cost.saturating_add(STEP);
+                }
+                if let Some(pours) = q.pours {
+                    cost = cost.saturating_add(pours.via(c));
                 }
                 if let Some(guide) = q.guide {
                     cost = cost.saturating_add(guide.via(c));
@@ -847,6 +854,7 @@ mod tests {
         let mut query = Query {
             exposure: None,
             reference: None,
+            pours: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -886,6 +894,7 @@ mod tests {
         let grid = Grid::new(P::new(0, 0), P::new(2, 0), 1);
         let mut query = Query {
             reference: None,
+            pours: None,
             exposure: Some(&[true, false, false, false, false, false]),
             guide: None,
             edges: None,
@@ -922,6 +931,7 @@ mod tests {
         let mut query = Query {
             exposure: None,
             reference: None,
+            pours: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -958,6 +968,7 @@ mod tests {
         let mut query = Query {
             exposure: None,
             reference: None,
+            pours: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1006,6 +1017,7 @@ mod tests {
         let mut query = Query {
             exposure: None,
             reference: None,
+            pours: None,
             guide: None,
             edges: None,
             via_layers: 3,
@@ -1059,6 +1071,7 @@ mod tests {
         let mut query = Query {
             exposure: None,
             reference: None,
+            pours: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1098,6 +1111,7 @@ mod tests {
         let mut query = Query {
             exposure: None,
             reference: None,
+            pours: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1162,6 +1176,7 @@ mod tests {
         let mut query = Query {
             exposure: None,
             reference: None,
+            pours: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1232,6 +1247,7 @@ mod tests {
         let mut query = Query {
             exposure: None,
             reference: None,
+            pours: None,
             guide: None,
             edges: None,
             via_layers: 0,

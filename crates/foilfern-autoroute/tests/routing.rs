@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use foilfern_autoroute::{
     Connection, Error, Hole, LayerScope, NeckDown, NetId, Obstacle, RoutingOrder, RoutingProblem,
-    RoutingResult, RoutingRules, Shape, Terminal, TerminalId, UnroutedReason, route,
+    RoutingResult, RoutingRules, Shape, SupplyPour, Terminal, TerminalId, UnroutedReason, route,
     route_with_progress,
 };
 use foilfern_core::types::{Layer, Length, Point, PositiveLength};
@@ -653,6 +653,74 @@ fn crossing_nets_need_a_via() {
     let restricted = route(&p).unwrap();
     assert_eq!(restricted.unrouted.len(), 1);
     assert_eq!(restricted.vias().count(), 0);
+}
+
+/// Two pads of net 1 above and below a pour of `supply` on the top side,
+/// which leaves `gap` to both sides of the board.
+fn pour_between_pads(supply: NetId, gap: f64) -> RoutingProblem {
+    let mut p = RoutingProblem::new(
+        rect_outline(20.0, 20.0),
+        two_layers(),
+        RoutingRules::default(),
+    );
+    let a = smd(&mut p, net(1), 10.0, 4.0, 1.0, 1.0);
+    let b = smd(&mut p, net(1), 10.0, 16.0, 1.0, 1.0);
+    p.connect(a, b);
+    let (left, right) = (gap, 20.0 - gap);
+    p.supply_pours.push(SupplyPour {
+        net: supply,
+        layer: Layer::TOP_COPPER,
+        fragments: vec![vec![
+            pt(left, 8.0),
+            pt(right, 8.0),
+            pt(right, 12.0),
+            pt(left, 12.0),
+        ]],
+    });
+    p
+}
+
+/// Whether the top side has a trace through the middle of the pour.
+fn cuts_the_pour(r: &RoutingResult) -> bool {
+    let middle = pt(0.0, 10.0).y;
+    r.segments()
+        .any(|s| s.layer == Layer::TOP_COPPER && (s.start.y < middle) != (s.end.y < middle))
+}
+
+#[test]
+fn a_signal_goes_below_or_around_the_pour_of_a_supply() {
+    let p = pour_between_pads(net(2), 0.0);
+    let r = route(&p).unwrap();
+    assert_clean(&p, &r);
+    assert!(!cuts_the_pour(&r), "{r:?}");
+    assert_eq!(r.vias().count(), 2);
+
+    // Without another layer the way around is still better than the cut.
+    let mut p = pour_between_pads(net(2), 2.0);
+    p.rules.allowed_layers = Some([Layer::TOP_COPPER].into());
+    let r = route(&p).unwrap();
+    assert_clean(&p, &r);
+    let middle = pt(0.0, 10.0).y;
+    let crossing = r
+        .segments()
+        .find(|s| (s.start.y < middle) != (s.end.y < middle))
+        .unwrap();
+    let x = v(crossing.start).0;
+    assert!(!(2.0..=18.0).contains(&x), "crosses at {x}");
+}
+
+#[test]
+fn a_pour_is_crossed_where_there_is_no_other_way_and_by_its_own_net() {
+    let mut p = pour_between_pads(net(2), 0.0);
+    p.rules.allowed_layers = Some([Layer::TOP_COPPER].into());
+    let r = route(&p).unwrap();
+    assert_clean(&p, &r);
+    assert!(cuts_the_pour(&r), "{r:?}");
+
+    let p = pour_between_pads(net(1), 0.0);
+    let r = route(&p).unwrap();
+    assert_clean(&p, &r);
+    assert!(cuts_the_pour(&r) && r.vias().count() == 0, "{r:?}");
 }
 
 #[test]

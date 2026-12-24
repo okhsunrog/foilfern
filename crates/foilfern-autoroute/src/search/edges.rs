@@ -154,6 +154,7 @@ mod tests {
             Query {
                 exposure: None,
                 reference: None,
+                pours: None,
                 guide: None,
                 edges: Some(Edges::new(guard, items, &[0, 1], 0, 10)),
                 via_layers: 0,

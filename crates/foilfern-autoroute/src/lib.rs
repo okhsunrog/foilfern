@@ -80,7 +80,7 @@ pub use error::{Error, Result};
 pub use problem::{
     Connection, DiagonalPair, Hole, LayerScope, NeckDown, NetId, Obstacle, PairPreference,
     PreferredDirection, ReferencePlane, ReturnPath, RoutingOrder, RoutingProblem, RoutingRegion,
-    RoutingRules, Shape, Terminal, TerminalId,
+    RoutingRules, Shape, SupplyPour, Terminal, TerminalId,
 };
 pub use result::{
     Endpoint, EscapePlan, EscapeState, FrontierBlocker, FrontierSample, PairTransition,
