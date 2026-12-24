@@ -3,7 +3,8 @@
 
 use foilfern_core::geometry::{PadShape, TraceAnchor, Via, ZoneRules};
 use foilfern_core::project::board::{
-    Board, BoardChange, BoardSegmentElements, BoardSegmentItems, BoardSettings, PlaneConnectStyle,
+    Board, BoardChange, BoardDevice, BoardSegmentElements, BoardSegmentItems, BoardSettings,
+    PlaneConnectStyle,
 };
 use foilfern_core::project::{BoardMutation, BoardNetSegmentRef, Change, Mutation};
 use foilfern_core::types::{MaskConfig, PcbColor};
@@ -79,6 +80,19 @@ fn value_types() {
     json["start_layer"] = "bot_cu".into();
     json["end_layer"] = "top_cu".into();
     assert!(serde_json::from_value::<Via>(json).is_err());
+}
+
+#[test]
+fn a_device_names_its_model_or_none() {
+    let f = Fixture::with_devices();
+    let mut value = serde_json::to_value(f.board().device(f.r1).unwrap()).unwrap();
+    assert!(value["lib_model"].is_null());
+    let read = serde_json::from_value::<BoardDevice>;
+    assert!(read(value.clone()).is_ok());
+    // An edit which forgets it would delete the model without a word.
+    value.as_object_mut().unwrap().remove("lib_model");
+    let error = read(value).unwrap_err().to_string();
+    assert!(error.contains("missing field `lib_model`"), "{error}");
 }
 
 #[test]

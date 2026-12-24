@@ -39,6 +39,9 @@ pub struct BoardDevice {
     component: ComponentInstanceId,
     lib_device: Uuid,
     lib_footprint: Uuid,
+    /// Has to be present, `null` for none. Edits replace the whole device,
+    /// and a forgotten field would take its 3D model away.
+    #[serde(deserialize_with = "present")]
     lib_model: Option<Uuid>,
     position: Point,
     rotation: Angle,
@@ -48,6 +51,10 @@ pub struct BoardDevice {
     attributes: AttributeList,
     #[serde(with = "super::keyed_map")]
     stroke_texts: BTreeMap<Uuid, BoardStrokeTextData>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Uuid>, D::Error> {
+    serde::Deserialize::deserialize(deserializer)
 }
 
 impl BoardDevice {

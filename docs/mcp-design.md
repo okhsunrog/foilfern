@@ -1311,7 +1311,9 @@ disappear are dropped by the next check. Approve only findings that were
 reviewed, such as silkscreen widths inside a library footprint.
 
 Escape hatch: `mutation_apply` (core `Mutation` JSON, full validation, one
-undo group), `mutation_schema`.
+undo group), `mutation_schema`. Such edits replace whole objects.
+`UpdateDevice` without `lib_model` is refused, since it would take the 3D model
+of the part away. `"lib_model": null` does that on purpose.
 
 ### Assembly artwork review
 
