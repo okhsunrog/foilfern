@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use foilfern_core::fileio::{FileSystem, TransactionalDirectory, TransactionalFileSystem};
+use foilfern_core::library::dev::Device;
 use foilfern_core::library::{BaseMetadata, Library, LibraryBaseElement};
 use foilfern_core::serialization::{List, Mode, SExpression};
 use foilfern_core::types::{ElementName, Uuid};
+use foilfern_core::workspace::ElementKind;
 use foilfern_network::kicad_source::{Repository, SourceFile};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -137,6 +139,7 @@ pub(super) fn assemble(
     input.args.source_cache = None;
     Ok(PreparedOfficial {
         args: input.args,
+        footprint: input.footprint,
         bundle,
         provenance,
         warnings: input.warnings,
@@ -194,26 +197,40 @@ pub(super) fn prepare_library(
     Ok(())
 }
 
-pub(super) fn devices(session: &Session, selected: &str) -> ToolResult<Vec<serde_json::Value>> {
-    use foilfern_core::library::dev::Device;
-    use foilfern_core::workspace::ElementKind;
+/// The installed devices of an official symbol, only those with `footprint`
+/// if one is given.
+pub(super) fn devices(
+    session: &Session,
+    selected: &str,
+    footprint: Option<&str>,
+) -> ToolResult<Vec<serde_json::Value>> {
     let (library, name) = super::identifier(selected)?;
     let workspace = session.workspace()?;
+    let database = workspace.library_db();
     let key = format!("KiCadImport::{library}::{name}");
+    let mut found = database.generated(ElementKind::Device, &key)?;
+    let mut packages = None;
+    if let Some(footprint) = footprint {
+        let (library, name) = super::identifier(footprint)?;
+        // Another package of the symbol has a key with both.
+        let other = format!("{key}::{library}::{name}");
+        found.extend(database.generated(ElementKind::Device, &other)?);
+        let package = format!("KiCadImport::{library}::{name}");
+        packages = Some(database.generated(ElementKind::Package, &package)?);
+    }
     let mut details = Vec::new();
-    for uuid in workspace
-        .library_db()
-        .generated(ElementKind::Device, &key)?
-    {
-        let path = workspace
-            .library_db()
+    for uuid in found {
+        let path = database
             .latest(ElementKind::Device, uuid)?
             .ok_or_else(|| ToolError::not_found("Imported official device disappeared."))?;
         let device = Device::open(TransactionalDirectory::new(
             Arc::new(TransactionalFileSystem::open_ro(&path)?),
             "",
         ))?;
-        details.push(crate::tools::library::workspace_device_details(workspace, &device)?.0);
+        let package = device.package_uuid();
+        if packages.as_ref().is_none_or(|all| all.contains(&package)) {
+            details.push(crate::tools::library::workspace_device_details(workspace, &device)?.0);
+        }
     }
     Ok(details)
 }

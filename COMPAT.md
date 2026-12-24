@@ -1139,6 +1139,9 @@ Rendering only; no file is affected.
   (`ImportedElementLookup`, implemented for `LibraryDb`) does not wait
   for a running workspace library scan like upstream; the caller
   rescans first if needed.
+- A KiCad symbol whose device is imported already, but now has another
+  footprint, becomes a second device with the footprint in its name and
+  key. Upstream recognizes devices by the symbol only and skips it.
 - EAGLE project import: `Project::create()` of the core does not copy the
   stroke fonts; callers (MCP `project_create`, tests) write
   `resources/fontobene` themselves before creating the project.

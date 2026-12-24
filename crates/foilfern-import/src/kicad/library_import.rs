@@ -25,9 +25,14 @@
 //!   (upstream `QDir::Name`), see COMPAT.md.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use foilfern_core::fileio::{FilePath, file_utils};
+use foilfern_core::fileio::{
+    FilePath, TransactionalDirectory, TransactionalFileSystem, file_utils,
+};
+use foilfern_core::library::LibraryBaseElement;
 use foilfern_core::library::cat::{ComponentCategoryKind, PackageCategoryKind};
+use foilfern_core::library::dev::Device;
 use foilfern_core::types::Uuid;
 use foilfern_core::utils::message_logger::MessageLogger;
 use foilfern_core::workspace::ElementKind as DbKind;
@@ -167,6 +172,45 @@ fn generated_by(lib_name: &str, keys: &[&str]) -> String {
     let mut parts = vec!["KiCadImport", lib_name];
     parts.extend_from_slice(keys);
     parts.join("::")
+}
+
+fn device_package(directory: &FilePath) -> Option<Uuid> {
+    let fs = TransactionalFileSystem::open_ro(directory).ok()?;
+    let device = Device::open(TransactionalDirectory::new(Arc::new(fs), "")).ok()?;
+    Some(device.package_uuid())
+}
+
+/// The key of the device of a symbol in a package. As in upstream it names
+/// only the symbol, as long as there is one package. Upstream takes the same
+/// symbol in another package for already imported, and the first device would
+/// be used for both.
+fn device_generated_by(
+    lookup: &dyn ImportedElementLookup,
+    lib_name: &str,
+    symbol: &str,
+    pkg_generated_by: &str,
+) -> String {
+    let key = generated_by(lib_name, &[symbol]);
+    let present = lookup.generated(DbKind::Device, &key);
+    if present.is_empty() || pkg_generated_by.is_empty() {
+        return key;
+    }
+    let alias = pkg_generated_by.replace("KiCadImport::", "KiCadImport::footprints::");
+    let packages = [pkg_generated_by, &alias].map(|key| lookup.generated(DbKind::Package, key));
+    let is_same = |device: &Uuid| {
+        let package = lookup.latest(DbKind::Device, *device);
+        let package = package.and_then(|directory| device_package(&directory));
+        package.is_none_or(|package| packages.iter().flatten().any(|known| *known == package))
+    };
+    if present.iter().any(is_same) {
+        return key;
+    }
+    format!("{key}::{}", footprint_key(pkg_generated_by))
+}
+
+/// The library and name of a footprint, joined with `::`.
+pub(super) fn footprint_key(pkg_generated_by: &str) -> &str {
+    pkg_generated_by.trim_start_matches("KiCadImport::")
 }
 
 fn merge_gate(out: &mut KiCadSymbolGate, input: &KiCadSymbolGate) {
@@ -754,7 +798,6 @@ impl KiCadLibraryImport {
                                 &ki_symbol.extends
                             }],
                         );
-                        let dev_generated_by = generated_by(&lib_name, &[&ki_symbol.name]);
                         let footprint =
                             KiCadTypeConverter::find_property(&ki_symbol.properties, "footprint")
                                 .map(|p| p.value.trim().to_owned())
@@ -765,6 +808,12 @@ impl KiCadLibraryImport {
                             let split: Vec<&str> = footprint.split(':').collect();
                             generated_by(split[0], &split[1..])
                         };
+                        let dev_generated_by = device_generated_by(
+                            lookup,
+                            &lib_name,
+                            &ki_symbol.name,
+                            &pkg_generated_by,
+                        );
                         if !ki_symbol.extends.is_empty() && !ki_symbol.gates.is_empty() {
                             sym_log.critical(&format!(
                                 "Symbol '{}' extends another symbol and contains gates.",

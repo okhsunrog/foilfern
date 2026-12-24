@@ -31,6 +31,8 @@ pub struct OfficialTarget {
 #[derive(Debug)]
 pub struct PreparedOfficial {
     args: LibraryImportArgs,
+    /// The footprint of the device as `Library:Name`.
+    footprint: Option<String>,
     bundle: FilePath,
     provenance: Value,
     warnings: Vec<String>,
@@ -40,6 +42,7 @@ pub(super) struct BundleInput {
     args: LibraryImportArgs,
     library: String,
     symbol: String,
+    footprint: Option<String>,
     root: SExpression,
     files: Vec<(String, SourceFile)>,
     sources: Vec<SourceFile>,
@@ -428,7 +431,8 @@ pub async fn prepare(
         bundle::override_footprint(&mut root, &symbol, name)?;
     }
     let mut warnings = Vec::new();
-    if let Some(footprint) = footprint.filter(|name| !name.is_empty()) {
+    let selected = footprint.filter(|name| !name.is_empty());
+    if let Some(footprint) = selected.clone() {
         let (fp_library, fp_name) = identifier(&footprint)?;
         let fp_revision = provider
             .resolve(
@@ -503,6 +507,7 @@ pub async fn prepare(
                 args,
                 library,
                 symbol,
+                footprint: selected,
                 root,
                 files,
                 sources,
@@ -628,7 +633,7 @@ pub fn finish(
         .to_owned();
     let mut output = super::library_import(session, prepared.args)?;
     if !dry_run {
-        match bundle::devices(session, &selected) {
+        match bundle::devices(session, &selected, prepared.footprint.as_deref()) {
             Ok(devices) => {
                 if let [device] = devices.as_slice() {
                     output.result["add_component"] = json!({"part":device["uuid"]});

@@ -34,6 +34,7 @@ use foilfern_core::workspace::ElementKind;
 
 use super::ImportedElementLookup;
 use super::error::{Error, Result};
+use super::library_import::footprint_key;
 use super::type_converter::{KiCadTypeConverter as C, Line};
 use super::types::{KiCadFootprint, KiCadPinStyle, KiCadPinType, KiCadSymbol, KiCadSymbolGate};
 use crate::UuidGenerator;
@@ -680,9 +681,19 @@ impl<'a> KiCadLibraryConverter<'a> {
             .package_map
             .get(&pkg_generated_by)
             .ok_or(Error::Logic("package not found"))?;
+        // A second device of the symbol has the footprint in its key. Without
+        // it in the name both would look the same.
+        let footprint = footprint_key(&pkg_generated_by);
+        let name = match generated_by.strip_suffix(footprint) {
+            Some(_) => {
+                let footprint = footprint.rsplit("::").next().unwrap_or(footprint);
+                format!("{} {footprint}", ki_sym.name)
+            }
+            None => ki_sym.name.clone(),
+        };
         let mut device = Device::new(
             self.metadata(
-                self.name(&ki_sym.name)?,
+                self.name(&name)?,
                 C::convert_element_description(lib_fp.basename(), &ki_sym.name, &ki_sym.properties),
                 C::convert_element_keywords(&self.settings.keywords, &ki_sym.properties),
             ),

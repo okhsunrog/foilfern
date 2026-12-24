@@ -162,6 +162,34 @@ async fn official_sources_merge_parents_import_models_and_keep_license_provenanc
             .len(),
         1
     );
+    // The same symbol in another package is another device, also when it is
+    // asked for again. The first one keeps its own.
+    let wide = FOOTPRINT
+        .replace("Foot\"", "Wide\"")
+        .replace("size 1 1)(l", "size 2 1)(l");
+    let wide = wide.split("\n (model").next().unwrap().to_owned() + ")";
+    Mock::given(path_regex(".*/files/.*Wide\\.kicad_mod/raw$"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(wide))
+        .mount(&server)
+        .await;
+    let mut parts = Vec::new();
+    for footprint in ["Test:Wide", "Test:Wide", "Test:Foot"] {
+        let mut request = args(false, "prefer_cache");
+        request.official_footprint = Some(footprint.into());
+        let prepared = import::official::prepare(&target, request, provider.clone()).await;
+        let output = import::official::finish(&session, target.clone(), prepared.unwrap());
+        let output = output.unwrap();
+        let devices = output.result["devices"].as_array().unwrap();
+        assert_eq!(devices.len(), 1, "{devices:?}");
+        assert_eq!(output.result["add_component"]["part"], devices[0]["uuid"]);
+        parts.push((devices[0]["uuid"].clone(), devices[0]["name"].clone()));
+    }
+    assert_eq!(parts[0], parts[1]);
+    assert_eq!(
+        (&parts[0].1, &parts[2].1),
+        (&json!("CHILD Wide"), &json!("CHILD"))
+    );
+    assert_eq!(parts[2].0, device.result["elements"][0]["uuid"]);
     for cache in ["offline", "prefer_cache"] {
         let mut absent = args(true, cache);
         absent.source = "official:Test:CHILDx".into();
