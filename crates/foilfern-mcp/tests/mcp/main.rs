@@ -11,6 +11,7 @@ mod import;
 mod legend;
 mod local_calls;
 mod official;
+mod old_errors;
 mod part;
 mod pours;
 mod routing;

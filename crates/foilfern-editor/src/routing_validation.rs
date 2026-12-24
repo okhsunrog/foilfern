@@ -24,8 +24,10 @@ use crate::board_requirements::{Finding, State};
 use crate::commands::autoroute::{RoutingObject, RoutingObjectKind};
 use crate::{ProjectEditor, Result, routing_stats};
 
+mod identity;
 mod spare;
 mod supply;
+use identity::same_findings;
 pub use spare::{SpareKind, SpareTrace, spare_traces};
 pub use supply::SupplyWidth;
 
@@ -397,8 +399,10 @@ impl RoutingSnapshot {
 
     pub(crate) fn has_new_warning(&self, before: &Self, kind: DrcMessageKind) -> bool {
         let kind = format!("{kind:?}");
+        let same = same_findings(&before.warnings, &self.warnings);
         self.warnings.iter().any(|(key, finding)| {
             finding.kind == kind
+                && !same.contains_key(key)
                 && self.finding_counts.warnings.get(key) > before.finding_counts.warnings.get(key)
         })
     }
@@ -693,20 +697,26 @@ impl RoutingValidation {
     }
 
     fn compare_snapshots(before: &RoutingSnapshot, after: &RoutingSnapshot) -> Self {
+        let mut same = same_findings(&before.errors, &after.errors);
+        same.extend(same_findings(&before.warnings, &after.warnings));
+        let known = |key: &String| same.contains_key(key);
         let new_errors: Vec<_> = after
             .errors
             .iter()
             .filter(|(key, _)| {
-                after.finding_counts.non_connectivity_errors.get(*key)
-                    > before.finding_counts.non_connectivity_errors.get(*key)
+                !known(key)
+                    && after.finding_counts.non_connectivity_errors.get(*key)
+                        > before.finding_counts.non_connectivity_errors.get(*key)
             })
             .map(|(_, error)| error.clone())
             .collect();
         let mut new_warnings = Vec::new();
-        let deltas = before.finding_counts.compare(&after.finding_counts);
+        let after_counts = after.finding_counts.renamed(&same);
+        let deltas = before.finding_counts.compare(&after_counts);
         let new_warning_count = deltas.warnings.added;
         for (key, warning) in &after.warnings {
-            if after.finding_counts.warnings.get(key) > before.finding_counts.warnings.get(key)
+            if !known(key)
+                && after.finding_counts.warnings.get(key) > before.finding_counts.warnings.get(key)
                 && new_warnings.len() < 50
             {
                 new_warnings.push(warning.clone());
