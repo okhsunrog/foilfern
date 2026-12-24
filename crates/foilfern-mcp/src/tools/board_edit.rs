@@ -2144,6 +2144,7 @@ fn packing_failure_json(
         BoxConflict::Body(id) => json!({"kind":"device_body","component":name(id),"component_uuid":id}),
         BoxConflict::Text(id, text) => json!({"kind":"existing_text","component":id.map(name),"component_uuid":id,"text_uuid":text}),
         BoxConflict::Reserved(id) => json!({"kind":"packed_label","component":name(id),"component_uuid":id}),
+        BoxConflict::Nearer(id) => json!({"kind":"nearer_part","component":name(id),"component_uuid":id}),
     }).collect();
     Ok(json!({"fixed":failure.fixed, "proposed":proposed,
         "box_conflicts":conflicts, "exact_checks":failure.exact_checks}))
@@ -2176,6 +2177,9 @@ pub(crate) fn initial_legend_json(
             "estimated_courtyards":crate::tools::design::legend_designators(project, &report.estimated_courtyards),
             "outline_fallbacks":report.outline_fallbacks,"error":report.error,
             "edit":edit});
+        if let Some(other) = report.nearer {
+            row["nearer_to"] = json!(resolve::designator(project, other));
+        }
         if let Some(failure) = &report.packing_failure {
             row["packing_failure"] = packing_failure_json(project, board, device, failure)?;
         }

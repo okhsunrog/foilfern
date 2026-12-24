@@ -1127,7 +1127,18 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Add, change and remove board texts in one undo step: silkscreen labels such as pin names, a title or a revision, and names of placed parts. New texts take text and position in mm (default top_legend, 1 mm high, centered); change takes targets from board_legend_list. Every printed text is checked against mask openings, courtyards, other texts and the board edge."
+        description = "Find clear places for the names of placed parts on the silkscreen, all at once and in one undo step. Searches around each part in both directions, clear of pads, courtyards, other texts and the board edge. Board labels stay and are kept clear, so place those first with board_text_edit. Names without a clear place are listed, or hidden with hide_without_place. Run it after the last move of a part."
+    )]
+    async fn legend_arrange(
+        &self,
+        Parameters(args): Parameters<crate::tools::legend_arrange::LegendArrangeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| crate::tools::legend_arrange::legend_arrange(s, args))
+            .await
+    }
+
+    #[tool(
+        description = "Add, change and remove board texts in one undo step: silkscreen labels such as pin names, a title or a revision, and names of placed parts. New texts take text and position in mm (default top_legend, 1 mm high, centered); change takes targets from board_legend_list. hide takes the names of parts off the board and show puts them back. Every printed text is checked against mask openings, courtyards, other texts and the board edge. legend_arrange finds places for many names."
     )]
     async fn board_text_edit(
         &self,

@@ -1073,6 +1073,23 @@ pub(crate) fn legend_blocked_by(
     board_layout::legend::blocked_by(check, unknown_devices)
 }
 
+/// Dimensions of names in mm, by default as small as is usual or as the
+/// rules of the board allow.
+pub(crate) fn legend_style(
+    board: &foilfern_core::project::board::Board,
+    height: Option<f64>,
+    stroke_width: Option<f64>,
+    gap: Option<f64>,
+) -> ToolResult<foilfern_editor::legend_placement::compact::Style> {
+    let rules = &board.settings().drc_settings;
+    board_layout::legend::style(
+        board,
+        height.unwrap_or(0.8_f64.max(rules.min_silkscreen_text_height().to_mm())),
+        stroke_width.unwrap_or(0.15_f64.max(rules.min_silkscreen_width().to_mm())),
+        gap.unwrap_or(0.15),
+    )
+}
+
 /// Designators for legend diagnostics in other tool modules.
 pub(crate) fn legend_designators(
     project: &foilfern_core::project::Project,

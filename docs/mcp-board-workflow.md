@@ -553,6 +553,14 @@ In `board_get`, each via includes `effective_drill` and `effective_size`
 in mm, using the same net-class and board rules as DRC. The `drill` and
 `size` fields show explicit overrides and are null in automatic mode.
 
+## Print names and labels
+
+When the parts have their final places, add labels for connectors, pins and
+the revision with `board_text_edit`. Then `legend_arrange` finds clear places
+for the names of all parts around them. Where parts stand too close, use a
+smaller `height_mm` that the fabricator still prints, or leave these names out
+with `hide_without_place`.
+
 ## Save and deliver
 
 After the final edits, rerun ERC, DRC and `unrouted`. `board_assembly_review`

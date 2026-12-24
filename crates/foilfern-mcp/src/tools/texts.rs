@@ -24,6 +24,7 @@ use crate::resolve;
 use crate::session::Session;
 use crate::tools::board_edit::{BoardTextTarget, legend_json, positive, unsigned};
 use crate::tools::design::{FieldAlign, legend_blocked_by, legend_designators};
+use crate::tools::legend_arrange::{NAME, show_names};
 use crate::tools::write::write;
 use crate::units::{PointMm, angle};
 use crate::views;
@@ -77,6 +78,10 @@ pub struct BoardTextEditArgs {
     pub change: Vec<BoardTextChange>,
     /// UUIDs of board texts to delete. Footprint texts belong to their part.
     pub remove: Vec<String>,
+    /// Designators of parts whose names are not printed any more.
+    pub hide: Vec<String>,
+    /// Designators of parts which get the name of their footprint back.
+    pub show: Vec<String>,
     /// Fail with `stale_revision` if the project revision differs.
     pub expected_revision: Option<u64>,
 }
@@ -137,9 +142,20 @@ fn existing(
 
 /// `board_text_edit`.
 pub fn board_text_edit(session: &mut Session, args: BoardTextEditArgs) -> ToolResult<ToolOutput> {
-    limit(args.add.len() + args.change.len() + args.remove.len())?;
+    let names = args.hide.len() + args.show.len();
+    limit(args.add.len() + args.change.len() + args.remove.len() + names)?;
     let project = session.project()?.project();
     let (_, id, board) = resolve::board(project, args.board.as_deref())?;
+    let hidden = show_names(project, board, &args.hide, false)?;
+    let shown = show_names(project, board, &args.show, true)?;
+    if let Some(twice) = (args.change.iter())
+        .filter_map(|change| change.target.component.as_deref())
+        .find(|part| args.hide.iter().chain(&args.show).any(|own| own == part))
+    {
+        return Err(ToolError::invalid(format!(
+            "Hide or show the name of {twice} in one call and change its texts in another."
+        )));
+    }
     let thinnest = *board.settings().drc_settings.min_silkscreen_width();
     let mut edited: Vec<(Uuid, Option<ComponentInstanceId>)> = Vec::new();
     let mut mutations = Vec::new();
@@ -250,6 +266,14 @@ pub fn board_text_edit(session: &mut Session, args: BoardTextEditArgs) -> ToolRe
             uuid: text.uuid(),
         });
     }
+    let counts = [hidden.len(), shown.len()];
+    for device in &shown {
+        let own = device.stroke_texts().values();
+        let name = own.filter(|text| text.text() == NAME);
+        edited.extend(name.map(|text| (text.uuid(), Some(device.component()))));
+    }
+    let names = hidden.into_iter().chain(shown);
+    mutations.extend(names.map(|device| BoardMutation::UpdateDevice { board: id, device }));
     let done = write(session, "board_text_edit", args.expected_revision, |tx| {
         for mutation in mutations {
             tx.apply(Mutation::Board(mutation))?;
@@ -278,12 +302,16 @@ pub fn board_text_edit(session: &mut Session, args: BoardTextEditArgs) -> ToolRe
         }
         texts.push(row);
     }
-    let summary = format!(
+    let mut summary = format!(
         "Added {}, changed {} and removed {} board text(s).",
         args.add.len(),
         args.change.len(),
         removed.len()
     );
+    let [hidden, shown] = counts;
+    if hidden + shown > 0 {
+        summary.push_str(&format!(" Hid {hidden} and showed {shown} name(s)."));
+    }
     let output = done.output(open, summary, json!({"texts":texts,"removed":removed}))?;
     Ok(if unclear.is_empty() {
         output

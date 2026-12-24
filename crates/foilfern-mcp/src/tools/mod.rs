@@ -14,6 +14,7 @@ pub mod ground_reference;
 pub mod import;
 mod joined_copper;
 pub mod layout;
+pub mod legend_arrange;
 pub mod library;
 pub mod library_edit;
 pub mod mutation;

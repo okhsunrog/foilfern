@@ -5,7 +5,7 @@
 //! tests only prune candidates. Native stroke and DRC geometry decide the
 //! chosen pose, including at rounded board edges and cutouts.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use foilfern_core::project::board::{Board, BoardDevice, BoardStrokeTextData};
 use foilfern_core::project::{BoardId, BoardMutation, ComponentInstanceId, Mutation, Project};
@@ -45,6 +45,8 @@ pub enum BoxConflict {
     Body(ComponentInstanceId),
     Text(Option<ComponentInstanceId>, Uuid),
     Reserved(ComponentInstanceId),
+    /// The place is clear, but the name would read as the one of this part.
+    Nearer(ComponentInstanceId),
 }
 
 /// Keep one example per failed search, never the whole candidate lattice.
@@ -73,6 +75,23 @@ struct Candidate {
     position: Point,
     rotation: Angle,
     bounds: Rect,
+    /// Another part which is nearer to the name than its own.
+    nearer: Option<ComponentInstanceId>,
+}
+
+/// Added to the score of a name which reads as the one of a neighbour. Larger
+/// than any distance in the search.
+const ASTRAY: i32 = 10_000;
+
+fn center(area: &Rect) -> Point {
+    (area.min + area.max) / 2
+}
+
+/// Free space between two boxes, the larger of both directions.
+fn space_between(a: &Rect, b: &Rect) -> Length {
+    let x = (b.min.x - a.max.x).max(a.min.x - b.max.x);
+    let y = (b.min.y - a.max.y).max(a.min.y - b.max.y);
+    x.max(y).max(Length::ZERO)
 }
 
 fn geometry(e: impl std::fmt::Display) -> Error {
@@ -109,11 +128,13 @@ struct Space {
     board: Rect,
     fixed: Vec<(Rect, BoxConflict)>,
     reserved: Vec<(Rect, ComponentInstanceId)>,
+    bodies: Vec<(Rect, ComponentInstanceId)>,
     gap: Length,
+    unplaced: Unplaced,
 }
 
 impl Space {
-    fn new(obstacles: &LegendObstacles, gap: Length) -> Result<Self, Error> {
+    fn new(obstacles: &LegendObstacles, gap: Length, unplaced: Unplaced) -> Result<Self, Error> {
         let board = bounds(&obstacles.board)?.ok_or_else(|| {
             Error::InvalidArgument(tr!(
                 "librepcb::editor::CmdAddDeviceToBoard",
@@ -121,7 +142,11 @@ impl Space {
             ))
         })?;
         let mut fixed = Vec::new();
+        let mut bodies = Vec::new();
         for &(uuid, ref region) in &obstacles.courtyards {
+            if let Some(body) = bounds(region)? {
+                bodies.push((body, ComponentInstanceId(uuid)));
+            }
             for path in region.path_bounds() {
                 fixed.push((
                     envelope(path)?.expanded(gap),
@@ -145,8 +170,23 @@ impl Space {
             board: board.expanded(-edge),
             fixed,
             reserved: Vec::new(),
+            bodies,
             gap,
+            unplaced,
         })
+    }
+
+    /// The part to which a name here seems to belong, if it is not `owner`.
+    fn nearer(&self, area: &Rect, owner: ComponentInstanceId) -> Option<ComponentInstanceId> {
+        // The step of the search decides nothing between two parts.
+        let step = Length::new(250_000);
+        let bodies = self.bodies.iter();
+        let own = bodies.clone().filter(|(_, id)| *id == owner);
+        let own = own.map(|(body, _)| space_between(area, body)).min()?;
+        let others = bodies.filter(|(_, id)| *id != owner);
+        let others = others.map(|(body, id)| (space_between(area, body), *id));
+        let (space, id) = others.min()?;
+        (space + step < own).then_some(id)
     }
 
     fn accepts(&self, area: &Rect) -> bool {
@@ -206,19 +246,19 @@ impl Task {
                     position,
                     rotation,
                     bounds: area,
+                    nearer: space.nearer(&area, self.component),
                 });
             }
             return Ok(());
         }
-        let center = |p: Rect| (p.min + p.max) / 2;
-        let device_center = center(body);
+        let device_center = center(&body);
         let margin = space.gap;
         // Refine the original lattice to 0.25 mm to find narrow slots.
         // Keep the search radius at 6 mm and cap the retained options.
         let mut nearest = None::<Candidate>;
         for rotation in [Angle::DEG0, Angle::DEG90] {
             let ink = local_ink(project, board, device, &mut self.proposed, rotation)?;
-            let aligned = device_center - center(ink);
+            let aligned = device_center - center(&ink);
             let edges = [
                 Point::new(aligned.x, body.max.y + margin - ink.min.y),
                 Point::new(aligned.x, body.min.y - margin - ink.max.y),
@@ -244,13 +284,20 @@ impl Task {
                         let position =
                             anchor + Point::from_nm(i64::from(x) * 250_000, i64::from(y) * 250_000);
                         let area = ink.translated(position);
-                        let option = Candidate {
+                        let mut option = Candidate {
                             score: distance + penalty,
                             position,
                             rotation,
                             bounds: area,
+                            nearer: None,
                         };
-                        if space.accepts(&area) {
+                        let clear = space.accepts(&area);
+                        if clear {
+                            option.nearer = space.nearer(&area, self.component);
+                        }
+                        // A hidden name is better than a misleading one.
+                        if clear && (option.nearer.is_none() || space.unplaced == Unplaced::Stays) {
+                            option.score += i32::from(option.nearer.is_some()) * ASTRAY;
                             self.candidates.push(option);
                         } else if self.candidates.is_empty()
                             && nearest
@@ -281,6 +328,8 @@ impl Task {
         {
             self.proposed.set_position(example.position);
             self.proposed.set_rotation(example.rotation);
+            let nearer = example.nearer.map(BoxConflict::Nearer);
+            self.fixed_conflicts.extend(nearer);
             if !space.board.contains(&example.bounds) {
                 self.fixed_conflicts.insert(BoxConflict::BoardEdge);
             }
@@ -360,11 +409,28 @@ fn task(
     })
 }
 
+/// Resistors, capacitors, inductors and ferrite beads. There are many of them,
+/// and a reader rather misses their names than the one of a chip.
+fn is_passive(name: &str) -> bool {
+    let kind = name.split(|c: char| !c.is_ascii_alphabetic()).next();
+    matches!(kind, Some("R" | "C" | "L" | "FB"))
+}
+
+/// The clear boxes of one name.
+#[derive(Clone, Copy)]
+struct Choice<'a> {
+    options: &'a [Candidate],
+    fixed: bool,
+    /// Gives way to other names which find no place.
+    yields: bool,
+}
+
 /// Assign the most constrained labels first. If one automatic label blocks a
-/// later name, try a bounded relocation in the same list of legal boxes.
+/// later name, try a bounded relocation in the same list of legal boxes. A
+/// name which still has no place takes one from names which yield.
 /// The result only sets the order for the full ink checks below.
 fn reservations<E>(
-    choices: &[(&[Candidate], bool)],
+    choices: &[Choice<'_>],
     gap: Length,
     mut checkpoint: impl FnMut() -> Result<(), E>,
 ) -> Result<Vec<Option<usize>>, E> {
@@ -375,29 +441,36 @@ fn reservations<E>(
     // reserved slot may be the last usable slot of a neighbour.
     let mut free: Vec<Vec<usize>> = choices
         .iter()
-        .map(|(options, _)| (0..options.len()).collect())
+        .map(|choice| (0..choice.options.len()).collect())
         .collect();
     loop {
         checkpoint()?;
         let Some(i) = (0..choices.len())
             .filter(|&j| !free[j].is_empty())
-            .min_by_key(|&j| (!choices[j].1, free[j].len(), j))
+            .min_by_key(|&j| (!choices[j].fixed, free[j].len(), j))
         else {
             break;
         };
         let j = free[i][0];
-        let bounds = choices[i].0[j].bounds.expanded(gap);
+        let bounds = choices[i].options[j].bounds.expanded(gap);
         taken[i] = Some(bounds);
         placed[i] = Some(j);
         free[i].clear();
         for (k, options) in free.iter_mut().enumerate() {
-            options.retain(|&s| !bounds.intersects(&choices[k].0[s].bounds));
+            options.retain(|&s| !bounds.intersects(&choices[k].options[s].bounds));
         }
     }
-    for (i, &(options, fixed)) in choices.iter().enumerate() {
-        if fixed || placed[i].is_some() {
-            continue;
-        }
+    let open = |yields: bool| {
+        let open = choices.iter().enumerate();
+        let open = open.filter(move |(_, choice)| !choice.fixed && choice.yields == yields);
+        open.map(|(i, _)| i)
+    };
+    let mut waiting: VecDeque<usize> = open(false)
+        .chain(open(true))
+        .filter(|&i| placed[i].is_none())
+        .collect();
+    while let Some(i) = waiting.pop_front() {
+        let options = choices[i].options;
         checkpoint()?;
         let mut budget = MAX_RELOCATIONS;
         'candidate: for (j, candidate) in options.iter().enumerate() {
@@ -406,11 +479,11 @@ fn reservations<E>(
                     .then_some(id)
             });
             if let Some(owner) = owners.next() {
-                if choices[owner].1 || owners.next().is_some() {
+                if choices[owner].fixed || owners.next().is_some() {
                     continue;
                 }
                 let mut replacement = None;
-                for (idx, alternative) in choices[owner].0.iter().enumerate() {
+                for (idx, alternative) in choices[owner].options.iter().enumerate() {
                     if budget == 0 {
                         break 'candidate;
                     }
@@ -437,17 +510,48 @@ fn reservations<E>(
             taken[i] = Some(candidate.bounds.expanded(gap));
             break;
         }
+        if placed[i].is_some() || choices[i].yields {
+            continue;
+        }
+        let owners = |candidate: &Candidate| -> Vec<usize> {
+            let hit = |r: &Option<Rect>| r.is_some_and(|b| b.intersects(&candidate.bounds));
+            let taken = taken.iter().enumerate();
+            taken.filter(|(_, r)| hit(r)).map(|(id, _)| id).collect()
+        };
+        let evictions = options.iter().enumerate().map(|(j, c)| (j, owners(c)));
+        let cheapest = evictions
+            .filter(|(_, owners)| owners.iter().all(|&id| choices[id].yields))
+            .min_by_key(|(j, owners)| (owners.len(), *j));
+        if let Some((j, owners)) = cheapest {
+            for id in owners {
+                placed[id] = None;
+                taken[id] = None;
+                waiting.push_back(id);
+            }
+            placed[i] = Some(j);
+            taken[i] = Some(options[j].bounds.expanded(gap));
+        }
     }
     Ok(placed)
 }
 
-/// Called only for devices added in this transaction. Retain all other
-/// artwork and unselected texts as obstacles. One report per new name.
+/// What becomes of a name without a clear place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unplaced {
+    /// It stays where it is, and the others keep clear of it.
+    Stays,
+    /// It is taken off the board.
+    IsHidden,
+}
+
+/// Retain all other artwork and unselected texts as obstacles. One report per
+/// name.
 pub fn place<E: From<Error>>(
     tx: &mut Transaction<'_>,
     board_id: BoardId,
     labels: BTreeMap<ComponentInstanceId, Label>,
     style: Style,
+    unplaced: Unplaced,
     mut checkpoint: impl FnMut() -> Result<(), E>,
 ) -> Result<Vec<InitialLegendReport>, E> {
     let project = tx.project();
@@ -491,7 +595,7 @@ pub fn place<E: From<Error>>(
                 original_ink.insert(key, ink);
             }
         }
-        let mut space = Space::new(&obstacles, *style.gap)?;
+        let mut space = Space::new(&obstacles, *style.gap, unplaced)?;
         for t in &mut tasks {
             checkpoint()?;
             let device = board
@@ -520,30 +624,38 @@ pub fn place<E: From<Error>>(
         let chosen = reservations(
             &tasks
                 .iter()
-                .map(|task| (task.candidates.as_slice(), task.fixed))
+                .map(|task| Choice {
+                    options: &task.candidates,
+                    fixed: task.fixed,
+                    yields: is_passive(&task.name),
+                })
                 .collect::<Vec<_>>(),
             space.gap,
             &mut checkpoint,
         )?;
         // A failed name retains its footprint default. Let the other
-        // exact trials see that ink, including defaults outside any body.
+        // trials see that ink, including defaults outside any body.
+        let mut kept = BTreeMap::new();
+        let mut open = BTreeSet::new();
         for (task, selected) in tasks.iter_mut().zip(chosen) {
             if let Some(i) = selected {
                 task.candidates[..=i].rotate_right(1);
-            } else {
-                let key = (Some(task.component.0), task.original.uuid());
-                if let Some(ink) = original_ink.remove(&key) {
-                    obstacles.other_texts.insert(key, ink);
+                continue;
+            }
+            open.insert(task.component);
+            let key = (Some(task.component.0), task.original.uuid());
+            if unplaced == Unplaced::Stays
+                && let Some(ink) = original_ink.remove(&key)
+            {
+                if let Some(area) = bounds(&ink)? {
+                    kept.insert(task.component, (area, task.original.uuid()));
                 }
+                obstacles.other_texts.insert(key, ink);
             }
         }
         // Try the proposed reservations first. A name with no reservation
         // may still use a slot if an exact trial vacated it.
-        tasks.sort_by_key(|t| {
-            obstacles
-                .other_texts
-                .contains_key(&(Some(t.component.0), t.original.uuid()))
-        });
+        tasks.sort_by_key(|task| open.contains(&task.component));
         for mut task in tasks {
             checkpoint()?;
             let project = tx.project();
@@ -559,13 +671,15 @@ pub fn place<E: From<Error>>(
             let mut attempts = 0;
             let mut last_check = None;
             let mut first_reserved = None;
+            let mut edited = None;
+            let mut nearer = None;
+            // Its old place does not block a name which moves.
+            let own = kept.remove(&component);
             if obstacles.unknown_devices.is_empty() {
                 for candidate in task.candidates {
-                    if space
-                        .reserved
-                        .iter()
-                        .any(|(b, _)| b.intersects(&candidate.bounds))
-                    {
+                    let names = space.reserved.iter().map(|(area, _)| area);
+                    let mut names = names.chain(kept.values().map(|(area, _)| area));
+                    if names.any(|area| area.intersects(&candidate.bounds)) {
                         first_reserved.get_or_insert(candidate);
                         continue;
                     }
@@ -582,13 +696,11 @@ pub fn place<E: From<Error>>(
                             .push((candidate.bounds.expanded(space.gap), component));
                         obstacles.other_texts.insert((Some(component.0), text), ink);
                         status = InitialLegendStatus::Unchanged;
+                        nearer = candidate.nearer;
                         if task.proposed != task.original {
                             let mut device = device.clone();
                             device.insert_stroke_text(task.proposed.clone());
-                            tx.apply(Mutation::Board(BoardMutation::UpdateDevice {
-                                board: board_id,
-                                device,
-                            }))?;
+                            edited = Some(device);
                             status = InitialLegendStatus::Moved;
                         }
                         break;
@@ -618,6 +730,11 @@ pub fn place<E: From<Error>>(
                             conflicts.insert(BoxConflict::Reserved(*owner));
                         }
                     }
+                    for (owner, (rect, text)) in &kept {
+                        if rect.intersects(&candidate.bounds) {
+                            conflicts.insert(BoxConflict::Text(Some(*owner), *text));
+                        }
+                    }
                     Some(task.proposed)
                 } else {
                     (task.fixed || attempts > 0 || !conflicts.is_empty()).then_some(task.proposed)
@@ -629,6 +746,27 @@ pub fn place<E: From<Error>>(
                     exact_checks: last_check,
                 })
             });
+            if packing_failure.is_some() && status != InitialLegendStatus::Unverified {
+                match unplaced {
+                    Unplaced::Stays => {
+                        if let Some(own) = own {
+                            kept.insert(component, own);
+                        }
+                    }
+                    Unplaced::IsHidden => {
+                        let mut device = device.clone();
+                        device.remove_stroke_text(&text);
+                        edited = Some(device);
+                        status = InitialLegendStatus::Hidden;
+                    }
+                }
+            }
+            if let Some(device) = edited {
+                tx.apply(Mutation::Board(BoardMutation::UpdateDevice {
+                    board: board_id,
+                    device,
+                }))?;
+            }
             reports.push(InitialLegendReport {
                 board: board_id,
                 component,
@@ -638,6 +776,7 @@ pub fn place<E: From<Error>>(
                 attempts,
                 before_checks: before.remove(&component),
                 final_checks: None,
+                nearer,
                 packing_failure,
                 unknown_devices: obstacles.unknown_devices.clone(),
                 estimated_courtyards: obstacles.estimated_courtyards.clone(),
@@ -664,6 +803,16 @@ mod tests {
                 min,
                 max: Point::from_nm(x + 1000, 1000),
             },
+            nearer: None,
+        }
+    }
+
+    fn choice(options: &[Candidate], fixed: bool) -> Choice<'_> {
+        let yields = false;
+        Choice {
+            options,
+            fixed,
+            yields,
         }
     }
 
@@ -672,22 +821,38 @@ mod tests {
         let flexible = [slot(0), slot(3000)];
         let pair = [slot(0), slot(1500)];
         let plan = |locked| {
-            reservations(
-                &[(&flexible, locked), (&pair, false), (&pair, false)],
-                Length::new(100),
-                || Ok::<_, ()>(()),
-            )
-            .unwrap()
+            let pair = choice(&pair, false);
+            let choices = [choice(&flexible, locked), pair, pair];
+            reservations(&choices, Length::new(100), || Ok::<_, ()>(())).unwrap()
         };
         assert_eq!(plan(false), [Some(1), Some(1), Some(0)]);
         assert_eq!(plan(true), [Some(0), Some(1), None]);
     }
 
     #[test]
+    fn a_name_takes_the_place_of_one_that_yields() {
+        let only = [slot(0)];
+        let plan = |yields: [bool; 2]| {
+            let choices = yields.map(|yields| Choice {
+                yields,
+                ..choice(&only, false)
+            });
+            reservations(&choices, Length::ZERO, || Ok::<_, ()>(())).unwrap()
+        };
+        assert_eq!(plan([false, false]), [Some(0), None]);
+        assert_eq!(plan([true, false]), [None, Some(0)]);
+        assert_eq!(plan([true, true]), [Some(0), None]);
+        let passive = [
+            "R12", "C1", "FB2", "L3A", "Q1", "RN1", "CN2", "TP3", "U1", "LED1",
+        ];
+        assert_eq!(passive.map(is_passive).iter().filter(|&&p| p).count(), 4);
+    }
+
+    #[test]
     fn competing_labels_keep_the_configured_gap_and_respect_cancellation() {
         let options = [slot(0), slot(1100)];
         let tight = [slot(0)];
-        let jobs: [(&[Candidate], bool); 2] = [(&options, false), (&tight, false)];
+        let jobs = [choice(&options, false), choice(&tight, false)];
         let plan = |gap| reservations(&jobs, Length::new(gap), || Ok::<_, ()>(())).unwrap();
         assert_eq!(plan(100), [Some(1), Some(0)]);
         assert_eq!(plan(101), [None, Some(0)]);

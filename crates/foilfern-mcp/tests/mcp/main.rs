@@ -8,6 +8,7 @@ mod docs;
 mod docs_extract;
 mod embedded;
 mod import;
+mod legend;
 mod local_calls;
 mod official;
 mod part;

@@ -81,26 +81,41 @@ impl PackLegend {
                 "Unknown pack_legend placement key {key:?}."
             )));
         }
-        let height = PositiveLength::new(length(self.height_mm)?)?;
-        let stroke_width = PositiveLength::new(length(self.stroke_width_mm)?)?;
-        let gap = UnsignedLength::new(length(self.gap_mm.unwrap_or(0.2))?)?;
-        let rules = &board.settings().drc_settings;
-        if *height < *rules.min_silkscreen_text_height()
-            || *stroke_width < *rules.min_silkscreen_width()
-            || stroke_width >= height
-            || height.to_mm() > 10.
-            || gap.to_mm() > 5.
-        {
-            return Err(ToolError::invalid(
-                "Invalid legend dimensions. Respect the board's minimum text height and stroke width, use a stroke narrower than the height, a height up to 10 mm and a gap up to 5 mm.",
-            ));
-        }
-        Ok(compact::Style {
-            height,
-            stroke_width,
-            gap,
-        })
+        style(
+            board,
+            self.height_mm,
+            self.stroke_width_mm,
+            self.gap_mm.unwrap_or(0.2),
+        )
     }
+}
+
+/// Checked dimensions of names, in millimeters.
+pub(crate) fn style(
+    board: &Board,
+    height: f64,
+    stroke_width: f64,
+    gap: f64,
+) -> ToolResult<compact::Style> {
+    let height = PositiveLength::new(length(height)?)?;
+    let stroke_width = PositiveLength::new(length(stroke_width)?)?;
+    let gap = UnsignedLength::new(length(gap)?)?;
+    let rules = &board.settings().drc_settings;
+    if *height < *rules.min_silkscreen_text_height()
+        || *stroke_width < *rules.min_silkscreen_width()
+        || stroke_width >= height
+        || height.to_mm() > 10.
+        || gap.to_mm() > 5.
+    {
+        return Err(ToolError::invalid(
+            "Invalid legend dimensions. Respect the board's minimum text height and stroke width, use a stroke narrower than the height, a height up to 10 mm and a gap up to 5 mm.",
+        ));
+    }
+    Ok(compact::Style {
+        height,
+        stroke_width,
+        gap,
+    })
 }
 
 impl NameLabel {

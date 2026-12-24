@@ -19,6 +19,8 @@ pub enum InitialLegendStatus {
     Locked,
     Unverified,
     BudgetExhausted,
+    /// Taken off the board on request, since it found no place.
+    Hidden,
 }
 
 #[derive(Debug)]
@@ -31,6 +33,9 @@ pub struct InitialLegendReport {
     pub attempts: usize,
     pub before_checks: Option<LegendCheck>,
     pub final_checks: Option<LegendCheck>,
+    /// A part which is nearer to the new place than the own one. Only compact
+    /// packing tells it.
+    pub nearer: Option<ComponentInstanceId>,
     /// Compact packing can reject a requested label and keep an otherwise
     /// clear footprint default. The two poses must be reported independently.
     pub packing_failure: Option<Box<super::compact::PackingFailure>>,
@@ -146,6 +151,7 @@ pub fn place<E: From<Error>>(
                 attempts: 0,
                 before_checks: None,
                 final_checks: None,
+                nearer: None,
                 packing_failure: None,
                 outline_fallbacks: Vec::new(),
                 estimated_courtyards: Vec::new(),
@@ -285,8 +291,10 @@ pub fn place<E: From<Error>>(
 pub fn review(project: &Project, reports: &mut [InitialLegendReport]) {
     let mut cache = Obstacles::default();
     for report in reports {
-        if report.status == InitialLegendStatus::BudgetExhausted
-            || report.error.as_deref() == Some("ambiguous_silkscreen_side")
+        if matches!(
+            report.status,
+            InitialLegendStatus::BudgetExhausted | InitialLegendStatus::Hidden
+        ) || report.error.as_deref() == Some("ambiguous_silkscreen_side")
         {
             continue;
         }

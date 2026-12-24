@@ -3207,6 +3207,21 @@ are not clear are applied and named in a warning.
 {"add":[{"text":"3V3","position":{"x":22,"y":15}},{"text":"GND","position":{"x":22,"y":5},"layer":"bot_legend"}]}
 ```
 
+`hide` and `show` (API 101) take designators. `hide` removes the names of these
+parts from the board, `show` puts the ones of their footprints back.
+
+`legend_arrange` (API 101) finds clear places for the names of parts which are
+already on the board, in one undo step. It uses the search of `pack_legend`:
+up to 6 mm around each part, in both directions, clear of mask openings,
+courtyards, other texts and the board edge. `parts` limits it, `except` leaves
+names out, and locked names stay. `placed` lists the new places. `without_place`
+lists the names which found none, with what stands `between`. They stay as they
+are, or `hide_without_place` takes them off. Where names compete, those of
+resistors, capacitors and inductors give way. A place nearer to another part is
+taken only if there is no other, and `nearer_to` names that part. With
+`hide_without_place` such a name is hidden too, since it would mislead.
+`include_hidden` brings hidden names back if there is room for them.
+
 A board layout can contain `legend_placements` without device `placements`.
 Each entry contains a complete `target` from `board_legend_list` and `candidates`
 (an ordered list of `{position:{x,y}, rotation?}` in board mm). Up to 16 texts and

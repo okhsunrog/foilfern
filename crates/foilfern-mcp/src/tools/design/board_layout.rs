@@ -540,6 +540,7 @@ impl BoardLayout {
                 id,
                 labels,
                 style,
+                foilfern_editor::legend_placement::compact::Unplaced::Stays,
                 &mut checkpoint,
             )?
         } else {
