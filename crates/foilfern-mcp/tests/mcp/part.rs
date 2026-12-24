@@ -974,6 +974,20 @@ async fn a_turned_model_is_found_and_corrected() {
     assert_eq!(row["designator"], added["result"]["designator"], "{models}");
     edit_library(&runner, row["library_edit_preview"].clone()).await;
     assert_eq!(review().await.0, clean);
+
+    // The same with a model in the board, and turned as well.
+    for turn in [0, 90] {
+        let model = json!({"rotation":{"z":turn},"position":{"z":-0.7}});
+        let wrong = json!({"device":device,"model":model,"update_project":true});
+        edit_library(&runner, wrong).await;
+        let (models, warnings) = review().await;
+        assert!(warnings.to_string().contains("partly inside the board"));
+        assert_eq!(models["sunk"][0]["depth_mm"], 0.7, "{models}");
+        let row = if turn == 0 { "sunk" } else { "turned" };
+        let fix = models[row][0]["library_edit_preview"].clone();
+        edit_library(&runner, fix).await;
+        assert_eq!(review().await.0, clean);
+    }
 }
 
 #[tokio::test]

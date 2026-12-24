@@ -12,7 +12,7 @@ use foilfern_core::{
     },
     project::{BoardId, Project, board::PhysicalDevice},
 };
-use foilfern_step::{ModelFit, ModelFootprint, ModelPose, StepModel, pad_areas};
+use foilfern_step::{Lands, ModelFit, ModelFootprint, ModelPose, StepModel};
 use serde_json::{Value, json};
 
 use crate::error::{ToolError, ToolResult};
@@ -41,11 +41,12 @@ fn measure(
     let outline = StepModel::from_step(&bytes)
         .and_then(|model| ModelFootprint::new(&model))
         .map_err(|e| e.to_string())?;
-    let (pose, pads) = (ModelPose::from(footprint), pad_areas(footprint));
-    let fit = outline.fit(pose, &pads);
+    let lands = Lands::from(footprint);
+    let fit = outline.fit(ModelPose::from(footprint), &lands);
     // Where moving helps, the model is misplaced and not turned.
     let moves = fit.is_improved();
-    let turned = (!moves).then(|| outline.turned(pose, &pads)).flatten();
+    let turned = (!moves).then(|| outline.turned(fit.best.pose, &lands));
+    let turned = turned.flatten();
     Ok(Measured { fit, turned })
 }
 
@@ -60,6 +61,7 @@ pub(super) fn review(project: &Project, board: BoardId) -> ToolResult<ModelRevie
     let mut missing = Vec::new();
     let mut off_pads = Vec::new();
     let mut turned = Vec::new();
+    let mut sunk = Vec::new();
     let mut unreadable = Vec::new();
     let mut unmarked = Vec::new();
     let mut parts = 0;
@@ -107,23 +109,31 @@ pub(super) fn review(project: &Project, board: BoardId) -> ToolResult<ModelRevie
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(measure(package, footprint, model)),
         };
+        let edit = |model: Value| {
+            json!({"device":device.lib_device(),"footprint":footprint.uuid(),
+                "model":model,"update_project":true})
+        };
+        let depth = fit.as_ref().map_or(0., |measured| measured.fit.raised_mm());
+        if depth > 0. {
+            let depth = (depth * 100.).round() / 100.;
+            sunk.push(json!({"designator":name,"depth_mm":depth,
+                "library_edit_preview":edit(json!({"on_pads":true}))}));
+        }
         match fit {
             Ok(Measured {
                 turned: Some(pose), ..
             }) => {
-                let [x, y, _] = pose.position_mm;
-                let better = json!({"device":device.lib_device(),"footprint":footprint.uuid(),
-                    "model":{"rotation":{"z":pose.rotation_deg[2]},"position":{"x":x,"y":y}},
-                    "update_project":true});
+                let [x, y, z] = pose.position_mm;
+                let position = json!({"x":x,"y":y,"z":z});
+                let rotation = json!({"z":pose.rotation_deg[2]});
+                let better = edit(json!({"rotation":rotation,"position":position}));
                 turned.push(json!({"designator":name,"library_edit_preview":better}));
             }
             Ok(Measured { fit, .. }) if fit.given.contact.is_complete() => {}
             Ok(Measured { fit, .. }) => {
                 let contact = fit.given.contact;
-                let better = fit.is_improved().then(|| {
-                    json!({"device":device.lib_device(),"footprint":footprint.uuid(),
-                        "model":{"on_pads":true},"update_project":true})
-                });
+                let improved = fit.is_improved();
+                let better = improved.then(|| edit(json!({"on_pads":true})));
                 off_pads.push((
                     format!("{name} ({} of {} pads)", contact.touched, contact.pads),
                     json!({"designator":name,"pads":contact.pads,
@@ -147,13 +157,20 @@ pub(super) fn review(project: &Project, board: BoardId) -> ToolResult<ModelRevie
             names.join(", ")
         ));
     }
+    let names = |rows: &[Value]| {
+        let names = rows.iter().filter_map(|row| row["designator"].as_str());
+        names.collect::<Vec<_>>().join(", ")
+    };
     if !turned.is_empty() {
-        let names: Vec<_> = (turned.iter())
-            .filter_map(|row: &Value| row["designator"].as_str())
-            .collect();
         warnings.push(format!(
             "The 3D model seems to be turned, its leads stand beside the pads: {}. models.turned has the correction. Look at the part afterwards.",
-            names.join(", ")
+            names(&turned)
+        ));
+    }
+    if !sunk.is_empty() {
+        warnings.push(format!(
+            "The 3D model is partly inside the board: {}. models.sunk has the correction.",
+            names(&sunk)
         ));
     }
     if !unreadable.is_empty() {
@@ -162,8 +179,10 @@ pub(super) fn review(project: &Project, board: BoardId) -> ToolResult<ModelRevie
     let off_pads: Vec<_> = off_pads.into_iter().map(|(_, row)| row).collect();
     let mut json =
         json!({"parts":parts,"missing":missing,"off_pads":off_pads,"unreadable":unreadable});
-    if !turned.is_empty() {
-        json["turned"] = json!(turned);
+    for (key, rows) in [("turned", turned), ("sunk", sunk)] {
+        if !rows.is_empty() {
+            json[key] = json!(rows);
+        }
     }
     // Only the look of the 3D view depends on it, so this is no warning.
     if !unmarked.is_empty() {

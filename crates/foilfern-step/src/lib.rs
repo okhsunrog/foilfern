@@ -10,9 +10,7 @@ mod materials;
 mod metadata;
 mod minify;
 
-pub use contact::{
-    ModelFit, ModelFootprint, ModelPose, PadArea, PadContact, PlacedModel, pad_areas,
-};
+pub use contact::{Lands, ModelFit, ModelFootprint, ModelPose, PadArea, PadContact, PlacedModel};
 pub use error::{Error, Result};
 use foilfern_core::{
     fileio::FileSystem,

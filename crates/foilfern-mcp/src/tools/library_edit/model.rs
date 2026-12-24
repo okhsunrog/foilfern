@@ -7,7 +7,7 @@ use foilfern_core::{
     types::Uuid,
 };
 use foilfern_editor::library_editor::{ElementCommand, commands::EditFootprint};
-use foilfern_step::{ModelFootprint, ModelPose, PadContact, StepModel, pad_areas};
+use foilfern_step::{Lands, ModelFootprint, ModelPose, PadContact, StepModel};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,7 +19,8 @@ use crate::{ToolError, ToolResult};
 pub(super) struct ModelEdit {
     /// Search the position which puts the model above all pads. The search
     /// starts from the stored position or the one given here, and only
-    /// changes it when pads stay free.
+    /// changes it when pads stay free. The model of a part without pins is
+    /// also raised out of the board.
     #[serde(default)]
     on_pads: bool,
     /// Position of the model origin in the footprint, mm. z is the height
@@ -70,7 +71,7 @@ pub(super) fn edit(
         .ok_or_else(|| ToolError::not_found("This footprint has no 3D model."))?;
     let bytes = pkg.directory().read(&model.file_name())?;
     let outline = StepModel::from_step(&bytes).and_then(|model| ModelFootprint::new(&model));
-    let pads = pad_areas(target);
+    let lands = Lands::from(target);
     let before = ModelPose::from(target);
     let mut after = ModelPose {
         position_mm: edit
@@ -89,13 +90,13 @@ pub(super) fn edit(
     if edit.on_pads
         && let Some(outline) = &outline
     {
-        after = outline.fit(after, &pads).best.pose;
+        after = outline.fit(after, &lands).best.pose;
     }
     let (position, rotation) = after.to_native()?;
     if (position, rotation) == (target.model_position(), target.model_rotation()) {
         return Ok(());
     }
-    let contact = |pose| outline.as_ref().map(|o| o.contact(pose, &pads));
+    let contact = |pose| outline.as_ref().map(|o| o.contact(pose, &lands));
     changes.push(json!({"model":model.uuid(),"footprint":footprint,
         "before":describe(before,contact(before)),"after":describe(after,contact(after))}));
     EditFootprint {

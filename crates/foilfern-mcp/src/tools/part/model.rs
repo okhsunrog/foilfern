@@ -29,6 +29,18 @@ pub(super) fn describe(
     let contact = placed.contact;
     let mut state = json!({"pads":contact.pads,"pads_with_model":contact.touched,
         "moved_from_supplier_position":fit.is_improved() && placed == fit.best});
+    // Usual for chip parts, which are drawn around their center.
+    let raised = (fit.raised_mm() * 100.).round() / 100.;
+    if raised > 0. {
+        if placed == fit.best {
+            state["raised_mm"] = json!(raised);
+        } else {
+            state["inside_board_mm"] = json!(raised);
+        }
+    }
+    if placed != fit.best {
+        state["library_edit_preview"] = json!({"device":device,"model":{"on_pads":true}});
+    }
     let given = fit.given.contact;
     let supplied = format!(
         "The supplier's position puts the 3D model above {} of {} pads.",
@@ -36,7 +48,9 @@ pub(super) fn describe(
     );
     let [x, y, _] = fit.best.pose.position_mm;
     let warning = if given.is_complete() {
-        None
+        state.get("inside_board_mm").map(|_| {
+            "The 3D model of the library part is partly inside the board. Correct it with model.library_edit_preview.".to_owned()
+        })
     } else if !fit.is_improved() {
         Some(format!(
             "{supplied} Compare the model with the footprint. library_edit_preview can move it (model.position)."
@@ -47,7 +61,6 @@ pub(super) fn describe(
             contact.touched, contact.pads
         ))
     } else {
-        state["library_edit_preview"] = json!({"device":device,"model":{"on_pads":true}});
         Some(format!(
             "{supplied} The library part still uses it. Correct it with model.library_edit_preview."
         ))

@@ -4,7 +4,7 @@ use foilfern_core::fileio::{FilePath, FileSystem, file_utils};
 use foilfern_core::library::LibraryBaseElement;
 use foilfern_core::library::pkg::PackageModel;
 use foilfern_core::types::ElementName;
-use foilfern_step::{ModelFit, ModelFootprint, ModelPose, StepModel, pad_areas};
+use foilfern_step::{Lands, ModelFit, ModelFootprint, ModelPose, StepModel};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -111,7 +111,8 @@ pub fn model_reference(raw: &Value) -> Result<Option<ModelReference>, Error> {
 impl NativePart {
     /// Checks the asset checksum and STEP geometry before attaching it. Raw STEP
     /// bytes are retained. The source model pose is applied, unless it leaves
-    /// pads free which another reading of it covers; see [`ModelFootprint::fit`].
+    /// pads free which another reading of it covers, or puts the model into the
+    /// board; see [`ModelFootprint::fit`].
     /// Returns how the model stands on the pads, if that can be measured.
     pub fn attach_step(
         &mut self,
@@ -160,7 +161,7 @@ impl NativePart {
         let mut models = footprint.models().clone();
         models.insert(uuid);
         let fit = match outline {
-            Ok(outline) => Some(outline.fit(source, &pad_areas(footprint))),
+            Ok(outline) => Some(outline.fit(source, &Lands::from(&*footprint))),
             Err(error) => {
                 self.warnings.push(format!(
                     "The position of the 3D model on its pads was not checked: {error}"
