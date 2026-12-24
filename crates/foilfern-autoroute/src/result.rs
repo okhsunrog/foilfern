@@ -109,6 +109,47 @@ pub enum FrontierBlocker {
     Generated { request: usize, net: NetId },
 }
 
+/// The narrowest place on a way which is too narrow for its lines. Both
+/// widths are those of the copper, the clearance beside it is extra.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shortage {
+    pub needed: foilfern_core::types::Length,
+    pub available: foilfern_core::types::Length,
+    pub at: Point,
+    pub layer: Layer,
+    /// The nearest object, and the nearest one on the other side.
+    pub neighbors: Vec<FrontierBlocker>,
+    /// What closes the way, if not even the thinnest trace gets through. It
+    /// would have to cross these, one after the other.
+    pub walls: Vec<Wall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wall {
+    pub at: Point,
+    pub layer: Layer,
+    pub object: FrontierBlocker,
+}
+
+/// What the router made of a [`Sketch`](crate::Sketch). Lines are indices in
+/// [`Sketch::lines`](crate::Sketch::lines).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SketchReport {
+    /// The lines from left to right along the way.
+    pub order: Vec<usize>,
+    /// Lines whose ends lie the other way around at one side of the way.
+    pub crossed: Vec<[usize; 2]>,
+    /// Width of all lines with the gaps between them.
+    pub width: foilfern_core::types::Length,
+    /// The middle of the lines side by side.
+    pub trunk: Vec<(Layer, Vec<Point>)>,
+    /// Why there is no trunk. The lines then run through the corridor alone.
+    pub shortage: Option<Shortage>,
+    /// Lines which stay open, with their narrowest place if a narrower trace
+    /// would get through.
+    pub open: Vec<(usize, Option<Shortage>)>,
+}
+
 /// Bounded evidence from a strict search that found no path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrontierSample {
@@ -274,6 +315,8 @@ pub struct RoutingResult {
     pub routes: Vec<Route>,
     /// The connections which could not be routed.
     pub unrouted: Vec<Unrouted>,
+    /// One report for each sketch of the problem.
+    pub sketches: Vec<SketchReport>,
     /// Statistics.
     pub stats: RoutingStats,
 }

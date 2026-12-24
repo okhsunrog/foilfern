@@ -247,7 +247,7 @@ impl Router<'_> {
             for (t, other) in [(wire.a, wire.b), (wire.b, wire.a)] {
                 if members[comps[t]] == 1
                     && self.problem.pad_terminals.contains(&TerminalId(t))
-                    && self.net_region(wire.net).is_none()
+                    && !self.is_confined(wire.net)
                 {
                     requested.entry(t).or_insert((w, other));
                 }

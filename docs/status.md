@@ -653,6 +653,11 @@ The editor owns one `RoutingService` per open project; MCP is its transport.
   candidate give the narrowest copper between the parts of a supply, over all
   layers and parallel vias. A width, no current or heat calculation.
 - Dead ends and second ways on finished nets, in candidates and `drc_run`.
+- Lines along a rough way given by landmarks, and several side by side with one
+  row of vias at each change of the layer. If they do not fit, the narrowest
+  place is named with its width and neighbors.
+- Names of placed parts: `legend_arrange` finds clear places for all of them,
+  `board_text_edit` hides and shows single ones.
 - Read-only `trace_path_measure`: resolved physical pads, shortest anchored
   centerline, trace/layer/width/via identities. Plane paths, unanchored contacts
   and via-barrel lengths are excluded. An unavailable trace-only length is

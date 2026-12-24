@@ -408,6 +408,30 @@ pub struct SupplyPour {
     pub fragments: Vec<Vec<Point>>,
 }
 
+/// A part of a rough way: lines between points on some layers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorridorLeg {
+    pub layers: Vec<Layer>,
+    pub path: Vec<Point>,
+    /// How far the center line of a trace may go from the path.
+    pub reach: Length,
+}
+
+/// Lines along a rough way which the caller gives. New copper of their nets
+/// stays inside, and changes the layer only where two legs meet. Several
+/// lines run side by side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sketch {
+    /// Both ends of each line. The connections have to be requested as well.
+    pub lines: Vec<[TerminalId; 2]>,
+    pub legs: Vec<CorridorLeg>,
+    /// Copper gap between neighbors, if larger than their clearance.
+    pub gap: Option<Length>,
+    /// Place the lines from left to right as given, instead of like their
+    /// terminals.
+    pub keep_order: bool,
+}
+
 /// The complete description of a routing task.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RoutingProblem {
@@ -452,6 +476,8 @@ pub struct RoutingProblem {
     pub pair_preferences: Vec<PairPreference>,
     pub return_path: Option<ReturnPath>,
     pub supply_pours: Vec<SupplyPour>,
+    /// Ways for some of the connections. A net is in one of them at most.
+    pub sketches: Vec<Sketch>,
     /// The connections to route.
     pub connections: Vec<Connection>,
     /// Design rules and settings.

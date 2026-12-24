@@ -56,8 +56,13 @@ pub(crate) use critical::usb_companion;
 mod diagonal;
 mod hints;
 pub(crate) mod pours;
+mod sketch;
 pub(crate) use hints::hints as placement_hints;
 pub use hints::{PlacementRole, RoutingPlacementHint};
+pub use sketch::{
+    Mm, RouteSketch, SketchLeg, SketchLine, SketchLineResult, SketchPiece, SketchResult,
+    SketchShortage, SketchWall, pad_box, part_box,
+};
 mod reference;
 pub use reference::{
     CriticalReturn, ReturnGap, ReturnPathPreference, ReturnPathReview, ReturnPathSummary,
@@ -294,6 +299,10 @@ pub struct Autoroute {
     /// carry a supply rather than fill the layer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cross_pours: bool,
+    /// Rough ways for some lines, alone or side by side. Without `nets` only
+    /// these lines are routed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sketches: Vec<RouteSketch>,
     /// Project these placed components' courtyards onto every copper layer
     /// for new grid routes, including through vias.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -502,6 +511,9 @@ pub struct AutorouteResult {
     /// Board-wide trace and via dimensions raised to a rule minimum.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_adjustments: Vec<RuleAdjustment>,
+    /// One result for each sketch of the request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sketches: Vec<SketchResult>,
     /// Number of air wires given to the router.
     pub air_wires: usize,
     /// Number of routed connections.
@@ -676,13 +688,17 @@ impl Autoroute {
         cancelled: impl Fn() -> bool,
     ) -> Result<AutorouteResult> {
         let board = resolve::board(tx.project(), self.board)?.id();
+        let sketched = self.sketched_wires(tx.project(), board)?;
+        let branches = &[branches, &sketched].concat();
         let nets = match &self.nets {
             Some(refs) => Some(
                 refs.iter()
                     .map(|r| resolve::required_net(tx.project(), r))
+                    .chain(sketched.iter().map(|wire| Ok(wire.net())))
                     .collect::<Result<BTreeSet<_>>>()?,
             ),
-            None => None,
+            None if sketched.is_empty() => None,
+            None => Some(sketched.iter().map(AirWire::net).collect()),
         };
         let started = std::time::Instant::now();
         let rule_adjustments = rules::Inputs::new(
@@ -808,10 +824,14 @@ impl Autoroute {
                 }
             })
             .collect();
+        let sketches = self.sketches.iter().zip(&result.sketches);
+        let sketches =
+            sketches.map(|(sketch, report)| sketch.result(p, b, &extracted, report, &result));
         Ok(AutorouteResult {
             board,
             rule_adjustments,
             pair_results,
+            sketches: sketches.collect(),
             escape_plans: result
                 .escape_plans
                 .iter()
@@ -877,6 +897,27 @@ impl Autoroute {
                 .collect(),
             remaining_air_wires,
         })
+    }
+
+    fn is_sketch_only(&self) -> bool {
+        !self.sketches.is_empty() && self.nets.is_none() && self.region.is_none()
+    }
+
+    /// The lines of all sketches as requests. A net has one way only.
+    fn sketched_wires(&self, p: &Project, board: BoardId) -> Result<Vec<AirWire>> {
+        let b = resolve::board(p, Some(board))?;
+        let mut wires = Vec::new();
+        for sketch in &self.sketches {
+            wires.extend(sketch.wires(p, b)?);
+        }
+        let mut nets = BTreeSet::new();
+        if let Some(twice) = wires.iter().find(|wire| !nets.insert(wire.net())) {
+            let name = resolve::net_name(p, Some(twice.net()));
+            let text =
+                format!("Net {name} is in more than one line. Route them one after another.");
+            return Err(Error::InvalidArgument(text));
+        }
+        Ok(wires)
     }
 
     fn connect_coincident_pads(
@@ -2058,7 +2099,12 @@ fn extract_with_branches(
     // though its fanout already reaches a free layer. Follow actual trace
     // endpoints, including chains of junctions. Plane contacts may disappear
     // on refill and do not establish a permanent connection here.
-    let active: BTreeSet<_> = air_wires.iter().map(AirWire::net).collect();
+    // A sketched line may start anywhere on the copper of its pads.
+    let lines = options.sketches.iter().flat_map(|sketch| &sketch.lines);
+    let lines = lines
+        .map(|line| line.net)
+        .filter(|n| branch_nets.contains(n));
+    let active: BTreeSet<_> = air_wires.iter().map(AirWire::net).chain(lines).collect();
     let branch_anchors: BTreeSet<_> = branches.iter().flat_map(|w| [w.p1(), w.p2()]).collect();
     let mut junctions = BTreeMap::<Uuid, (Layer, PositiveLength)>::new();
     let mut fixed_edges = Vec::new();
@@ -2237,6 +2283,22 @@ fn extract_with_branches(
         let b = terminal(wire.p2(), wire.p2_position())?;
         builder.problem.connect(a, b);
         request_wires.push(wire.clone());
+    }
+    for sketch in &options.sketches {
+        // Only with the requests of its lines, not for a look at the rules.
+        let requested = |line: &SketchLine| branches.iter().any(|wire| wire.net() == line.net);
+        if sketch.lines.iter().all(requested) {
+            let terminals = &builder.terminals_by_anchor;
+            let terminal = |anchor| terminals.get(&anchor).copied();
+            sketch.add_to(&mut builder.problem, terminal)?;
+        }
+    }
+    if options.is_sketch_only() && builder.problem.sketches.len() == options.sketches.len() {
+        // Nothing leaves the corridors, so a small grid with a fine pitch
+        // does. Lines side by side come closer to their clearance on it.
+        builder.problem.region = sketch::region(&builder.problem);
+        let pitch = &mut builder.problem.rules.grid_pitch;
+        *pitch = pitch.or_else(|| positive(sketch::GRID_PITCH));
     }
     Ok(ExtractedProblem {
         problem: builder.problem,

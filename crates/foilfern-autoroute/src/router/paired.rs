@@ -401,10 +401,7 @@ impl Router<'_> {
             .enumerate()
             .filter(|(_, w)| self.nets[w.net as usize] == net)
         {
-            if self.is_connected(i)
-                || self.net_region(w.net).is_some()
-                || self.wire_route[i].is_some()
-            {
+            if self.is_connected(i) || self.is_confined(w.net) || self.wire_route[i].is_some() {
                 return None;
             }
             for t in [w.a, w.b] {

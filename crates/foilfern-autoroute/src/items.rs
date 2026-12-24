@@ -216,6 +216,14 @@ impl Items {
             .filter_map(|(item, alive)| alive.then_some(item))
     }
 
+    /// The living items with their indices.
+    pub fn indexed(&self) -> impl Iterator<Item = (usize, &Item)> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.alive[*index])
+    }
+
     /// Adds an item and returns its index.
     pub fn insert(&mut self, item: Item) -> usize {
         let index = self.items.len();

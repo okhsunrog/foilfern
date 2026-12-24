@@ -254,7 +254,7 @@ impl Network {
         let net = wire.net;
         // A per-net search window may clip a tile. Leave such requests
         // to the detailed region checker rather than reserving outside it.
-        if router.net_region(net).is_some() {
+        if router.is_confined(net) {
             return ControlFlow::Continue(false);
         }
         let site = |t: usize| {

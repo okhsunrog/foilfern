@@ -227,8 +227,9 @@ impl Layered {
         } else if let Some(keep) = item.trace_keep(clearance) {
             rasterize_trace_item(grid, &mut self.guard, bits, item, half_width, clearance);
             // The centre map is a necessary condition. A step through
-            // the guard always gets the full segment test before use.
-            let d = (keep + half_width - item.trace_margin - 1.).max(0.);
+            // the guard always gets the full segment test before use. Rows
+            // are widened by 1 nm, so a node at the exact distance needs 2.
+            let d = (keep + half_width - item.trace_margin - 2.).max(0.);
             mark_layers(grid, map, bits, item, d);
         }
     }

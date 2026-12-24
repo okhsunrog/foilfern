@@ -78,14 +78,14 @@ use std::ops::ControlFlow;
 
 pub use error::{Error, Result};
 pub use problem::{
-    Connection, DiagonalPair, Hole, LayerScope, NeckDown, NetId, Obstacle, PairPreference,
-    PreferredDirection, ReferencePlane, ReturnPath, RoutingOrder, RoutingProblem, RoutingRegion,
-    RoutingRules, Shape, SupplyPour, Terminal, TerminalId,
+    Connection, CorridorLeg, DiagonalPair, Hole, LayerScope, NeckDown, NetId, Obstacle,
+    PairPreference, PreferredDirection, ReferencePlane, ReturnPath, RoutingOrder, RoutingProblem,
+    RoutingRegion, RoutingRules, Shape, Sketch, SupplyPour, Terminal, TerminalId,
 };
 pub use result::{
     Endpoint, EscapePlan, EscapeState, FrontierBlocker, FrontierSample, PairTransition,
-    PairedRoute, Progress, Route, RoutingResult, RoutingStats, Segment, Unrouted, UnroutedReason,
-    Via,
+    PairedRoute, Progress, Route, RoutingResult, RoutingStats, Segment, Shortage, SketchReport,
+    Unrouted, UnroutedReason, Via, Wall,
 };
 pub use router::{
     FilledRegion, PlaneTap, TapLead, coarsened_grid_pitch, plane_taps, plane_taps_for,

@@ -349,6 +349,30 @@ plane. It does not mean disconnected or zero length. Plane copper, unanchored
 copper overlaps and via barrels are excluded; continue using `unrouted`,
 reference coverage and DRC for connectivity and reference checks.
 
+## Give the router a rough way
+
+You see which side of a part a line should pass, the router knows every
+clearance. `sketches` of `routing_prepare` and `routing_compare` join both: give
+the ends and a few landmarks, and it finds the exact path between them.
+Several lines run side by side as a bus, and change the layer in one row of
+vias:
+
+```json
+{"sketches": [{
+  "lines": [{"from": "U1.15", "to": "U3.21"}, {"from": "U1.16", "to": "U3.22"},
+            {"from": "U1.17", "to": "U3.23"}],
+  "path": [{"right_of": "L1"}, {"between": ["C5", "C7"], "layer": "inner2"},
+           {"below": "U3", "layer": "top"}],
+  "corridor_mm": 2.5
+}]}
+```
+
+Route buses and lines whose way matters like this before the rest, apply them,
+and leave the remaining nets to the ordinary search. If the way is too narrow,
+a warning says how much room the lines need, how much there is, where, and
+between which objects. Move the way or a part then. A wider corridor lets the
+lines avoid more, but it also lets them go where you did not mean.
+
 ## Review builtin routing before applying it
 
 For a fixed placement without traces, vias or planes, start with one

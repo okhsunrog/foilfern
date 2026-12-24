@@ -210,7 +210,7 @@ Since API 95 `docs_cache` is the datasheet cache shared by all workspaces, or
 `null` without one.
 
 `server_info` reports package and file-format versions and
-`api_capability_version` (currently `99`, including pins shut in by a line through their part, detours for copper below critical nets, chip markings, undo history and named checkpoints across processes, ground stitching, return path warnings for critical nets, 3D model placement checks, library edits in the open project, board text and page note editing, page-wise datasheet recognition with a shared cache, whole-page schematic composition, thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
+`api_capability_version` (currently `101`, including routing along sketches and in bundles, arranged and hidden part names, supply widths over all layers, leftover copper, pins shut in by a line through their part, detours for copper below critical nets, chip markings, undo history and named checkpoints across processes, ground stitching, return path warnings for critical nets, 3D model placement checks, library edits in the open project, board text and page note editing, page-wise datasheet recognition with a shared cache, whole-page schematic composition, thermal relief review, placement-based strategy selection, joint pad escapes, regional capacity planning, standalone KiCad boards, selectable copper import, verified net-tie groups, hierarchical and legacy KiCad schematics, negotiated routing, assembly review, standalone pad inventory, automatic strategy comparison, checked plane-net recovery, selectable builtin order, explicit board placement, checked plane fills, SMT pad fanouts, isolated pads, sparse ball grids, ball grid creation, part reference checks, project datasheet sync and lookup, mixed series directions, single-call schematic reviews, automatic local layouts, categorized routing-check deltas and explicit check status, read-only STEP/graphics output plans, contextual pin-number previews, explicit board-view metadata, initial device legend placement, STEP assembly coverage, paired board previews, electrical import evidence
 and explicit structural ERC coverage, named ERC subjects, scoped
 text-change events and reports, supplier acquisition,
 official KiCad imports, rendered board-placement reviews, declared connector axes, scoped legend targets and bounded legend placement).
@@ -2294,6 +2294,41 @@ the same number of open connections.
 Without `from` and `to` it measures as described above. A plated hole counts
 as a trace of twice its drill. Widths above 20 mm are reported as 20 mm. The
 result is a width. It does not calculate current, voltage drop or heat.
+
+#### Route along a sketch
+
+`sketches` in the options of the builtin router takes rough ways. Each has up
+to 16 `lines` and one `path` for all of them.
+
+- A line has two ends, a pad such as `"U1.15"` or `{"via": "UUID"}`, and
+  optionally a `width`. A net can be in one line of a request.
+- A place on the path is one of `x` with `y`, `pad`, `via`, `between` two parts
+  or pads, or `left_of`, `right_of`, `above` or `below` a part with a
+  `distance` in mm from its courtyard. Straight lines join the places.
+- `layer` at a place changes the layer there. New copper stays within
+  `corridor_mm` of the path on the layer of each piece, so it can only change
+  the layer near such a place and near its pads.
+- `gap` widens the distance between neighbors, for example between a noisy
+  line and the others.
+
+Without `nets` only the lines of the sketches are routed, on a grid of 0.05 mm
+around their corridors. With `nets` they are part of an ordinary run. Several
+sketches are solved together and can move each other's copper.
+
+For lines side by side the router first looks for the way of one trace as wide
+as all of them. Where it fits, they fit. Each line gets a lane beside the middle
+of this trunk, on grid lines in all eight directions, and the ordinary search
+draws it there. At a change of the layer the lanes spread to a row of vias and
+come together again. The pads decide the order of the lines, or the request
+with `keep_order`.
+
+`routing.sketches` reports each line with its exact path. `side_by_side` is
+false if no trunk was found, and the lines then went through the corridor one
+by one. `shortage` gives the narrowest place with the width the lines need, the
+width there is, and the objects on both sides. `crossed` names lines whose ends
+lie in another order at one side.
+
+Differential pairs keep their own option, `pair_preferences`.
 
 #### Find copper which nothing needs
 

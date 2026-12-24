@@ -28,7 +28,9 @@ mod tuning;
 mod width;
 pub use taps::{FilledRegion, PlaneTap, TapLead, plane_taps, plane_taps_for};
 pub use tuning::{PairMeasure, PairPath, PairRefinement, measure_pair, refine_pair};
+pub(crate) mod corridors;
 mod directed;
+mod lanes;
 mod local_via;
 mod minimize;
 use minimize::Cleanup;
@@ -39,6 +41,7 @@ mod paired;
 pub(crate) mod pours;
 pub(crate) mod reference;
 pub(crate) mod regions;
+mod sketches;
 pub use local_via::{
     LocalViaBridge, LocalViaSite, find_escape_vias, find_local_via, find_spaced_escape_vias,
 };
@@ -154,6 +157,9 @@ pub(crate) struct Router<'p> {
     plan: Option<regions::Plan>,
     reference: Option<reference::Guide>,
     pours: Option<pours::Pours>,
+    /// Corridors of the nets in a sketch.
+    areas: BTreeMap<u32, corridors::Area>,
+    sketch_reports: Vec<crate::SketchReport>,
     wires: Vec<Wire>,
     pairs: Vec<crate::PairedRoute>,
     exits: BTreeMap<usize, escapes::Exit>,
@@ -626,6 +632,8 @@ impl<'p> Router<'p> {
             plan: None,
             reference,
             pours,
+            areas: BTreeMap::new(),
+            sketch_reports: Vec::new(),
             wires,
             pairs: Vec::new(),
             exits: BTreeMap::new(),
@@ -659,6 +667,12 @@ impl<'p> Router<'p> {
             .net_regions
             .get(&self.nets[net as usize])
             .copied()
+    }
+
+    /// Whether the caller limits the place for new copper of a net. Steps
+    /// which do not know these limits leave such nets alone.
+    fn is_confined(&self, net: u32) -> bool {
+        self.net_region(net).is_some() || self.areas.contains_key(&net)
     }
 
     fn reference_cost(&self, net: u32) -> Option<reference::Cost<'_>> {
@@ -1268,7 +1282,7 @@ impl<'p> Router<'p> {
             TerminalId(wire.a.min(wire.b)),
             TerminalId(wire.a.max(wire.b)),
         );
-        if !self.problem.package_pairs.contains(&pair) {
+        if !self.problem.package_pairs.contains(&pair) || self.areas.contains_key(&wire.net) {
             return None;
         }
         let a = &self.problem.terminals[wire.a];
@@ -1443,6 +1457,10 @@ impl<'p> Router<'p> {
                 rasterize_via_item(&self.grid, fixed_vias.to_mut(), item, nm(clearance));
             }
         }
+        let area = self.areas.get(&wire.net);
+        if let Some(area) = area {
+            area.confine(fixed_traces.to_mut());
+        }
         // A final exact retry must not inherit a coarse preference.
         let guide = self
             .plan
@@ -1456,6 +1474,7 @@ impl<'p> Router<'p> {
                 .as_ref()
                 .and_then(|g| g.cost(self.nets[wire.net as usize])),
             pours: self.pours.as_ref().map(|p| p.cost(wire.net)),
+            lane: area.and_then(corridors::Area::costs),
             guide: guide.as_ref(),
             edges: self.exact_edges.then(|| {
                 crate::search::Edges::new(&map.guard, &self.items, &self.routing, wire.net, h)
@@ -1500,6 +1519,8 @@ impl<'p> Router<'p> {
             self.problem.rules.search_evidence && !soft && !optimize && self.exits.is_empty();
         let result = if optimize {
             self.search.optimize(&query, cancelled)
+        } else if area.is_some() && !soft {
+            self.search.cheapest(&query, cancelled)
         } else {
             self.search.run(&query, collect, cancelled)
         };
@@ -1699,6 +1720,9 @@ impl<'p> Router<'p> {
                             let cost = pours.cost(wire.net);
                             let direct = cost.trace_nm(run.layer, &[pts[i], pts[j]]);
                             direct == 0 || direct <= cost.trace_nm(run.layer, &pts[i..=j])
+                        })
+                        && self.areas.get(&wire.net).is_none_or(|area| {
+                            area.allows_shortcut(run.layer, [pts[i], pts[j]], &pts[i..=j])
                         })
                         && self.check_segment_strict(pts[i], pts[j], run.layer, wire.net, h)
                     {
@@ -2138,6 +2162,7 @@ impl<'p> Router<'p> {
         reservations: Vec<Item>,
     ) -> (RoutingResult, bool) {
         let problem = self.problem;
+        self.plan_sketches(stop);
         let policy = match problem.rules.order {
             RoutingOrder::Auto if problem.rules.pad_escape => RoutingOrder::ConstrainedFirst,
             RoutingOrder::Auto => RoutingOrder::ShortestFirst,
@@ -2316,13 +2341,16 @@ impl<'p> Router<'p> {
         if !cancelled && problem.rules.optimize_vias && self.connected_all() {
             cancelled = self.minimize_vias(progress, stop).is_break();
         }
-        if !cancelled && problem.rules.negotiated {
+        if !cancelled && (problem.rules.negotiated || !problem.sketches.is_empty()) {
             self.straighten_launches(stop);
         }
         if !cancelled {
             self.restore_widths(stop);
         }
         self.verify_all(&mut failures);
+        if !cancelled {
+            self.explain_sketches(stop);
+        }
         (self.into_result(&failures, cancelled), cancelled)
     }
 
@@ -2428,6 +2456,7 @@ impl<'p> Router<'p> {
             paired,
             routes,
             unrouted,
+            sketches: self.sketch_reports,
             stats: self.stats,
         }
     }

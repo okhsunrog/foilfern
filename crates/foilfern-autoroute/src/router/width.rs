@@ -44,7 +44,7 @@ impl Router<'_> {
             let Some(&neck) = rules.neck_downs.get(&name) else {
                 continue;
             };
-            if self.net_region(net).is_some()
+            if self.is_confined(net)
                 || self.paired(net)
                 || !route.runs.iter().any(|r| r.width == neck.width)
             {

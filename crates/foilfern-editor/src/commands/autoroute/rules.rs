@@ -405,7 +405,13 @@ impl<'a> Inputs<'a> {
             {
                 net_clearances.insert(net.uuid(), *class.min_copper_copper_clearance());
             }
-            let dimension = self.trace_width(class);
+            let mut dimension = self.trace_width(class);
+            let lines = self.options.sketches.iter().flat_map(|s| &s.lines);
+            let mut own = lines.filter(|line| line.net.0 == net.uuid());
+            if let Some(width) = own.find_map(|line| line.width) {
+                let field = "sketches.lines.width";
+                dimension.base = (width, Source::Request { field });
+            }
             let nominal = dimension.effective();
             if nominal != trace_width {
                 net_trace_widths.insert(net.uuid(), nominal);

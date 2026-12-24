@@ -84,6 +84,7 @@ pub(crate) struct Query<'a> {
     pub exposure: Option<&'a [bool]>,
     pub reference: Option<crate::router::reference::Cost<'a>>,
     pub pours: Option<crate::router::pours::Cost<'a>>,
+    pub lane: Option<crate::router::corridors::LaneCosts<'a>>,
     pub guide: Option<&'a crate::router::regions::Guide<'a>>,
     pub edges: Option<Edges<'a>>,
     pub grid: &'a Grid,
@@ -444,6 +445,31 @@ impl Search {
         )
     }
 
+    /// Finds the cheapest path, not only a good one, also through a long and
+    /// winding corridor. The distances around the obstacles come first, and
+    /// so it takes longer than [`run`](Self::run) in a free area.
+    pub fn cheapest(
+        &mut self,
+        q: &Query<'_>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Found, SearchFailure> {
+        debug_assert!(!q.soft);
+        self.frontier.clear();
+        let distances = detour_distances(q, None, cancelled)?;
+        let mut starts = q.sources.iter();
+        if starts.all(|&(node, _)| distances[node as usize] == u32::MAX) {
+            return Err(SearchFailure::DisconnectedGrid);
+        }
+        let mut search = |weight| {
+            let distances = Some(&distances[..]);
+            self.run_with_limit(q, MAX_EXPANSIONS, false, cancelled, distances, weight)
+        };
+        match search(1) {
+            Err(SearchFailure::Budget) => search(HEURISTIC_WEIGHT),
+            result => result,
+        }
+    }
+
     /// Optional cleanup cannot spend a full connection search budget.
     pub fn optimize(
         &mut self,
@@ -720,6 +746,9 @@ impl Search {
                 if let Some(pours) = q.pours {
                     cost = cost.saturating_add(pours.trace(layer, nc, step));
                 }
+                if let Some(lane) = q.lane {
+                    cost = cost.saturating_add(lane.cost(idx, step));
+                }
                 if let Some(guide) = q.guide {
                     cost = cost.saturating_add(guide.cost(layer, c, nc));
                 }
@@ -855,6 +884,7 @@ mod tests {
             exposure: None,
             reference: None,
             pours: None,
+            lane: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -895,6 +925,7 @@ mod tests {
         let mut query = Query {
             reference: None,
             pours: None,
+            lane: None,
             exposure: Some(&[true, false, false, false, false, false]),
             guide: None,
             edges: None,
@@ -932,6 +963,7 @@ mod tests {
             exposure: None,
             reference: None,
             pours: None,
+            lane: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -969,6 +1001,7 @@ mod tests {
             exposure: None,
             reference: None,
             pours: None,
+            lane: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1018,6 +1051,7 @@ mod tests {
             exposure: None,
             reference: None,
             pours: None,
+            lane: None,
             guide: None,
             edges: None,
             via_layers: 3,
@@ -1072,6 +1106,7 @@ mod tests {
             exposure: None,
             reference: None,
             pours: None,
+            lane: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1112,6 +1147,7 @@ mod tests {
             exposure: None,
             reference: None,
             pours: None,
+            lane: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1177,6 +1213,7 @@ mod tests {
             exposure: None,
             reference: None,
             pours: None,
+            lane: None,
             guide: None,
             edges: None,
             via_layers: 0,
@@ -1248,6 +1285,7 @@ mod tests {
             exposure: None,
             reference: None,
             pours: None,
+            lane: None,
             guide: None,
             edges: None,
             via_layers: 0,

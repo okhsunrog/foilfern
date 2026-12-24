@@ -75,6 +75,14 @@ impl Pours {
             owner: owner_of(net),
         }
     }
+
+    /// For copper to which every pour is foreign.
+    pub(super) fn cost_for_all(&self) -> Cost<'_> {
+        Cost {
+            pours: self,
+            owner: FREE,
+        }
+    }
 }
 
 impl Cost<'_> {

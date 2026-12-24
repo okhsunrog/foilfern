@@ -12,6 +12,9 @@ use foilfern_autoroute::{
 };
 use foilfern_core::types::{Layer, Length, Point, PositiveLength};
 
+#[path = "routing/sketches.rs"]
+mod sketches;
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------

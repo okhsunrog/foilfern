@@ -33,6 +33,7 @@ mod explicit_copper;
 pub(crate) mod placement;
 mod repair;
 pub(crate) mod repair_search;
+mod sketch;
 pub use detour::{RoutingDetourArgs, prepare_detour_job};
 pub use explicit_copper::{RoutingCopperArgs, prepare_copper_job};
 pub use placement::{RoutingPlacementArgs, finish_placement, prepare_placement, run_placement};
@@ -231,6 +232,13 @@ pub struct RoutingPrepareArgs {
     /// below or a long way around pours smaller than half of the board.
     #[serde(default)]
     pub cross_pours: bool,
+    /// Rough ways which you give by landmarks, for one line or for several
+    /// side by side like a bus. The router finds the exact path inside. If it
+    /// is too narrow, routing.sketches names the place, its width and the
+    /// neighbors. Without nets, only these lines are routed. Several sketches
+    /// are solved together.
+    #[serde(default)]
+    pub sketches: Vec<sketch::SketchArgs>,
     /// Placed component designators/UUIDs whose courtyards new routes and vias must avoid on all layers.
     #[serde(default)]
     pub avoid_courtyards: Vec<String>,
@@ -665,6 +673,11 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
         .transpose()?;
     command.avoid_plane_nets = net_refs(project, &args.avoid_plane_nets)?;
     command.cross_pours = args.cross_pours;
+    if let Some(board) = project.board(board) {
+        let sketches = args.sketches.iter();
+        let sketches = sketches.map(|sketch| sketch.resolve(project, board));
+        command.sketches = sketches.collect::<ToolResult<_>>()?;
+    }
     command.avoid_courtyards = component_refs(project, &args.avoid_courtyards)?;
     command.avoid_surface_courtyards = component_refs(project, &args.avoid_surface_courtyards)?;
     Ok(command)
@@ -1142,6 +1155,9 @@ fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<To
     }
     if let RoutingCandidateDetails::Builtin { routing, .. } = &info.details {
         for warning in rule_adjustment_warnings(&routing.rule_adjustments) {
+            out = out.warn(warning);
+        }
+        for warning in sketch::warnings(&routing.sketches) {
             out = out.warn(warning);
         }
     }
