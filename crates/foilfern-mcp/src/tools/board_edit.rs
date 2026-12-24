@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use foilfern_core::fileio::{CleanFileNameOptions, FileNameCase, FilePath};
 use foilfern_core::geometry::Path;
 use foilfern_core::project::board::{
-    Board, BoardDevice, BoardItem, BoardStrokeTextData, PlaneConnectStyle, PlaneFragmentDiagnostic,
+    Board, BoardDevice, BoardItem, BoardStrokeTextData, PlaneFragmentDiagnostic,
     PlaneFragmentStatus, PlaneJob,
 };
 use foilfern_core::project::{BoardId, BoardMutation, Mutation, NetSignalId, PlaneId, Project};
@@ -41,6 +41,7 @@ use crate::session::Session;
 use crate::tools::circuit::device_json;
 pub use crate::tools::design_rules::{DesignRulesSetArgs, set as design_rules_set};
 use crate::tools::layout::{air_wires_json, air_wires_json_with_fill, current_plane_fill};
+use crate::tools::plane_rules::{self, PlaneValues};
 use crate::tools::routing::{narrowed_supply_warning, spare_copper_warning};
 use crate::tools::write::write;
 use crate::units::{PointMm, angle, length, mm};
@@ -1124,7 +1125,8 @@ pub struct PlaneSpec {
     /// Outline vertices in mm (default: the whole board outline).
     #[serde(default)]
     pub outline: Option<Vec<PointMm>>,
-    /// Clearance to other copper in mm (default 0.3).
+    /// Clearance to other copper in mm. Default 0.25, or the largest one
+    /// among the board rules and the net classes in use.
     #[serde(default)]
     pub clearance: Option<f64>,
     /// Minimum copper width in mm (default 0.2).
@@ -1194,24 +1196,18 @@ pub(super) fn plane_command(
             paths.into_iter().next()
         }
     };
-    let settings = PlaneSettings {
-        min_width: args
-            .min_width
-            .map(|w| unsigned(w, "min_width"))
-            .transpose()?,
-        min_clearance_to_copper: args
-            .clearance
-            .map(|c| unsigned(c, "clearance"))
-            .transpose()?,
-        keep_islands: args.keep_islands,
+    let mut settings = plane_rules::settings(PlaneValues {
+        clearance: args.clearance,
+        min_width: args.min_width,
+        connect_style: args.connect_style,
         priority: args.priority,
-        connect_style: args.connect_style.map(|c| match c {
-            ConnectStyleArg::Thermal => PlaneConnectStyle::ThermalRelief,
-            ConnectStyleArg::Solid => PlaneConnectStyle::Solid,
-            ConnectStyleArg::None => PlaneConnectStyle::None,
-        }),
-        ..PlaneSettings::default()
-    };
+        keep_islands: args.keep_islands,
+    })?;
+    if settings.min_clearance_to_copper.is_none() {
+        let board = p.board(board);
+        let needed = board.and_then(|b| plane_rules::needed_clearance(p, b));
+        settings.min_clearance_to_copper = needed;
+    }
     Ok((
         AddPlane {
             board: Some(board),
@@ -1263,30 +1259,52 @@ pub fn plane_add(session: &mut Session, args: PlaneAddArgs) -> ToolResult<ToolOu
 pub struct PlaneSetOutlineArgs {
     /// UUID of an existing copper plane from board_get.
     pub plane: String,
-    /// Outline vertices in board millimeters. Closed automatically.
-    pub outline: Vec<PointMm>,
+    /// New outline vertices in board millimeters. Closed automatically.
+    pub outline: Option<Vec<PointMm>>,
+    /// New clearance to other copper in mm.
+    pub clearance: Option<f64>,
+    /// New minimum copper width in mm.
+    pub min_width: Option<f64>,
+    /// New pad connection style.
+    pub connect_style: Option<ConnectStyleArg>,
+    /// New fill priority (higher fills first).
+    pub priority: Option<i32>,
+    /// Whether unconnected islands stay.
+    pub keep_islands: Option<bool>,
     /// Board name, index or UUID (default: first board).
     pub board: Option<String>,
     /// Fail with stale_revision if the project revision differs.
     pub expected_revision: Option<u64>,
 }
 
-/// Edit the outline of an existing pour while retaining its ID and rules.
+/// Edit the outline or the rules of an existing pour while retaining its ID
+/// and everything not named.
 pub fn plane_set_outline(
     session: &mut Session,
     args: PlaneSetOutlineArgs,
 ) -> ToolResult<ToolOutput> {
     let board = board_id(session.project()?.project(), args.board.as_deref())?;
     let plane = PlaneId(resolve::required_uuid(&args.plane, "plane")?);
-    let points = args
-        .outline
-        .into_iter()
-        .map(PointMm::to_point)
-        .collect::<ToolResult<Vec<_>>>()?;
-    if points.iter().collect::<BTreeSet<_>>().len() < 3 {
+    let points = args.outline.map(|points| {
+        let points = points.into_iter().map(PointMm::to_point);
+        points.collect::<ToolResult<Vec<_>>>()
+    });
+    let points = points.transpose()?;
+    let distinct = |points: &Vec<Point>| points.iter().collect::<BTreeSet<_>>().len();
+    if points.as_ref().is_some_and(|points| distinct(points) < 3) {
         return Err(ToolError::invalid(
             "A plane outline needs at least three distinct points.",
         ));
+    }
+    let settings = plane_rules::settings(PlaneValues {
+        clearance: args.clearance,
+        min_width: args.min_width,
+        connect_style: args.connect_style,
+        priority: args.priority,
+        keep_islands: args.keep_islands,
+    })?;
+    if points.is_none() && settings == PlaneSettings::default() {
+        return Err(ToolError::invalid("Give an outline or a rule to change."));
     }
     let done = write(session, "plane_set_outline", args.expected_revision, |tx| {
         Ok(tx.run(EditPlane {
@@ -1294,8 +1312,8 @@ pub fn plane_set_outline(
             plane,
             net: None,
             layer: None,
-            outline: Some(closed_path(&points)),
-            settings: PlaneSettings::default(),
+            outline: points.map(|points| closed_path(&points)),
+            settings,
         })?)
     })?;
     let open = session.project()?;
@@ -1306,12 +1324,17 @@ pub fn plane_set_outline(
         .ok_or_else(|| ToolError::not_found("Updated plane was not found."))?;
     done.output(
         open,
-        "Updated plane outline. Rebuild planes to inspect the fill.",
+        "Updated the plane. Rebuild planes to inspect the fill.",
         json!({
             "uuid": plane.0,
             "layer": updated.layer().id(),
             "net": updated.net().map(|id| resolve::net_name(open.project(), id)),
             "outline": views::path(updated.outline()),
+            "clearance": mm(updated.min_clearance_to_copper()),
+            "min_width": mm(updated.min_width()),
+            "connect_style": updated.connect_style().to_str(),
+            "priority": updated.priority(),
+            "keep_islands": updated.keep_islands(),
         }),
     )
 }

@@ -1231,7 +1231,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Replace the outline of an existing copper plane by UUID using vertices in mm. Preserves its net and fill settings. Rebuild planes to inspect the fill."
+        description = "Change an existing copper plane by UUID: its outline (vertices in mm), clearance, minimum width, pad connection, priority or islands. Keeps its net and everything not named. Rebuild planes to inspect the fill."
     )]
     async fn plane_set_outline(
         &self,

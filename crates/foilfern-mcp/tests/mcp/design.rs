@@ -479,6 +479,32 @@ fn design_rc_circuit_with_populated_library() {
         },
     )
     .unwrap();
+    // The pour got the clearance of the net class. A larger one is not taken
+    // over by itself, but reported with the pours to change.
+    let class = |session: &mut Session, clearance: f64| {
+        let edit = serde_json::json!({"net_class": "Power", "min_clearance": clearance});
+        let edit = serde_json::from_value(edit).unwrap();
+        let done = schematic_edit::net_class_set(session, edit).unwrap();
+        done.warnings
+    };
+    assert!(class(&mut session, 0.3).is_empty());
+    let warnings = class(&mut session, 0.35);
+    assert!(
+        warnings[0].contains("GND on top_cu (0.3 mm, "),
+        "{warnings:?}"
+    );
+    let plane = session.project().unwrap().project().boards()[0].planes();
+    let plane = plane.keys().next().unwrap().0.to_string();
+    let edit = serde_json::json!({"plane": plane, "clearance": 0.35});
+    let edit = serde_json::from_value(edit).unwrap();
+    let edited = board_edit::plane_set_outline(&mut session, edit).unwrap();
+    assert_eq!(edited.result["clearance"], 0.35);
+    assert!(edited.result["outline"].as_array().unwrap().len() > 3);
+    let nothing = serde_json::from_value(serde_json::json!({"plane": plane})).unwrap();
+    assert!(board_edit::plane_set_outline(&mut session, nothing).is_err());
+    // The traces were routed with this one.
+    assert!(class(&mut session, 0.3).is_empty());
+
     let planes = board_edit::planes_rebuild(&mut session, BoardArgs::default()).unwrap();
     assert_eq!(planes.result["planes"][0]["net"], "GND");
     assert!(planes.result["planes"][0]["fragments"].as_u64().unwrap() > 0);

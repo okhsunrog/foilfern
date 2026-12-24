@@ -260,8 +260,8 @@ errors stay visible; `complete` can still have `drc_clean: false`. Inspect
 the candidate or undo the whole operation before trying another approach.
 
 Add copper planes with `plane_add`, rebuild with `planes_rebuild`, and run
-`drc_run`. Use `plane_set_outline` with the plane UUID and replacement
-vertices to change the extent of an existing pour. Inspect both board
+`drc_run`. Use `plane_set_outline` with the plane UUID to change the extent,
+clearance or other rules of an existing pour. Inspect both board
 sides with `render`. Resolve errors and review
 warnings; a zero error count alone does not validate the physical design.
 A warning that stays after review, such as a silkscreen line narrower than

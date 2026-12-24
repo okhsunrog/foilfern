@@ -33,6 +33,7 @@ use crate::resolve;
 use crate::session::Session;
 use crate::tools::board_edit::unsigned;
 use crate::tools::circuit::{component_detail, nets_json};
+use crate::tools::plane_rules::tight_planes;
 use crate::tools::write::write;
 use crate::units::{PointMm, angle, length};
 use crate::views;
@@ -1157,11 +1158,9 @@ pub fn net_class_set(session: &mut Session, args: NetClassSetArgs) -> ToolResult
         "min_via_drill": nc.map(|n| n.min_via_drill_diameter().to_mm()),
         "nets": members,
     });
-    done.output(
-        open,
-        format!("Net class {}: {} net(s).", key, members.len()),
-        result,
-    )
+    let summary = format!("Net class {}: {} net(s).", key, members.len());
+    let warning = tight_planes(p, done.value);
+    Ok(done.output(open, summary, result)?.warnings(warning))
 }
 
 /// `schematic_add`.
