@@ -4,6 +4,7 @@
 //! splitter (no upstream counterpart).
 
 mod air_wires_test;
+mod copper_width_test;
 mod design_rules_test;
 mod drc_test;
 mod export_test;
@@ -13,6 +14,7 @@ mod mutation_test;
 mod net_segment_splitter_test;
 mod plane_fragments_builder_test;
 mod serde_test;
+mod spare_copper_test;
 mod specctra_export_test;
 
 use chrono::Utc;

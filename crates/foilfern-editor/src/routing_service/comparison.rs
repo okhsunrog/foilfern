@@ -133,6 +133,14 @@ pub struct ComparisonEntry {
     pub selected_unrouted: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_warnings: Option<usize>,
+    /// Places where this candidate cuts much of the copper of a supply. They
+    /// count for the ranking after the open connections.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub narrowed_supplies: Vec<crate::routing_validation::SupplyWidth>,
+    /// Dead ends and second ways which this candidate leaves on finished nets.
+    /// Removing them needs no new search, so they do not change the ranking.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spare_copper: Vec<crate::routing_validation::SpareTrace>,
     pub acceptable: bool,
     pub new_error_count: usize,
     pub non_connectivity_errors: usize,
@@ -195,7 +203,7 @@ impl ComparisonEntry {
             self.critical_unrouted,
             self.selected_unrouted,
             self.after.unrouted,
-            self.unmet_preferences(),
+            (self.narrowed_supplies.len(), self.unmet_preferences()),
             self.new_warnings,
             self.return_path
                 .as_ref()
@@ -216,7 +224,7 @@ impl ComparisonEntry {
             self.critical_unrouted,
             self.selected_unrouted,
             self.after.unrouted,
-            self.unmet_preferences(),
+            (self.narrowed_supplies.len(), self.unmet_preferences()),
             self.new_warnings,
             self.return_path
                 .as_ref()
@@ -542,6 +550,8 @@ impl RoutingComparisonJob {
                 new_warnings: automatic
                     .as_ref()
                     .map(|_| info.validation.new_warning_count),
+                narrowed_supplies: info.validation.narrowed_supplies.clone(),
+                spare_copper: info.validation.spare_copper.clone(),
                 via_cost_mm,
                 acceptable: info.validation.acceptable,
                 new_error_count: info.validation.new_error_count,

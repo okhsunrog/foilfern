@@ -57,9 +57,19 @@ pub enum BoardExportError {
     /// token in the Specctra DSN export).
     #[error(transparent)]
     Serialization(#[from] crate::serialization::Error),
+    /// The copper of the board could not be collected.
+    /// (Boxed because it is large.)
+    #[error(transparent)]
+    Drc(Box<super::drc::Error>),
     /// An internal invariant was violated (upstream `LogicError`).
     #[error("Logic error: {0}")]
     Logic(&'static str),
+}
+
+impl From<super::drc::Error> for BoardExportError {
+    fn from(e: super::drc::Error) -> Self {
+        Self::Drc(Box::new(e))
+    }
 }
 
 impl From<project::Error> for BoardExportError {

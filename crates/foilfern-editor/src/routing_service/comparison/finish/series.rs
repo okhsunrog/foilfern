@@ -397,7 +397,7 @@ pub(super) fn polish(
             let updated = capture_routing_state(editor, board)?;
             let validation = RoutingValidation::compare_candidate(after, &updated);
             if !validation.acceptable
-                || validation.new_warning_count != 0
+                || !validation.has_no_drawback()
                 || updated.checks.unrouted != 0
             {
                 return Ok(None);

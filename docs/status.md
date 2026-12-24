@@ -649,6 +649,10 @@ The editor owns one `RoutingService` per open project; MCP is its transport.
 - One reusable complete source-check baseline bound to the session, project,
   board, revision and save/path context. Derived copper is rebuilt; candidate
   checks and non-empty applied-model checks remain fresh.
+- Traces of other nets go around supply pours. `pour_width_measure` and every
+  candidate give the narrowest copper between the parts of a supply, over all
+  layers and parallel vias. A width, no current or heat calculation.
+- Dead ends and second ways on finished nets, in candidates and `drc_run`.
 - Read-only `trace_path_measure`: resolved physical pads, shortest anchored
   centerline, trace/layer/width/via identities. Plane paths, unanchored contacts
   and via-barrel lengths are excluded. An unavailable trace-only length is

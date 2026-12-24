@@ -24,6 +24,11 @@ use crate::board_requirements::{Finding, State};
 use crate::commands::autoroute::{RoutingObject, RoutingObjectKind};
 use crate::{ProjectEditor, Result, routing_stats};
 
+mod spare;
+mod supply;
+pub use spare::{SpareKind, SpareTrace, spare_traces};
+pub use supply::SupplyWidth;
+
 /// A full DRC snapshot of the actual board. Counts exclude approved messages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutingCheckSummary {
@@ -298,6 +303,8 @@ pub struct RoutingSnapshot {
     unrouted_examples: BTreeMap<NetSignalId, (String, Vec<RoutingGap>)>,
     signals: BTreeMap<(ComponentInstanceId, Uuid), Option<NetSignalId>>,
     nets: BTreeSet<NetSignalId>,
+    supplies: Vec<supply::Supply>,
+    spare: Vec<SpareTrace>,
 }
 
 const MAX_REGRESSION_NETS: usize = 20;
@@ -447,6 +454,18 @@ pub struct RoutingValidation {
     pub new_warning_count: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new_warnings: Vec<RoutingDrcFinding>,
+    /// Places where the pours of a supply have lost much of the copper
+    /// between its parts. DRC and connectivity do not see this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub narrowed_supplies: Vec<SupplyWidth>,
+    /// The narrowest copper between parts in the pours of each supply which
+    /// this change has touched.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub supply_widths: BTreeMap<String, String>,
+    /// Traces which this change leaves without a use on finished nets: dead
+    /// ends and second ways. DRC accepts them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spare_copper: Vec<SpareTrace>,
     /// Every net still open after the final plane fill (up to 20 nets with
     /// 8 sampled connections each), whether or not it regressed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -648,6 +667,8 @@ fn capture_state(
         warnings,
         signals,
         nets: p.circuit().net_signals().keys().copied().collect(),
+        supplies: supply::capture(p, board)?,
+        spare: spare_traces(p, board)?,
     })
 }
 
@@ -782,11 +803,20 @@ impl RoutingValidation {
             new_errors: new_errors.into_iter().take(50).collect(),
             new_warning_count,
             new_warnings,
+            narrowed_supplies: supply::narrowed(&before.supplies, &after.supplies),
+            supply_widths: supply::changed(&before.supplies, &after.supplies),
+            spare_copper: spare::added(&before.spare, &after.spare),
             before: before.checks.clone(),
             after: after.checks.clone(),
             board_requirements_before: before.requirements.findings.clone(),
             board_requirements_after,
         }
+    }
+
+    /// Whether an optional improvement costs nothing which the checks accept
+    /// but a designer would not.
+    pub(crate) fn has_no_drawback(&self) -> bool {
+        self.new_warning_count == 0 && self.narrowed_supplies.is_empty()
     }
 
     /// Copper may already have committed when its final check fails. Invalidate

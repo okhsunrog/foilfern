@@ -28,7 +28,7 @@ use foilfern_core::project::{
 };
 use foilfern_core::rule_check::Severity;
 use foilfern_core::types::{Layer, Point};
-use foilfern_editor::routing_validation::drc_objects;
+use foilfern_editor::routing_validation::{drc_objects, spare_traces};
 use foilfern_scene::foilfern_canvas::kurbo::Affine;
 use foilfern_scene::{BoardSide, RenderOptions, RenderSize, SchematicScene};
 use schemars::JsonSchema;
@@ -39,6 +39,7 @@ use crate::error::{ToolError, ToolResult};
 use crate::outcome::ToolOutput;
 use crate::resolve;
 use crate::session::{Session, absolute_path};
+use crate::tools::routing::spare_copper_warning;
 use crate::units::PointMm;
 use crate::views;
 
@@ -1244,11 +1245,20 @@ pub fn drc_run(session: &mut Session, args: DrcArgs) -> ToolResult<ToolOutput> {
             keys.len()
         ));
     }
+    // The same for traces without a use, which DRC accepts.
+    let (spare, spare_warning) = match spare_traces(p, board) {
+        Ok(spare) => {
+            let warning = spare_copper_warning(&spare, "spare_copper");
+            (Some(spare), warning)
+        }
+        Err(e) => (None, Some(format!("Could not look for unused traces: {e}"))),
+    };
     let out = ToolOutput::new(
         summary,
         json!({
             "ran": true,
             "legend_outside_board":outside,
+            "spare_copper": spare,
             "errors": errors,
             "warnings": warnings,
             "hints": hints,
@@ -1257,7 +1267,7 @@ pub fn drc_run(session: &mut Session, args: DrcArgs) -> ToolResult<ToolOutput> {
             "check_errors": result.errors,
         }),
     )?
-    .warnings(legend_warning);
+    .warnings(legend_warning.into_iter().chain(spare_warning));
     Ok(if result.errors.is_empty() {
         out
     } else {

@@ -712,7 +712,7 @@ impl Search {
             // Keep the actual fallback visible in the evidence.
             && (unmet_preferences == 0 || (self.inferred.is_some() && entry.trace_preferences.iter().all(|t|t.met)))
             && !excessive_detour;
-        if complete && info.validation.new_warning_count == 0 {
+        if complete && info.validation.has_no_drawback() {
             self.solutions += 1;
             if self.ladder_reference.is_none() {
                 self.ladder_reference = Some((self.attempts.len() - 1, request.as_ref().clone()));

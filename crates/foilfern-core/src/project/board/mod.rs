@@ -33,6 +33,7 @@ mod board;
 mod board_context;
 mod bounds;
 mod change;
+mod copper_width;
 mod d356_netlist_export;
 mod design_rules;
 mod device;
@@ -56,6 +57,7 @@ mod polygon_data;
 mod reference_coverage;
 mod routing_preferences;
 pub use routing_preferences::RoutingPreferences;
+mod spare_copper;
 mod specctra_export;
 mod stroke_text_data;
 mod trace_path;
@@ -69,6 +71,7 @@ pub use board::{
     PreferredFootprintTags,
 };
 pub use change::{BoardChange, BoardItemKind, BoardSegmentItems};
+pub use copper_width::{CopperWidth, NetWidths, WIDEST_MM};
 pub use d356_netlist_export::{BoardD356NetlistExport, export_d356_netlist};
 pub use design_rules::BoardDesignRules;
 pub use device::{BoardDevice, FootprintPadView};
@@ -96,6 +99,7 @@ pub use polygon_data::BoardPolygonData;
 pub use reference_coverage::{
     ReferenceCoverage, ReferenceGap, ReferenceNetCoverage, ReferenceSelection,
 };
+pub use spare_copper::SpareCopper;
 pub use specctra_export::{
     ANONYMOUS_NET_PREFIX, BoardSpecctraExport, SPECCTRA_HOST_CAD, SPECCTRA_HOST_VERSION,
     segment_net_name, via_padstack_id,

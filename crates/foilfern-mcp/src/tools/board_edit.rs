@@ -41,6 +41,7 @@ use crate::session::Session;
 use crate::tools::circuit::device_json;
 pub use crate::tools::design_rules::{DesignRulesSetArgs, set as design_rules_set};
 use crate::tools::layout::{air_wires_json, air_wires_json_with_fill, current_plane_fill};
+use crate::tools::routing::{narrowed_supply_warning, spare_copper_warning};
 use crate::tools::write::write;
 use crate::units::{PointMm, angle, length, mm};
 use crate::views;
@@ -1722,6 +1723,13 @@ fn with_routing_validation(mut out: ToolOutput, validation: RoutingValidation) -
             list_findings(&validation.new_errors, validation.new_error_count, 3)));
     } else if !validation.drc_clean {
         out = out.warn("The applied board is not DRC clean; see validation.after and run drc_run for all messages.");
+    }
+    if let Some(warning) = narrowed_supply_warning(&validation.narrowed_supplies) {
+        out = out.warn(warning);
+    }
+    let list = "validation.spare_copper";
+    if let Some(warning) = spare_copper_warning(&validation.spare_copper, list) {
+        out = out.warn(warning);
     }
     out.result["validation"] = json!(validation);
     out

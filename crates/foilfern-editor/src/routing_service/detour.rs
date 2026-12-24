@@ -374,7 +374,7 @@ impl DetourSearch<'_> {
                 let updated = capture_routing_state(&mut trial.sandbox, board)?;
                 let validation = RoutingValidation::compare_candidate(after, &updated);
                 if validation.acceptable
-                    && validation.new_warning_count == 0
+                    && validation.has_no_drawback()
                     && updated.checks.unrouted <= after.checks.unrouted
                 {
                     accepted = Some((trial, updated));

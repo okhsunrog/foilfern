@@ -266,7 +266,7 @@ pub(super) fn polish(
         .sum();
     let loss = score(p)?.saturating_sub(reference);
     if validation.acceptable
-        && validation.new_warning_count == 0
+        && validation.has_no_drawback()
         && updated.checks.unrouted == 0
         && u128::from(loss) * 4 < gain
     {

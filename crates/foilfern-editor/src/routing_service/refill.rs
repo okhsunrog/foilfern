@@ -242,7 +242,7 @@ impl RoutingSource {
             };
             let validation = RoutingValidation::compare_candidate(&current, &after);
             let retained = validation.acceptable
-                && validation.new_warning_count == 0
+                && validation.has_no_drawback()
                 && after.unrouted_on(&nets) < current.unrouted_on(&nets);
             report.trials.push(RefillTrial {
                 before: current.checks.clone(),

@@ -274,7 +274,7 @@ impl Plan {
                     region::ensure_preserved_copper(&before, &region::copper(p, b)?, &changed)?;
                     let validation = RoutingValidation::compare_candidate(after, &updated);
                     if validation.acceptable
-                        && validation.new_warning_count == 0
+                        && validation.has_no_drawback()
                         && updated.checks.unrouted == 0
                     {
                         let next = self.measure(b);

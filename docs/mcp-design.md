@@ -2259,9 +2259,60 @@ Candidate validation reports new DRC warnings by identity as well as errors.
 Review warnings such as undersized drills before applying; warnings alone
 do not block a candidate.
 
+#### Keep the copper of supplies whole
+
+A trace through the pour of a supply leaves DRC and connectivity clean while
+the current has to take a thin way around it. The builtin router therefore
+counts each step inside such a pour as ten more. A signal goes below or around
+it and crosses it only where there is no other way, by the shortest cut. A via
+costs little there, since it leaves a hole and no cut. This
+holds for pours smaller than half of the board on every layer; a net that
+fills a layer carries its current around a cut. `"cross_pours": true` switches
+the cost off.
+
+Each candidate and each applied route is measured as well. The width between
+two parts is the least copper one had to cut to separate them, over all layers
+and parallel vias. It is measured from the part with the largest pads in the
+pours of a supply to its 16 largest others. `validation.supply_widths` names
+the narrowest place of each supply the change has touched.
+`validation.narrowed_supplies` lists the places where less than 70 % of the
+copper is left, and a warning repeats them:
+
+> Less copper is left for 1 supply connection(s): VSYS C501 to R501: 0.4 mm of
+> copper at (14.37, 41.26), before 3.64 mm. ...
+
+These places never block a candidate, since a sense line may need its way. In
+`routing_compare` a candidate with fewer of them ranks higher among those with
+the same number of open connections.
+
+`pour_width_measure` answers the same question at any time:
+
+```json
+{"net": "VSYS", "from": "R501", "to": ["U2", "C501"]}
+```
+
+Without `from` and `to` it measures as described above. A plated hole counts
+as a trace of twice its drill. Widths above 20 mm are reported as 20 mm. The
+result is a width. It does not calculate current, voltage drop or heat.
+
+#### Find copper which nothing needs
+
+A route can leave an earlier lane unused and go another way. DRC accepts the
+rest. `validation.spare_copper` of a candidate lists what it leaves over on
+nets without open connections, and `drc_run` lists all of it on the board:
+
+- `dead_end`: leads from used copper to nowhere. An end in a pad, in a pour of
+  the net or on another of its traces is not dead.
+- `second_way`: joins what a shorter way joins already. Nets with pours are
+  left out, there a second way adds copper.
+
+Each entry gives the length, both ends and the `traces` and `vias` to remove,
+for example with `remove_traces` and `remove_vias` of `routing_copper_prepare`.
+
 #### Keep signal routes away from power planes
 
-`avoid_plane_nets` takes net names or UUIDs. The builtin grid search treats
+The cost above lets a signal cross a pour if it has to. `avoid_plane_nets`
+forbids it. It takes net names or UUIDs. The builtin grid search treats
 every plane outline of those nets as a keepout for new traces and through
 vias on **all** copper layers. For example, an internal signal can detour
 around a switching node on the top layer. The clearance includes the

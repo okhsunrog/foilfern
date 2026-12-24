@@ -16,6 +16,7 @@ use foilfern_editor::routing_service::{
     RoutingCandidateInfo, RoutingComparisonJob, RoutingError, RoutingJob, RoutingTrial,
     RoutingTrials, StagedRoutingRequest,
 };
+use foilfern_editor::routing_validation::{SpareTrace, SupplyWidth};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -226,6 +227,10 @@ pub struct RoutingPrepareArgs {
     /// Net names/UUIDs whose plane outlines grid routes and vias must avoid on all layers.
     #[serde(default)]
     pub avoid_plane_nets: Vec<String>,
+    /// Let traces cut the supply pours of other nets. By default they go
+    /// below or a long way around pours smaller than half of the board.
+    #[serde(default)]
+    pub cross_pours: bool,
     /// Placed component designators/UUIDs whose courtyards new routes and vias must avoid on all layers.
     #[serde(default)]
     pub avoid_courtyards: Vec<String>,
@@ -659,6 +664,7 @@ fn builtin_request(project: &Project, args: RoutingPrepareArgs) -> ToolResult<Au
         .map(|target| target.resolve(project, board, &command))
         .transpose()?;
     command.avoid_plane_nets = net_refs(project, &args.avoid_plane_nets)?;
+    command.cross_pours = args.cross_pours;
     command.avoid_courtyards = component_refs(project, &args.avoid_courtyards)?;
     command.avoid_surface_courtyards = component_refs(project, &args.avoid_surface_courtyards)?;
     Ok(command)
@@ -993,6 +999,13 @@ pub fn finish_comparison(session: &mut Session, trials: RoutingTrials) -> ToolRe
                     .unwrap_or_else(|| "See candidates[].open_connections.".to_owned())
             ));
         }
+        if let Some(warning) = narrowed_supply_warning(&entry.narrowed_supplies) {
+            output = output.warn(warning);
+        }
+        let list = "candidates[].spare_copper";
+        if let Some(warning) = spare_copper_warning(&entry.spare_copper, list) {
+            output = output.warn(warning);
+        }
         if let Some(warning) = return_path_warning(&entry.critical_return) {
             output = output.warn(warning);
         }
@@ -1021,6 +1034,35 @@ fn return_path_warning(nets: &[CriticalReturn]) -> Option<String> {
         format!(
             "Interrupted return path: {}. routing_detour_prepare searches a detour for the crossing copper, also from a candidate. Or route again with return_path {{\"reference_net\":{reference:?},\"full_width\":true}}.",
             exposed.join("; ")
+        )
+    })
+}
+
+/// Names places where a change cuts the pour of a supply to a thin strip. DRC
+/// and connectivity stay clean there.
+pub(super) fn narrowed_supply_warning(places: &[SupplyWidth]) -> Option<String> {
+    const SHOWN: usize = 4;
+    let named: Vec<_> = places.iter().take(SHOWN).map(ToString::to_string).collect();
+    (!places.is_empty()).then(|| {
+        format!(
+            "Less copper is left for {} supply connection(s): {}{}. Check that the current still fits, or move the traces which cut these pours. pour_width_measure shows all widths of a net.",
+            places.len(),
+            named.join("; "),
+            if places.len() > SHOWN { "; ..." } else { "" }
+        )
+    })
+}
+
+/// Names traces which finished nets do not need.
+pub(super) fn spare_copper_warning(spare: &[SpareTrace], list: &str) -> Option<String> {
+    const SHOWN: usize = 4;
+    let named: Vec<_> = spare.iter().take(SHOWN).map(ToString::to_string).collect();
+    (!spare.is_empty()).then(|| {
+        format!(
+            "{} trace path(s) without a use on finished nets: {}{}. {list} names the traces and vias to remove.",
+            spare.len(),
+            named.join("; "),
+            if spare.len() > SHOWN { "; ..." } else { "" }
         )
     })
 }
@@ -1087,6 +1129,13 @@ fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<To
     let mut out = ToolOutput::new(summary, info)?;
     if let RoutingCandidateDetails::Detour { detours, .. } = &info.details {
         out.summary = format!("{summary} {}.", detour::describe(detours));
+    }
+    if let Some(warning) = narrowed_supply_warning(&info.validation.narrowed_supplies) {
+        out = out.warn(warning);
+    }
+    let list = "validation.spare_copper";
+    if let Some(warning) = spare_copper_warning(&info.validation.spare_copper, list) {
+        out = out.warn(warning);
     }
     if let Some(warning) = return_path_warning(&info.critical_return) {
         out = out.warn(warning);
@@ -1678,6 +1727,9 @@ pub struct RoutingEditRouteArgs {
     /// Net names/UUIDs whose plane outlines grid routes and vias must avoid on all layers.
     #[serde(default)]
     pub avoid_plane_nets: Vec<String>,
+    /// Let traces cut the supply pours of other nets instead of going around.
+    #[serde(default)]
+    pub cross_pours: bool,
     /// Placed component designators/UUIDs whose courtyards grid routes and vias must avoid on all layers.
     #[serde(default)]
     pub avoid_courtyards: Vec<String>,
@@ -1717,6 +1769,7 @@ impl RoutingEditRouteArgs {
         command.congestion_history = self.congestion_history;
         command.critical_nets = net_refs(project, &self.critical_nets)?;
         command.avoid_plane_nets = net_refs(project, &self.avoid_plane_nets)?;
+        command.cross_pours = self.cross_pours;
         command.avoid_courtyards = component_refs(project, &self.avoid_courtyards)?;
         command.avoid_surface_courtyards = component_refs(project, &self.avoid_surface_courtyards)?;
         command.return_path = self

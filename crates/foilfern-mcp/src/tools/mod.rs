@@ -19,6 +19,7 @@ pub mod library_edit;
 pub mod mutation;
 pub mod output;
 pub mod part;
+pub mod pour_width;
 pub mod project;
 pub mod requirements;
 pub mod schematic_edit;

@@ -244,7 +244,7 @@ pub(super) fn polish(
             .min(improvement(plan.before.section_nm, plan.after.section_nm));
         let loss = reference(p)?.saturating_sub(old_loss);
         if validation.acceptable
-            && validation.new_warning_count == 0
+            && validation.has_no_drawback()
             && updated.checks.unrouted == 0
             && i128::from(loss) * 4 < i128::from(gain) + i128::from(skew_gain)
         {

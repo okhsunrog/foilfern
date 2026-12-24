@@ -122,6 +122,8 @@ pub(super) fn below_critical_nets(
         detours: Some(report),
         selected_unrouted: Some(selected_unrouted),
         new_warnings: Some(info.validation.new_warning_count),
+        narrowed_supplies: info.validation.narrowed_supplies.clone(),
+        spare_copper: info.validation.spare_copper.clone(),
         acceptable: info.validation.acceptable,
         new_error_count: info.validation.new_error_count,
         regressed_nets: info.validation.unrouted_regressions.len(),

@@ -1373,7 +1373,7 @@ fn refill_repairs_only_selected_plane_nets_in_the_same_undo_step() {
     let before = board_value(&session);
     let options = json!({
         "nets":["B"], "layers":["bottom"], "grid_pitch":0.2, "trace_width":0.2,
-        "order":"longest_first", "refill_passes":2
+        "order":"longest_first", "refill_passes":2, "cross_pours":true
     });
     for nets in [json!(["B"]), json!([])] {
         let mut restricted = options.clone();
@@ -1441,7 +1441,7 @@ fn automatic_refill_can_bridge_a_cut_plane_to_a_surviving_inner_region() {
         &mut session,
         json!({"options":{
         "layers":["bottom","inner1"],"layer_cost_percent":{"inner1":400},
-        "grid_pitch":0.1,"trace_width":0.2,"refill_passes":1
+        "grid_pitch":0.1,"trace_width":0.2,"refill_passes":1,"cross_pours":true
     },"automatic":{"max_trials":1}}),
     );
     assert!(result["recommended"].is_string(), "{result}");
@@ -1466,7 +1466,7 @@ fn automatic_refill_can_bridge_a_cut_plane_to_a_surviving_inner_region() {
     assert_eq!(board_value(&session), original);
     let params = json!({"automatic":{"max_trials":1,"plane_fanout":true},"options":{
         "layers":["bottom","inner1"],"layer_cost_percent":{"inner1":400},
-        "grid_pitch":0.1,"trace_width":0.2,"refill_passes":1
+        "grid_pitch":0.1,"trace_width":0.2,"refill_passes":1,"cross_pours":true
     }});
     for (field, override_value) in [("nets", json!(["B"])), ("refill_passes", json!(0))] {
         let mut bad = params.clone();
@@ -1528,7 +1528,7 @@ fn comparison_checks_refills_independently_and_rejects_invalid_budgets() {
     let before = board_value(&session);
     let options = json!({
         "nets":["A","B"], "layers":["bottom"], "grid_pitch":0.2, "trace_width":0.2,
-        "refill_passes":1
+        "refill_passes":1, "cross_pours":true
     });
     let job = routing::prepare_comparison_job(
         &session,
@@ -1575,7 +1575,7 @@ fn explicit_gap_acknowledgement_is_exact_noncritical_and_undoable() {
             s,
             args(json!({
                 "nets":["A","B"],"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2,
-                "critical_nets":priority
+                "critical_nets":priority,"cross_pours":true
             })),
         )
         .unwrap()
@@ -1656,14 +1656,22 @@ fn builtin_candidate_cannot_break_another_nets_plane_connection() {
     );
     assert_eq!(session.project().unwrap().project().revision(), revision);
 
-    let candidate = routing::routing_prepare(
-        &mut session,
-        args(json!({
-            "nets":["B"],"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2
-        })),
-    )
-    .unwrap()
-    .result;
+    let mut request = json!({
+        "nets":["B"],"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2
+    });
+    // On its own the router goes around the pour of A.
+    let around = routing::routing_prepare(&mut session, args(request.clone())).unwrap();
+    let validation = &around.result["validation"];
+    assert_eq!(validation["connectivity_progress"], "improved");
+    assert_eq!(validation["after"]["unrouted"], 0);
+    assert!(validation.get("narrowed_supplies").is_none());
+    let discard = json!({"candidate":around.result["candidate"]});
+    routing::routing_discard(&mut session, args(discard)).unwrap();
+
+    request["cross_pours"] = json!(true);
+    let candidate = routing::routing_prepare(&mut session, args(request))
+        .unwrap()
+        .result;
     let validation = &candidate["validation"];
     assert!(candidate.get("refill").is_none());
     assert_eq!(validation["new_copper_error_count"], 0, "{candidate:#}");
@@ -1784,7 +1792,7 @@ fn staged_routing_discards_a_plane_cut_and_keeps_the_other_net() {
         &session,
         args(json!({"options":{
             "nets":["B","C"],"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2,
-            "expected_revision":revision
+            "expected_revision":revision,"cross_pours":true
         }})),
     )
     .unwrap();
@@ -4575,12 +4583,10 @@ fn automatic_comparison_respects_explicit_costs_switches_and_retention() {
 fn candidates_name_connections_left_open_by_the_final_plane_fill() {
     let temp = tempfile::tempdir().unwrap();
     let (mut session, _) = plane_crossing_session(temp.path());
-    // Routing B on the bottom layer cuts the strip pour of A.
-    let out = routing::routing_prepare(
-        &mut session,
-        args(json!({"nets":["B"],"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2})),
-    )
-    .unwrap();
+    // Routing B straight on the bottom layer cuts the strip pour of A.
+    let options = json!({"nets":["B"],"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2,
+        "cross_pours":true});
+    let out = routing::routing_prepare(&mut session, args(options.clone())).unwrap();
     let open = out.result["validation"]["open_connections"]
         .as_array()
         .unwrap();
@@ -4619,10 +4625,7 @@ fn candidates_name_connections_left_open_by_the_final_plane_fill() {
 
     let job = routing::prepare_comparison_job(
         &session,
-        args(
-            json!({"options":{"nets":["B"],"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2},
-            "automatic":{"max_trials":1}}),
-        ),
+        args(json!({"options":options,"automatic":{"max_trials":1}})),
     )
     .unwrap();
     let compared =
@@ -4645,8 +4648,8 @@ fn automatic_comparison_checks_filled_planes_without_authorizing_other_nets() {
     let temp = tempfile::tempdir().unwrap();
     let (mut session, _) = plane_crossing_session(temp.path());
     let before = board_value(&session);
-    let mut params = json!({"options":{"nets":["B"],"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2},
-        "automatic":{"max_trials":2}});
+    let mut params = json!({"options":{"nets":["B"],"layers":["bottom"],"grid_pitch":0.2,
+        "trace_width":0.2,"cross_pours":true},"automatic":{"max_trials":2}});
     let refused = automatic_comparison(&mut session, params.clone());
     assert!(refused["recommended"].is_null());
     assert_eq!(refused["automatic"]["stop_reason"], "trial_limit");
@@ -5053,7 +5056,8 @@ fn automatic_whole_board_refills_a_plane_cut_by_its_own_traces() {
     let before = board_value(&session);
     let result = automatic_comparison(
         &mut session,
-        json!({"options":{"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2},"automatic":{"max_trials":1}}),
+        json!({"options":{"layers":["bottom"],"grid_pitch":0.2,"trace_width":0.2,"cross_pours":true},
+            "automatic":{"max_trials":1}}),
     );
     let attempt = &result["automatic"]["attempts"][0];
     assert_eq!(attempt["regressed_nets"], 0, "{result}");

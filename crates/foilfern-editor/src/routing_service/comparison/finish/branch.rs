@@ -361,7 +361,7 @@ pub(super) fn polish(
     region::ensure_preserved_copper(&initial, &actual, &removed)?;
     let validation = RoutingValidation::compare_candidate(after, &updated);
     if validation.acceptable
-        && validation.new_warning_count == 0
+        && validation.has_no_drawback()
         && updated.checks.unrouted == 0
         && let Some(paths) = network(&actual)
         && let Some(values) = circuit.lengths(&paths)
