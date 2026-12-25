@@ -1,5 +1,8 @@
 //! Names of placed parts: arranged all at once, hidden and shown.
 
+use foilfern_core::project::board::BoardStrokeTextData;
+use foilfern_core::project::{BoardId, BoardMutation, Mutation};
+use foilfern_core::types::Uuid;
 use foilfern_mcp::Session;
 use foilfern_mcp::outcome::ToolOutput;
 use foilfern_mcp::tools::{board_edit, legend_arrange, texts};
@@ -109,6 +112,53 @@ fn names_without_a_place_are_listed_or_hidden() {
     let shown = arrange(&mut session, json!({"include_hidden": true}));
     let placed = shown.result["placed"].as_array().unwrap();
     assert_eq!(placed.len(), 2, "{:#}", shown.result);
+}
+
+/// Imported footprints can print the name twice, for example once more in the
+/// middle of the part.
+#[test]
+fn a_part_with_two_names_is_skipped_and_the_others_are_arranged() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = crowded(temp.path());
+    let open = session.project_mut().unwrap();
+    let project = open.project();
+    let (r1, _) = foilfern_mcp::resolve::component(project, "R1").unwrap();
+    let board = &project.boards()[0];
+    let mut device = board.device(r1).unwrap().clone();
+    let name = device
+        .stroke_texts()
+        .values()
+        .find(|t| t.text() == "{{NAME}}");
+    let name = name.unwrap();
+    device.insert_stroke_text(BoardStrokeTextData::new(
+        Uuid::new_random(),
+        name.layer(),
+        name.text(),
+        device.position(),
+        name.rotation(),
+        name.height(),
+        name.stroke_width(),
+        name.letter_spacing(),
+        name.line_spacing(),
+        name.align(),
+        name.mirrored(),
+        name.auto_rotate(),
+        false,
+    ));
+    let twice = BoardMutation::UpdateDevice {
+        board: BoardId(board.uuid()),
+        device,
+    };
+    open.editor
+        .apply_mutations("Print the name twice", vec![Mutation::Board(twice)])
+        .unwrap();
+    let done = arrange(&mut session, json!({}));
+    assert_eq!(done.result["placed"].as_array().unwrap().len(), 1);
+    assert_eq!(done.result["placed"][0]["part"], "R2");
+    assert_eq!(
+        done.result["skipped"],
+        json!([{"part": "R1", "reason": "unusual_name_field"}])
+    );
 }
 
 #[test]

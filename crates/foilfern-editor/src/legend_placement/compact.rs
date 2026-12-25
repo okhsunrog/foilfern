@@ -348,6 +348,29 @@ impl Task {
     }
 }
 
+/// The name of a part which can be placed: the only one on the layer for
+/// names, printed and not locked.
+pub fn name_field<'a>(board: &Board, device: &'a BoardDevice) -> Option<&'a BoardStrokeTextData> {
+    let top = !device.mirrored();
+    let layer = if top {
+        Layer::TOP_NAMES
+    } else {
+        Layer::BOT_NAMES
+    };
+    let settings = board.settings();
+    let mut names = device
+        .stroke_texts()
+        .values()
+        .filter(|t| t.layer() == layer && t.text() == "{{NAME}}");
+    let name = names.next().filter(|t| {
+        !t.locked()
+            && !device.locked()
+            && settings.silkscreen_layers_top.contains(&layer) == top
+            && settings.silkscreen_layers_bot.contains(&layer) != top
+    });
+    name.filter(|_| names.next().is_none())
+}
+
 fn task(
     project: &Project,
     board: &Board,
@@ -365,27 +388,7 @@ fn task(
         .name()
         .as_str()
         .to_owned();
-    let top = !device.mirrored();
-    let layer = if top {
-        Layer::TOP_NAMES
-    } else {
-        Layer::BOT_NAMES
-    };
-    let settings = board.settings();
-    let mut names = device
-        .stroke_texts()
-        .values()
-        .filter(|t| t.layer() == layer && t.text() == "{{NAME}}");
-    let Some(text) = names
-        .next()
-        .filter(|t| {
-            !t.locked()
-                && !device.locked()
-                && settings.silkscreen_layers_top.contains(&layer) == top
-                && settings.silkscreen_layers_bot.contains(&layer) != top
-        })
-        .filter(|_| names.next().is_none())
-    else {
+    let Some(text) = name_field(board, device) else {
         return Err(Error::InvalidArgument(tr!(
             "librepcb::editor::CmdAddDeviceToBoard",
             "Compact legend placement requires one unlocked, printed name field on {0}.",

@@ -3264,7 +3264,9 @@ parts from the board, `show` puts the ones of their footprints back.
 already on the board, in one undo step. It uses the search of `pack_legend`:
 up to 6 mm around each part, in both directions, clear of mask openings,
 courtyards, other texts and the board edge. `parts` limits it, `except` leaves
-names out, and locked names stay. `placed` lists the new places. `without_place`
+names out, and locked names stay. `skipped` gives the reason for the parts left
+out, such as `unusual_name_field` if a footprint prints its name twice or not on
+the layer for names. `placed` lists the new places. `without_place`
 lists the names which found none, with what stands `between`. They stay as they
 are, or `hide_without_place` takes them off. Where names compete, those of
 resistors, capacitors and inductors give way. A place nearer to another part is

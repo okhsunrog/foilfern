@@ -125,6 +125,10 @@ pub fn legend_arrange(session: &mut Session, args: LegendArrangeArgs) -> ToolRes
                 None if every => continue,
                 None => Some("no_printed_name"),
                 Some(text) if text.locked() || device.locked() => Some("locked"),
+                // Imported footprints can have it twice or on another layer.
+                Some(_) if compact::name_field(board, device).is_none() => {
+                    Some("unusual_name_field")
+                }
                 Some(_) => None,
             },
         };
