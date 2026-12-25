@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use foilfern_core::project::board::Board;
 use foilfern_core::project::{BoardId, PadApertures, Project};
 use foilfern_core::types::MaskConfig;
 use foilfern_editor::commands::{AddVia, Autoroute, NetRef};
 use foilfern_editor::routing_service::{
-    CopperEndpoint, CopperPlan, PlannedPadFanout, PlannedPlacement, PlannedPlane, PlannedStitching,
-    PlannedTrace, RoutingJob,
+    CopperEndpoint, CopperPlan, LonePads, PlannedPadFanout, PlannedPlacement, PlannedPlane,
+    PlannedStitching, PlannedTrace, PlannedViasBeside, RoutingJob,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -45,6 +46,11 @@ pub struct RoutingCopperArgs {
     /// optional exit. Check fabrication and assembly support for vias in pads.
     #[serde(default)]
     pub pad_fanouts: Vec<PadFanoutArg>,
+    /// Vias near SMT pads, each at the nearest free place, with a straight
+    /// trace. {"net":"GND",...} takes all pads of a net without a trace or
+    /// via. Use it before the other traces take the room.
+    #[serde(default)]
+    pub vias_beside: Vec<ViasBesideArg>,
     /// Explicit same-layer paths, with optional corners in board mm.
     #[serde(default)]
     pub traces: Vec<PlannedTraceArg>,
@@ -185,6 +191,66 @@ pub struct PadFanoutExitArg {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ViasBesideArg {
+    /// Net whose SMT pads without a trace or via each get one.
+    pub net: Option<String>,
+    /// Pads to leave out, with net, e.g. ["U5.41"].
+    #[serde(default)]
+    pub except: Vec<PadAddress>,
+    /// Certain pads, instead of net, e.g. ["C4.2", "U1.B3"].
+    #[serde(default)]
+    pub pads: Vec<PadAddress>,
+    /// Longest distance from the edge of a pad to its via in mm (default 1.5,
+    /// at most 3).
+    pub reach_mm: Option<f64>,
+    /// Through drill diameter in mm.
+    pub drill: f64,
+    /// Via copper diameter in mm.
+    pub size: f64,
+    /// Width of the trace in mm.
+    pub width: f64,
+}
+
+impl ViasBesideArg {
+    fn plan(self, project: &Project, board: &Board) -> ToolResult<PlannedViasBeside> {
+        let ids = |pads: Vec<PadAddress>| {
+            let ids = pads.iter().map(|pad| footprint_pad_id(project, board, pad));
+            ids.collect::<ToolResult<Vec<_>>>()
+        };
+        let pads = match (&self.net, self.pads.is_empty()) {
+            (Some(net), true) => {
+                let net = resolve::net(project, net)?.0;
+                LonePads::OfNet(net, ids(self.except)?.into_iter().collect())
+            }
+            (None, false) if self.except.is_empty() => {
+                let pads = ids(self.pads)?;
+                if pads.iter().collect::<BTreeSet<_>>().len() < pads.len() {
+                    return Err(ToolError::invalid("Supply each pad only once."));
+                }
+                LonePads::These(pads)
+            }
+            _ => {
+                return Err(ToolError::invalid(
+                    "Supply net, optionally with except, or pads for each vias_beside entry.",
+                ));
+            }
+        };
+        let reach = self.reach_mm.unwrap_or(1.5);
+        if !(0.1..=3.0).contains(&reach) {
+            return Err(ToolError::invalid("reach_mm must be 0.1-3."));
+        }
+        Ok(PlannedViasBeside {
+            pads,
+            reach: board_edit::positive(reach, "reach_mm")?,
+            drill: board_edit::positive(self.drill, "drill")?,
+            size: board_edit::positive(self.size, "size")?,
+            width: board_edit::positive(self.width, "width")?,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PlannedPlacementArg {
     /// Component designator or UUID.
     pub component: String,
@@ -252,6 +318,7 @@ pub fn prepare_copper_job(session: &Session, args: RoutingCopperArgs) -> ToolRes
         && plan.planes.is_empty()
         && plan.pad_apertures.is_empty()
         && plan.pad_fanouts.is_empty()
+        && plan.vias_beside.is_empty()
         && plan.traces.is_empty()
         && plan.remove_vias.is_empty()
         && plan.remove_traces.is_empty()
@@ -292,6 +359,7 @@ impl RoutingCopperArgs {
                 .iter()
                 .map(|g| g.pads.len() * (2 + usize::from(g.exit.is_some())))
                 .sum::<usize>()
+            + args.vias_beside.iter().map(|v| v.pads.len()).sum::<usize>()
             + args.traces.len()
             + args.remove_traces.len()
             + args.remove_vias.len()
@@ -509,6 +577,11 @@ impl RoutingCopperArgs {
                 planes,
                 pad_apertures,
                 pad_fanouts,
+                vias_beside: args
+                    .vias_beside
+                    .into_iter()
+                    .map(|v| v.plan(project, native_board))
+                    .collect::<ToolResult<_>>()?,
                 vias,
                 traces,
                 stitching: args

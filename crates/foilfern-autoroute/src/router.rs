@@ -43,7 +43,8 @@ pub(crate) mod reference;
 pub(crate) mod regions;
 mod sketches;
 pub use local_via::{
-    LocalViaBridge, LocalViaSite, find_escape_vias, find_local_via, find_spaced_escape_vias,
+    LocalViaBridge, LocalViaSite, choose_escape_vias, find_escape_vias, find_local_via,
+    find_spaced_escape_vias,
 };
 
 /// Default grid pitch (0.1 mm).

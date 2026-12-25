@@ -2561,6 +2561,22 @@ geometry. A drill in a solderable land may require filling, capping and
 planarization. Confirm the process with the fabricator and assembler.
 The candidate does not change board rules or library apertures.
 
+`vias_beside` (API 102) finds the places itself. An entry takes `net`, with
+optional `except` pads, or a list of `pads`, plus `drill`, `size` and `width`:
+
+```json
+{"vias_beside": [{"net": "GND", "except": ["U5.41"],
+                  "drill": 0.3, "size": 0.6, "width": 0.3}]}
+```
+
+With `net` all its SMT pads without a trace or a via are taken. Each gets a
+via at the nearest place with a clear straight trace, at most `reach_mm` from
+the edge of the pad (default 1.5). The via stays 0.05 mm off all pads of the
+net, so it is no via in a pad, and keeps the clearance to foreign copper on
+all layers. This runs after the other `vias` and `traces` of the request.
+`copper.vias_beside` counts the vias of each entry, and `no_place` names the
+pads without a free place. They cause a warning and no error.
+
 When a layer restriction excludes an air wire's SMT pad, builtin routing
 can start at a via already linked directly to that pad by a trace. The via
 must reach an allowed layer and the new trace must fit inside the routing

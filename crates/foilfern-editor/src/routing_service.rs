@@ -41,8 +41,8 @@ pub use comparison::{
     TracePreference,
 };
 pub use copper::{
-    CopperEndpoint, CopperPlan, PlaneFill, PlannedPadFanout, PlannedPlacement, PlannedPlane,
-    PlannedTrace,
+    CopperEndpoint, CopperPlan, LonePads, PlaneFill, PlannedPadFanout, PlannedPlacement,
+    PlannedPlane, PlannedTrace, PlannedViasBeside, ViasBeside,
 };
 pub use detour::{Detour, DetourReport, DetourRequest, EnclosedPin, Opening, OpeningReason};
 pub use patch::{RestoredDetails, RoutingPatch};
@@ -179,6 +179,9 @@ pub struct CopperAddition {
     pub planes: Vec<PlaneFill>,
     pub vias: usize,
     pub trace_segments: usize,
+    /// One entry for each group of pads whose vias were placed by a search.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub vias_beside: Vec<ViasBeside>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stitching: Vec<Stitching>,
 }

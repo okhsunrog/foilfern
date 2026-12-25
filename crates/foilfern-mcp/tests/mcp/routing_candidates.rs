@@ -866,6 +866,72 @@ fn pad_fanouts_follow_trial_placements_and_keep_each_pad_on_its_net() {
 }
 
 #[test]
+fn vias_beside_pads_find_their_places_and_name_pads_without_one() {
+    use foilfern_mcp::tools::layout::board_get;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let sizes = |mut entry: Value| {
+        for (field, value) in [("drill", 0.3), ("size", 0.7), ("width", 0.3)] {
+            entry[field] = json!(value);
+        }
+        json!({"vias_beside":[entry]})
+    };
+    let mut prepare = |entry: Value| {
+        let job = routing::prepare_copper_job(&session, args(sizes(entry)))?;
+        let trial = routing::run_job(job)?;
+        routing::finish_prepare(&mut session, trial)
+    };
+    for bad in [
+        json!({}),
+        json!({"net":"A","pads":["R1.1"]}),
+        json!({"pads":["R1.1"],"except":["R1.1"]}),
+        json!({"pads":["R1.1","R1.1"]}),
+        json!({"net":"A","reach_mm":5}),
+    ] {
+        assert!(prepare(bad.clone()).is_err(), "{bad}");
+    }
+    // Too short for a via off the pad.
+    let near = prepare(json!({"pads":["R1.2"],"reach_mm":0.1})).unwrap();
+    assert_eq!(
+        near.result["copper"]["vias_beside"],
+        json!([{"vias":0,"no_place":["R1.2"]}])
+    );
+    assert!(near.warnings.iter().any(|w| w.contains("beside R1.2")));
+    let except = prepare(json!({"net":"A","except":["R2.1"]})).unwrap();
+    assert_eq!(except.result["copper"]["vias"], 1);
+    let both = prepare(json!({"net":"A"})).unwrap().result;
+    assert_eq!(both["copper"]["vias_beside"], json!([{"vias":2}]));
+    assert_eq!(both["copper"]["vias"], 2);
+    assert_eq!(both["copper"]["trace_segments"], 2);
+    assert_eq!(both["validation"]["acceptable"], true, "{both:#}");
+    assert_eq!(both["validation"]["new_error_count"], 0, "{both:#}");
+    routing::routing_apply(&mut session, args(json!({"candidate":both["candidate"]}))).unwrap();
+    let board = board_get(&session, Default::default()).unwrap().result;
+    let place = |at: &Value| (at["x"].as_f64().unwrap(), at["y"].as_f64().unwrap());
+    let vias = board["vias"].as_array().unwrap();
+    assert_eq!(vias.len(), 2);
+    for via in vias {
+        assert_eq!(via["net"], "A");
+        let (x, y) = place(&via["position"]);
+        for device in board["devices"].as_array().unwrap() {
+            for pad in device["pads"].as_array().unwrap() {
+                // The parts stand upright.
+                let (px, py) = place(&pad["position"]);
+                let half = |side: &str| pad[side].as_f64().unwrap() / 2.;
+                let dx = ((x - px).abs() - half("height")).max(0.);
+                let dy = ((y - py).abs() - half("width")).max(0.);
+                assert!(dx.hypot(dy) >= 0.4 - 1e-6, "{via} on {pad}");
+            }
+        }
+    }
+    // All pads of the net have a via now.
+    let job = routing::prepare_copper_job(&session, args(sizes(json!({"net":"A"})))).unwrap();
+    let again = routing::run_job(job).unwrap();
+    assert_eq!(again.info().mutation_count, 0);
+}
+
+#[test]
 fn pad_fanout_checks_ambiguous_edits_and_layer_geometry_without_touching_the_board() {
     let temp = tempfile::tempdir().unwrap();
     let session = board_session(temp.path());

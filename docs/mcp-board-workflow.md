@@ -288,6 +288,13 @@ areas at the site before and after, plus full DRC and connectivity checks.
 Use `routing_preview` to inspect the exact copper edits and `routing_apply`
 to commit an acceptable candidate as a single undo step.
 
+If ground has its own layer, give the small ground pads their vias before you
+route the signals, which could cut them off later. Call
+`routing_copper_prepare` with
+`{"vias_beside":[{"net":"GND","drill":0.3,"size":0.6,"width":0.3}]}`. Each SMT
+pad of the net without a trace or via gets one at the nearest free place off
+all pads. `no_place` names the others.
+
 To join ground pours all over the board, call `routing_copper_prepare` with
 `{"stitching":[{"net":"GND"}]}` after routing. It spreads vias evenly over the
 copper all pours share. `reach_mm` sets how far a free place may be from the

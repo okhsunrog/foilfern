@@ -73,51 +73,84 @@ fn escape_vias(
         return Ok(Vec::new());
     }
     let router = Router::new(problem)?;
-    let net = router
-        .nets
-        .binary_search(&net)
-        .map_err(|_| Error::InvalidLocalVia)? as u32;
-    let layer = router
-        .routing
-        .iter()
-        .position(|&i| problem.copper_layers[i] == anchor.1)
-        .ok_or(Error::InvalidLocalVia)?;
-    let from = P::from(anchor.0);
-    let width = router.width_of(net).to_nm() / 2;
-    let mut sites = local_sites(from, radius, ESCAPE_PITCH)?;
-    sites.sort_unstable_by_key(|site| {
-        let dx = i128::from(site.x) - i128::from(from.x);
-        let dy = i128::from(site.y) - i128::from(from.y);
-        (dx * dx + dy * dy, site.x, site.y)
-    });
-    let via_radius = router.rules.via_radius.ceil() as i64;
-    if !router.within_region(from, width) {
-        return Ok(Vec::new());
-    }
+    let sites = local_sites(anchor.0.into(), radius, ESCAPE_PITCH)?;
     let mut selected: Vec<P> = Vec::new();
-    for p in sites.into_iter().take_while(|_| !cancelled()) {
-        if p == from || !router.within_region(p, width.max(via_radius)) {
-            continue;
-        }
+    router.escape_via(net, anchor, sites, cancelled, |p| {
         let too_close = selected.iter().any(|other| {
             let dx = i128::from(p.x) - i128::from(other.x);
             let dy = i128::from(p.y) - i128::from(other.y);
             dx * dx + dy * dy < spacing * spacing
         });
-        if !too_close
-            && router.local_via_clear(p, net)
-            && router.check_segment_strict(from, p, layer, net, width)
-        {
+        if !too_close {
             selected.push(p);
-            if selected.len() == max_sites {
-                break;
-            }
         }
-    }
+        selected.len() == max_sites
+    })?;
     Ok(selected.into_iter().map(P::to_point).collect())
 }
 
+/// Finds a place for a via near each of several pads of a net on a layer,
+/// `None` without one. It is the nearest one within the given distance which
+/// has a clear straight lead and which `accept` takes, given the index of
+/// the pad.
+pub fn choose_escape_vias(
+    problem: &RoutingProblem,
+    net: NetId,
+    layer: Layer,
+    pads: &[(Point, PositiveLength)],
+    mut accept: impl FnMut(usize, Point) -> bool,
+) -> Result<Vec<Option<Point>>> {
+    let router = Router::new(problem)?;
+    let choose = |(index, &(pad, radius)): (usize, &(Point, PositiveLength))| {
+        let sites = sites_around(pad.into(), radius.to_nm(), SEARCH_PITCH);
+        let take = |p: P| accept(index, p.to_point());
+        let found = router.escape_via(net, (pad, layer), sites, || false, take)?;
+        Ok(found.map(P::to_point))
+    };
+    pads.iter().enumerate().map(choose).collect()
+}
+
 impl Router<'_> {
+    /// Goes through the sites with a clear via and straight lead, by the
+    /// length of the lead, until `take` keeps one.
+    fn escape_via(
+        &self,
+        net: NetId,
+        (from, layer): (Point, Layer),
+        mut sites: Vec<P>,
+        cancelled: impl Fn() -> bool,
+        mut take: impl FnMut(P) -> bool,
+    ) -> Result<Option<P>> {
+        let net = self
+            .nets
+            .binary_search(&net)
+            .map_err(|_| Error::InvalidLocalVia)? as u32;
+        let layer = self
+            .routing
+            .iter()
+            .position(|&i| self.problem.copper_layers[i] == layer)
+            .ok_or(Error::InvalidLocalVia)?;
+        let from = P::from(from);
+        let width = self.width_of(net).to_nm() / 2;
+        if !self.within_region(from, width) {
+            return Ok(None);
+        }
+        sites.sort_unstable_by_key(|site| {
+            let dx = i128::from(site.x) - i128::from(from.x);
+            let dy = i128::from(site.y) - i128::from(from.y);
+            (dx * dx + dy * dy, site.x, site.y)
+        });
+        let radius = width.max(self.rules.via_radius.ceil() as i64);
+        let mut sites = sites.into_iter().take_while(|_| !cancelled());
+        Ok(sites.find(|&p| {
+            p != from
+                && self.within_region(p, radius)
+                && self.local_via_clear(p, net)
+                && self.check_segment_strict(from, p, layer, net, width)
+                && take(p)
+        }))
+    }
+
     fn local_via(
         &self,
         net: NetId,
@@ -231,10 +264,13 @@ fn octilinear_length(a: P, b: P) -> f64 {
 }
 
 fn local_sites(center: P, radius: PositiveLength, pitch: i64) -> Result<Vec<P>> {
-    let r = radius.to_nm();
-    if r > MAX_RADIUS {
+    if radius.to_nm() > MAX_RADIUS {
         return Err(Error::InvalidLocalVia);
     }
+    Ok(sites_around(center, radius.to_nm(), pitch))
+}
+
+fn sites_around(center: P, r: i64, pitch: i64) -> Vec<P> {
     let start = |v: i64| v.saturating_sub(r).div_euclid(pitch);
     let end = |v: i64| v.saturating_add(r).div_euclid(pitch);
     let mut sites = Vec::new();
@@ -246,5 +282,5 @@ fn local_sites(center: P, radius: PositiveLength, pitch: i64) -> Result<Vec<P>> 
             }
         }
     }
-    Ok(sites)
+    sites
 }

@@ -1172,6 +1172,17 @@ fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<To
                 "Inspect fanout drills, mask and paste openings. For via-in-pad, confirm filling, capping and land geometry with the manufacturer. DRC does not verify these processes.",
             );
         }
+        let no_place: Vec<_> = copper
+            .vias_beside
+            .iter()
+            .flat_map(|group| group.no_place.iter().map(String::as_str))
+            .collect();
+        if !no_place.is_empty() {
+            out = out.warn(format!(
+                "No free place for a via beside {}. Move parts or traces apart, or raise reach_mm.",
+                no_place.join(", ")
+            ));
+        }
         if copper
             .planes
             .iter()

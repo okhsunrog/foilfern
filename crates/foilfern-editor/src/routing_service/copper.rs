@@ -1,6 +1,8 @@
 //! Explicit copper prepared and validated on a detached routing board.
 
 mod apertures;
+mod beside;
+pub use beside::{LonePads, PlannedViasBeside, ViasBeside};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -253,6 +255,8 @@ pub struct CopperPlan {
     pub pad_fanouts: Vec<PlannedPadFanout>,
     pub vias: Vec<AddVia>,
     pub traces: Vec<PlannedTrace>,
+    /// Places vias near pads, after the vias and traces above.
+    pub vias_beside: Vec<PlannedViasBeside>,
     /// Joins the finished pours of these nets, after everything else.
     pub stitching: Vec<PlannedStitching>,
 }
@@ -260,6 +264,7 @@ pub struct CopperPlan {
 pub(super) struct StagedCopper {
     pub vias: Vec<Uuid>,
     pub trace_segments: usize,
+    pub vias_beside: Vec<ViasBeside>,
     pub planes: Vec<PlaneFill>,
     /// Still to be done, after all other copper.
     pub stitching: Vec<PlannedStitching>,
@@ -376,6 +381,13 @@ impl CopperPlan {
             })?;
             segments += added.traces.len();
         }
+        let mut vias_beside = Vec::with_capacity(self.vias_beside.len());
+        for plan in self.vias_beside {
+            let found = plan.run(sandbox, self.board)?;
+            // Each via has one straight trace.
+            segments += found.vias;
+            vias_beside.push(found);
+        }
         if let Some(before) = protection_baseline {
             let project = sandbox.project();
             let after = region::copper(project, resolve_board(project, Some(self.board))?)?;
@@ -395,6 +407,7 @@ impl CopperPlan {
         Ok(StagedCopper {
             vias,
             trace_segments: segments,
+            vias_beside,
             planes,
             stitching: self.stitching,
         })
@@ -466,7 +479,10 @@ pub(super) fn finish_copper(
             pad_fanouts: counts.pad_fanouts,
             pad_apertures: counts.pad_apertures,
             planes: added.planes,
-            vias: added.vias.len() + stitched.iter().map(|s| s.vias).sum::<usize>(),
+            vias: added.vias.len()
+                + added.vias_beside.iter().map(|b| b.vias).sum::<usize>()
+                + stitched.iter().map(|s| s.vias).sum::<usize>(),
+            vias_beside: added.vias_beside,
             stitching: stitched,
             trace_segments: added.trace_segments,
         },
