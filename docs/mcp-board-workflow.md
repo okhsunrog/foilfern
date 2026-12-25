@@ -223,6 +223,11 @@ and IDs of non-edge polygons under `polygons` and board edges under
 `outlines`. To connect a copper polygon to a net, use `plane_add` with a
 custom `outline`, then rebuild planes.
 
+DRC does not know how large the head of a screw is. Keep the copper around
+mounting holes away before you draw pours, for example with
+`keepout_add {"around":["H1","H2"],"diameter":7}`. It also takes a polygon
+`outline`, `layers` and what to `forbid`.
+
 Plan one functional group at a time. Start with the mechanical constraints,
 then place the power paths, decoupling and sensitive signals. In
 `design_preview`, give each member of `board_layout.placements` a position

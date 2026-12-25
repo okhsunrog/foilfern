@@ -1027,6 +1027,7 @@ pub fn board_get(session: &Session, args: BoardGetArgs) -> ToolResult<ToolOutput
             "planes": planes,
             "air_wires": air_wires,
             "zones": b.zones().len(),
+            "keepouts": super::keepout::keepouts(b),
             "holes": b.holes().len(),
             "stroke_texts": b.stroke_texts().len(),
         }),

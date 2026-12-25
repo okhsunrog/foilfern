@@ -1219,6 +1219,26 @@ impl FoilfernMcp {
     }
 
     #[tool(
+        description = "Keep copper, pours, mask openings or parts out of an area: a circle around mounting holes for the heads of the screws, e.g. {\"around\":[\"H1\",\"H2\"],\"diameter\":7}, a circle at a place, or a polygon. The router and the pours respect it, and DRC reports what is inside. board_get lists the areas as keepouts."
+    )]
+    async fn keepout_add(
+        &self,
+        Parameters(args): Parameters<crate::tools::keepout::KeepoutAddArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| crate::tools::keepout::keepout_add(s, args))
+            .await
+    }
+
+    #[tool(description = "Remove keepout areas by UUID.")]
+    async fn keepout_remove(
+        &self,
+        Parameters(args): Parameters<crate::tools::keepout::KeepoutRemoveArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run(move |s| crate::tools::keepout::keepout_remove(s, args))
+            .await
+    }
+
+    #[tool(
         description = "Add a copper plane (pour) of a net, e.g. GND on the bottom layer; \
                        default outline: the whole board. Filled by planes_rebuild, drc_run \
                        and exports."

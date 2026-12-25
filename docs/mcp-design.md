@@ -1221,6 +1221,8 @@ middle of another trace of the net splits that trace there, since API 102), `tra
 changes by trace UUIDs or net names, preserving UUIDs and connected geometry,
 with before/after DRC evidence), `via_add`, `trace_remove`,
 `plane_add` (net, layer, outline or whole board, clearance, connect style),
+`keepout_add` and `keepout_remove` (API 102; areas without copper, pours, mask
+openings or parts, as circles `around` parts or a `center`, or as an `outline`),
 `design_rules_get`, `design_rules_preview`, `design_rules_set`, `planes_rebuild`, `autoroute` (built-in router for
 simple boards, see below), `unrouted` (air wires).
 

@@ -35,7 +35,7 @@
 
 ## How it works
 
-Foilfern is an [MCP](https://modelcontextprotocol.io/) server with 119 tools. The
+Foilfern is an [MCP](https://modelcontextprotocol.io/) server with 123 tools. The
 same tools run from the command line, so any agent with a shell can use them.
 
 1. **Parts.** The agent searches libraries and suppliers and downloads the

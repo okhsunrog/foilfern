@@ -13,6 +13,7 @@ pub mod docs;
 pub mod ground_reference;
 pub mod import;
 mod joined_copper;
+pub mod keepout;
 pub mod layout;
 pub mod legend_arrange;
 pub mod library;
