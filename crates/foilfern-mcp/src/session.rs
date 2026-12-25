@@ -215,6 +215,24 @@ impl Session {
     /// Opens the project `lpp` (a `*.lpp` file, or a directory containing
     /// exactly one) with a directory lock. Fails if a project is open.
     pub fn open_project(&mut self, lpp: &str) -> ToolResult<&mut OpenProject> {
+        self.open_project_by(lpp, OpenProject::open)
+    }
+
+    /// Opens the saved state of the project `lpp` without a lock. Nothing
+    /// can be saved.
+    pub fn open_project_read_only(&mut self, lpp: &str) -> ToolResult<&mut OpenProject> {
+        self.open_project_by(lpp, OpenProject::open_read_only)
+    }
+
+    fn open_project_by(
+        &mut self,
+        lpp: &str,
+        open: impl FnOnce(
+            &FilePath,
+            &str,
+            Arc<dyn LibraryElementSource>,
+        ) -> foilfern_editor::Result<OpenProject>,
+    ) -> ToolResult<&mut OpenProject> {
         self.ensure_no_project()?;
         let path = absolute_path(lpp)?;
         let (dir, file_name) = if path.is_existing_dir() {
@@ -251,7 +269,7 @@ impl Session {
                 path.to_native()
             )));
         }
-        let open = OpenProject::open(&dir, &file_name, self.library_source())?;
+        let open = open(&dir, &file_name, self.library_source())?;
         Ok(self.project.insert(open.into_shared().lock_arc()))
     }
 

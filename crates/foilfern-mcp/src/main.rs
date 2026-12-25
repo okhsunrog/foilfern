@@ -45,6 +45,9 @@ const SCHEMATIC_HELP: &str = r#"Schematic quick start (existing sheet and librar
   batch's one design_apply or routing_apply call given {}.
   Previews and candidates otherwise end with the process.
 
+  One process at a time can work on a project. Add --read-only to look at its
+  last saved state meanwhile, for example with board_get, drc_run or render.
+
   Output is JSON Lines. Apply with --save prints TWO records (apply, save).
   Check both for response.isError. Review prints one record. Inspect its
   response.structuredContent.result for unsaved_changes, metrics, components,
@@ -76,6 +79,10 @@ struct Args {
     /// Save the open project after successful local calls.
     #[arg(long, global = true)]
     save: bool,
+    /// Look at the saved project while another process works on it. The
+    /// workspace stays closed and nothing can be saved.
+    #[arg(long, global = true, requires = "project", conflicts_with = "save")]
+    read_only: bool,
     #[command(subcommand)]
     command: Option<local_cli::Command>,
 }
@@ -83,15 +90,18 @@ struct Args {
 fn setup(args: &Args) -> Result<Session, String> {
     let mut session = Session::new();
     session.docs_cache = user_docs_cache();
-    if let Some(ws) = &args.workspace {
+    if let Some(ws) = args.workspace.as_ref().filter(|_| !args.read_only) {
         session
             .open_workspace(ws, true)
             .map_err(|e| format!("cannot open workspace {ws}: {e}"))?;
     }
     if let Some(p) = &args.project {
-        let open = session
-            .open_project(p)
-            .map_err(|e| format!("cannot open project {p}: {e}"))?;
+        let open = if args.read_only {
+            session.open_project_read_only(p)
+        } else {
+            session.open_project(p)
+        }
+        .map_err(|e| format!("cannot open project {p}: {e}"))?;
         if let Some(notice) = &open.history_notice {
             eprintln!("foilfern-mcp: {notice}");
         }

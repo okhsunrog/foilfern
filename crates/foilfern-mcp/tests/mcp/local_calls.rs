@@ -916,6 +916,53 @@ fn profile_reports_closed_and_zero_margin_pad_escapes_separately_from_drc() {
 }
 
 #[test]
+fn a_project_in_use_can_be_read_but_not_saved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = crate::common::copy_test_project("Gerber Test", tmp.path());
+    let lpp = project.to_str().unwrap();
+    let workspace = tmp.path().join("ws");
+    let workspace = workspace.to_str().unwrap();
+    // A server which has the project open until its input ends.
+    let mut server = Command::new(env!("CARGO_BIN_EXE_foilfern-mcp"))
+        .args(["--workspace", workspace, "--project", lpp])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let lock = project.with_file_name(".lock");
+    for _ in 0..600 {
+        if lock.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let call = |tool: &str, arguments: &str, more: &[&str]| {
+        let mut args = vec!["--workspace", workspace, "--project", lpp];
+        args.extend_from_slice(more);
+        args.extend(["call", tool, arguments]);
+        run(&args)
+    };
+    let refused = call("board_get", "{}", &[]);
+    let read = call("board_get", "{}", &["--read-only"]);
+    let written = call("schematic_add", r#"{"name":"New"}"#, &["--read-only"]);
+    let both = call("board_get", "{}", &["--read-only", "--save"]);
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("locked"));
+    assert!(
+        read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    assert!(records(&read)[0]["response"]["structuredContent"]["result"]["devices"].is_array());
+    // An edit lives only in this process.
+    assert_eq!(written.status.code(), Some(3));
+    assert!(!both.status.success());
+}
+
+#[test]
 fn undo_and_checkpoints_span_command_line_runs() {
     let tmp = tempfile::tempdir().unwrap();
     let project = crate::common::copy_test_project("Gerber Test", tmp.path());

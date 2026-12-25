@@ -105,6 +105,22 @@ impl OpenProject {
         Self::open_with(dir, file_name, source, RestoreMode::No, Some(&mut handler))
     }
 
+    /// Opens the saved state of a project to look at it, also while another
+    /// process works on it. No lock is taken and nothing can be saved.
+    pub fn open_read_only(
+        dir: &FilePath,
+        file_name: &str,
+        source: Arc<dyn LibraryElementSource>,
+    ) -> Result<Self> {
+        let fs = Arc::new(TransactionalFileSystem::open_ro(dir)?);
+        let mut loader = ProjectLoader::new();
+        let project = loader.open(TransactionalDirectory::new(Arc::clone(&fs), ""), file_name)?;
+        let migration_log = loader.migration_log().cloned();
+        let mut open = Self::new(project, fs, migration_log.is_some(), source);
+        open.migration_log = migration_log;
+        Ok(open)
+    }
+
     /// Like [`open()`](Self::open), with the decisions about an autosave
     /// backup (`restore`) and an existing directory lock (`lock_handler`)
     /// left to the caller (upstream `GuiApplication::openProject()` asks

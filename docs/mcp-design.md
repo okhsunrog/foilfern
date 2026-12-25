@@ -3123,6 +3123,11 @@ text, warnings and base64 image blocks. Logs and diagnostics go to stderr.
 Protocol dispatch errors have `response.isError: true` and an `error` object.
 Malformed input/setup errors print a diagnostic and return a nonzero exit code.
 
+The first process locks the project and the workspace. Since API 102
+`--read-only` opens the last saved state of the project without a lock, so
+another process can look at the board while a long call runs. It leaves the
+workspace closed. Edits work in memory, but nothing can be saved.
+
 Use `--png-dir DIR` on `call` or `batch` to save all returned PNGs in a new or
 empty directory. Its parent must exist. Never combine this flag with `--png`.
 Image indices refer to `response.structuredContent.result.png_paths` instead
