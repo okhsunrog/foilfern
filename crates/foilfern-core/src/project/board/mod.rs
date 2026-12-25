@@ -44,6 +44,7 @@ mod gerber_export;
 mod hole_data;
 mod interactive_html_bom_generator;
 pub(crate) mod keyed_map;
+mod long_ways;
 mod model_coverage;
 mod net_segment;
 mod net_segment_splitter;
@@ -84,6 +85,7 @@ pub use gerber_export::{
 };
 pub use hole_data::BoardHoleData;
 pub use interactive_html_bom_generator::BoardInteractiveHtmlBomGenerator;
+pub use long_ways::LongWay;
 pub use model_coverage::{
     AssemblyModelEntry, ModelAlignmentStatus, ModelRepresentation, StepAssemblyCoverage,
 };

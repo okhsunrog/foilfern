@@ -2414,6 +2414,15 @@ nets without open connections, and `drc_run` lists all of it on the board:
 Each entry gives the length, both ends and the `traces` and `vias` to remove,
 for example with `remove_traces` and `remove_vias` of `routing_copper_prepare`.
 
+#### Find lines which go a long way around
+
+If the short way is taken, a route goes any other one, even around the whole
+board. DRC accepts it. `validation.long_nets` of a candidate (API 103) lists the
+finished nets which it leads around like this, and `drc_run` all of them on the
+board, with `length_mm` of the traces and `direct_mm` of the shortest tree over
+the pads. A net is long from twice the direct way on, if that is at least 15 mm
+more. Nets with pours are left out. A warning names the worst five.
+
 #### Keep signal routes away from power planes
 
 The cost above lets a signal cross a pour if it has to. `avoid_plane_nets`

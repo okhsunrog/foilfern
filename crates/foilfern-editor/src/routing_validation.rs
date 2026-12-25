@@ -25,10 +25,12 @@ use crate::commands::autoroute::{RoutingObject, RoutingObjectKind};
 use crate::{ProjectEditor, Result, routing_stats};
 
 mod identity;
+mod long;
 mod refusal;
 mod spare;
 mod supply;
 use identity::same_findings;
+pub use long::{LongNet, long_nets};
 pub use spare::{SpareKind, SpareTrace, spare_traces};
 pub use supply::SupplyWidth;
 
@@ -308,6 +310,7 @@ pub struct RoutingSnapshot {
     nets: BTreeSet<NetSignalId>,
     supplies: Vec<supply::Supply>,
     spare: Vec<SpareTrace>,
+    long: Vec<LongNet>,
 }
 
 const MAX_REGRESSION_NETS: usize = 20;
@@ -471,6 +474,10 @@ pub struct RoutingValidation {
     /// ends and second ways. DRC accepts them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spare_copper: Vec<SpareTrace>,
+    /// Finished nets which this change leads a long way around, at least
+    /// twice as long as their pads need. DRC accepts them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub long_nets: Vec<LongNet>,
     /// Every net still open after the final plane fill (up to 20 nets with
     /// 8 sampled connections each), whether or not it regressed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -674,6 +681,7 @@ fn capture_state(
         nets: p.circuit().net_signals().keys().copied().collect(),
         supplies: supply::capture(p, board)?,
         spare: spare_traces(p, board)?,
+        long: long_nets(p, board)?,
     })
 }
 
@@ -817,6 +825,7 @@ impl RoutingValidation {
             narrowed_supplies: supply::narrowed(&before.supplies, &after.supplies),
             supply_widths: supply::changed(&before.supplies, &after.supplies),
             spare_copper: spare::added(&before.spare, &after.spare),
+            long_nets: long::added(&before.long, &after.long),
             before: before.checks.clone(),
             after: after.checks.clone(),
             board_requirements_before: before.requirements.findings.clone(),

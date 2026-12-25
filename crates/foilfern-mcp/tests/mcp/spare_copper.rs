@@ -72,6 +72,38 @@ fn a_lane_is_spare_once_its_net_goes_another_way() {
     assert!(!warned(&checked));
 }
 
+/// The pads of A are 10 mm apart.
+#[test]
+fn a_way_around_the_board_is_reported_until_it_is_short() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let around = json!({"from": "R1.1", "to": "R2.1", "layer": "top", "width": 0.2,
+        "points": [{"x": 5, "y": 3}, {"x": 25, "y": 3}, {"x": 25, "y": 9}]});
+    let long = copper(&mut session, json!([around]));
+    let nets = &long.result["validation"]["long_nets"];
+    assert_eq!(
+        (&nets[0]["net"], nets.as_array().unwrap().len()),
+        (&json!("A"), 1)
+    );
+    let of = |field: &str| nets[0][field].as_f64().unwrap();
+    assert!((of("direct_mm") - 10.).abs() < 0.01, "{nets}");
+    assert!((42.0..42.2).contains(&of("length_mm")), "{nets}");
+    let warned = |out: &ToolOutput| {
+        let mut warnings = out.warnings.iter();
+        warnings.any(|w| w.contains("A 42 mm, direct 10 mm"))
+    };
+    assert!(warned(&long), "{:?}", long.warnings);
+    apply(&mut session, &long);
+
+    // The next change is not blamed for it, the check of the board names it.
+    let other = json!({"from": "R1.2", "to": "R2.2", "layer": "top", "width": 0.2});
+    let other = copper(&mut session, json!([other]));
+    assert!(other.result["validation"].get("long_nets").is_none());
+    let checked = output::drc_run(&mut session, Default::default()).unwrap();
+    assert_eq!(&checked.result["long_nets"], nets);
+    assert!(warned(&checked), "{:?}", checked.warnings);
+}
+
 #[test]
 fn a_net_which_is_routed_twice_has_a_second_way() {
     let temp = tempfile::tempdir().unwrap();

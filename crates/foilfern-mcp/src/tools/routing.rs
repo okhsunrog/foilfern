@@ -16,7 +16,7 @@ use foilfern_editor::routing_service::{
     RoutingCandidateInfo, RoutingComparisonJob, RoutingError, RoutingJob, RoutingTrial,
     RoutingTrials, StagedRoutingRequest,
 };
-use foilfern_editor::routing_validation::{SpareTrace, SupplyWidth};
+use foilfern_editor::routing_validation::{LongNet, SpareTrace, SupplyWidth};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1019,6 +1019,9 @@ pub fn finish_comparison(session: &mut Session, trials: RoutingTrials) -> ToolRe
         if let Some(warning) = spare_copper_warning(&entry.spare_copper, list) {
             output = output.warn(warning);
         }
+        if let Some(warning) = long_net_warning(&entry.long_nets, "candidates[].long_nets") {
+            output = output.warn(warning);
+        }
         if let Some(warning) = return_path_warning(&entry.critical_return) {
             output = output.warn(warning);
         }
@@ -1076,6 +1079,20 @@ pub(super) fn spare_copper_warning(spare: &[SpareTrace], list: &str) -> Option<S
             spare.len(),
             named.join("; "),
             if spare.len() > SHOWN { "; ..." } else { "" }
+        )
+    })
+}
+
+/// Names finished nets whose traces take a long way around.
+pub(super) fn long_net_warning(long: &[LongNet], list: &str) -> Option<String> {
+    const SHOWN: usize = 5;
+    let named: Vec<_> = long.iter().take(SHOWN).map(ToString::to_string).collect();
+    (!long.is_empty()).then(|| {
+        format!(
+            "{} net(s) take a long way around, which DRC accepts: {}{}. Route those which matter alone and first, or move what is in their way. {list} has all.",
+            long.len(),
+            named.join("; "),
+            if long.len() > SHOWN { "; ..." } else { "" }
         )
     })
 }
@@ -1148,6 +1165,10 @@ fn candidate_output(summary: &str, info: &RoutingCandidateInfo) -> ToolResult<To
     }
     let list = "validation.spare_copper";
     if let Some(warning) = spare_copper_warning(&info.validation.spare_copper, list) {
+        out = out.warn(warning);
+    }
+    let list = "validation.long_nets";
+    if let Some(warning) = long_net_warning(&info.validation.long_nets, list) {
         out = out.warn(warning);
     }
     if let Some(warning) = return_path_warning(&info.critical_return) {

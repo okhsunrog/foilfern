@@ -347,6 +347,11 @@ nets for them, for example below a connector body, and returns a checked
 candidate with the coverage before and after. A crossing which stays has a
 reason in `detours.remaining`.
 
+A clean DRC says nothing about the length of a line. Read the warnings of each
+candidate: `long_nets` names lines which the router led around the board. Take
+fast, analog and fault lines out of the request then, and route them alone and
+first. An order of pins which does not fit is the usual cause.
+
 Use `trace_path_measure` to compare the explicit routed path between two
 same-net pads without collecting trace segments manually:
 

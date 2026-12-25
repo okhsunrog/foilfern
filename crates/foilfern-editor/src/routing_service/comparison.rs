@@ -141,6 +141,9 @@ pub struct ComparisonEntry {
     /// Removing them needs no new search, so they do not change the ranking.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub spare_copper: Vec<crate::routing_validation::SpareTrace>,
+    /// Finished nets which this candidate leads a long way around.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub long_nets: Vec<crate::routing_validation::LongNet>,
     pub acceptable: bool,
     pub new_error_count: usize,
     pub non_connectivity_errors: usize,
@@ -552,6 +555,7 @@ impl RoutingComparisonJob {
                     .map(|_| info.validation.new_warning_count),
                 narrowed_supplies: info.validation.narrowed_supplies.clone(),
                 spare_copper: info.validation.spare_copper.clone(),
+                long_nets: info.validation.long_nets.clone(),
                 via_cost_mm,
                 acceptable: info.validation.acceptable,
                 new_error_count: info.validation.new_error_count,

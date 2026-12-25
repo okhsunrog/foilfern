@@ -28,7 +28,7 @@ use foilfern_core::project::{
 };
 use foilfern_core::rule_check::Severity;
 use foilfern_core::types::{Layer, Point};
-use foilfern_editor::routing_validation::{drc_objects, spare_traces};
+use foilfern_editor::routing_validation::{drc_objects, long_nets, spare_traces};
 use foilfern_scene::foilfern_canvas::kurbo::Affine;
 use foilfern_scene::{BoardSide, RenderOptions, RenderSize, SchematicScene};
 use schemars::JsonSchema;
@@ -39,7 +39,7 @@ use crate::error::{ToolError, ToolResult};
 use crate::outcome::ToolOutput;
 use crate::resolve;
 use crate::session::{Session, absolute_path};
-use crate::tools::routing::spare_copper_warning;
+use crate::tools::routing::{long_net_warning, spare_copper_warning};
 use crate::units::PointMm;
 use crate::views;
 
@@ -1253,12 +1253,23 @@ pub fn drc_run(session: &mut Session, args: DrcArgs) -> ToolResult<ToolOutput> {
         }
         Err(e) => (None, Some(format!("Could not look for unused traces: {e}"))),
     };
+    let (long, long_warning) = match long_nets(p, board) {
+        Ok(long) => {
+            let warning = long_net_warning(&long, "long_nets");
+            (Some(long), warning)
+        }
+        Err(e) => (
+            None,
+            Some(format!("Could not measure the length of the nets: {e}")),
+        ),
+    };
     let out = ToolOutput::new(
         summary,
         json!({
             "ran": true,
             "legend_outside_board":outside,
             "spare_copper": spare,
+            "long_nets": long,
             "errors": errors,
             "warnings": warnings,
             "hints": hints,
@@ -1267,7 +1278,12 @@ pub fn drc_run(session: &mut Session, args: DrcArgs) -> ToolResult<ToolOutput> {
             "check_errors": result.errors,
         }),
     )?
-    .warnings(legend_warning.into_iter().chain(spare_warning));
+    .warnings(
+        legend_warning
+            .into_iter()
+            .chain(spare_warning)
+            .chain(long_warning),
+    );
     Ok(if result.errors.is_empty() {
         out
     } else {

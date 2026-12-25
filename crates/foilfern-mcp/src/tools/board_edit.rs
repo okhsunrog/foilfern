@@ -42,7 +42,7 @@ use crate::tools::circuit::device_json;
 pub use crate::tools::design_rules::{DesignRulesSetArgs, set as design_rules_set};
 use crate::tools::layout::{air_wires_json, air_wires_json_with_fill, current_plane_fill};
 use crate::tools::plane_rules::{self, PlaneValues};
-use crate::tools::routing::{narrowed_supply_warning, spare_copper_warning};
+use crate::tools::routing::{long_net_warning, narrowed_supply_warning, spare_copper_warning};
 use crate::tools::write::write;
 use crate::units::{PointMm, angle, length, mm};
 use crate::views;
@@ -1752,6 +1752,9 @@ fn with_routing_validation(mut out: ToolOutput, validation: RoutingValidation) -
     }
     let list = "validation.spare_copper";
     if let Some(warning) = spare_copper_warning(&validation.spare_copper, list) {
+        out = out.warn(warning);
+    }
+    if let Some(warning) = long_net_warning(&validation.long_nets, "validation.long_nets") {
         out = out.warn(warning);
     }
     out.result["validation"] = json!(validation);
