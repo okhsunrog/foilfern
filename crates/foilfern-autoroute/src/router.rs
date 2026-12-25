@@ -1855,7 +1855,7 @@ impl<'p> Router<'p> {
                     index,
                     net,
                     [entry.from.into(), entry.to.into()],
-                    (!site).then(|| self.width_of(net).to_nm() / 2),
+                    (!site).then_some(self.width_of(net).to_nm() / 2),
                     self.grid,
                 )
                 .map(P::to_point);
