@@ -51,19 +51,39 @@ const ADVANCE: f32 = 0.6;
 const STROKE: f32 = 0.3;
 const LEAVE: f32 = 0.6;
 
-/// Paragraphs, headings and bullets with their lines joined.
+/// The row of a table as a sentence, `None` for the line below its head.
+fn table_row(line: &str) -> Option<String> {
+    let cells: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
+    let rule = |cell: &&str| cell.chars().all(|c| matches!(c, '-' | ':' | ' '));
+    let (first, others) = cells.split_first()?;
+    let others: Vec<_> = others.iter().copied().filter(|c| !c.is_empty()).collect();
+    match others.is_empty() {
+        _ if cells.iter().all(rule) => None,
+        true => Some((*first).to_owned()),
+        false => Some(format!("{first}: {}", others.join(", "))),
+    }
+}
+
+/// Paragraphs, headings, bullets and rows of tables with their lines joined.
 fn blocks(text: &str) -> Vec<(Kind, String)> {
     let mut out: Vec<(Kind, String)> = Vec::new();
     let mut open = false;
     for line in text.lines() {
+        let line = line.replace("**", "").replace('`', "");
         let words = line.trim();
+        if words.starts_with('|') {
+            out.extend(table_row(words).map(|row| (Kind::Bullet, row)));
+            open = false;
+            continue;
+        }
+        let deeper = words.trim_start_matches('#');
         let start = if words.is_empty() {
             open = false;
             continue;
         } else if let Some(title) = words.strip_prefix("# ") {
             Some((Kind::Title, title))
-        } else if let Some(heading) = words.strip_prefix("## ") {
-            Some((Kind::Heading, heading))
+        } else if words.starts_with("##") && deeper.starts_with(' ') {
+            Some((Kind::Heading, deeper.trim_start()))
         } else {
             let bullet = words.strip_prefix("- ").or(words.strip_prefix("* "));
             bullet.map(|b| (Kind::Bullet, b))
@@ -404,6 +424,21 @@ mod tests {
                 "GND pour."
             ]
         );
+    }
+
+    #[test]
+    fn rows_of_a_table_become_sentences() {
+        let text = "### Targets\n\n| Item | Rev A |\n|---|---:|\n| Battery | **12S** | 50.4 V |\n| PCB | |\nEnd.";
+        let expected = [
+            (Kind::Heading, "Targets"),
+            (Kind::Bullet, "Item: Rev A"),
+            (Kind::Bullet, "Battery: 12S, 50.4 V"),
+            (Kind::Bullet, "PCB"),
+            (Kind::Text, "End."),
+        ];
+        let found = blocks(text);
+        let found: Vec<_> = found.iter().map(|(k, t)| (*k, t.as_str())).collect();
+        assert_eq!(found, expected);
     }
 
     #[test]
