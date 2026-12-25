@@ -38,6 +38,40 @@ fn pour(left: f64, right: f64) -> Value {
     json!({"net":"A","layer":"top","outline":outline,"connect_style":"solid","keep_islands":true})
 }
 
+/// Distance of the nearest stitching via from the line, which goes from R1 at
+/// x = 5 down to y = 5 and over to R2 at x = 15.
+fn nearest_via(candidate: &Value) -> f64 {
+    let vias = &candidate["copper"]["stitching"][0]["positions_mm"];
+    let vias = vias.as_array().unwrap().iter();
+    let away = vias.map(|at| {
+        let [x, y] = [0, 1].map(|i| at[i].as_f64().unwrap());
+        let level = (y - 5.).hypot((x - x.clamp(5., 15.)).abs());
+        let upright = |of: f64| (x - of).hypot((y - y.clamp(5., 9.)).abs());
+        level.min(upright(5.)).min(upright(15.))
+    });
+    away.fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn stitching_vias_stay_off_a_sense_line_of_their_net() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let traces = line(&[(5., 5.), (15., 5.)], ["R1.1", "R2.1"]);
+    let drawn = copper(&mut session, json!({ "traces": traces }));
+    apply(&mut session, &drawn);
+    let pour = |layer: &str| json!({"net":"A","layer":layer,"keep_islands":true});
+    let plan = json!({
+        "planes":[pour("top"),pour("bottom")],
+        "stitching":[{"net":"A","reach_mm":1.5,"drill":0.3,"size":0.6}]
+    });
+    let free = nearest_via(&copper(&mut session, plan.clone()));
+    assert!(free < 0.45, "the test needs a via on the line: {free}");
+    require(&mut session, &[]);
+    let kept = nearest_via(&copper(&mut session, plan));
+    // Half the via, half the line and the clearance.
+    assert!(kept.is_finite() && kept > 0.6 - 0.001, "{kept}");
+}
+
 #[test]
 fn a_sense_line_meets_its_net_at_one_pad_only() {
     let temp = tempfile::tempdir().unwrap();

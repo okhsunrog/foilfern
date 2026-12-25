@@ -2,14 +2,15 @@
 
 use std::collections::BTreeSet;
 
-use foilfern_core::geometry::Path;
+use foilfern_core::geometry::{Path, TraceAnchor, Via};
 use foilfern_core::project::board::{OtherCopper, SenseLine, SenseLineCopper};
-use foilfern_core::types::{Layer, Uuid};
+use foilfern_core::types::{Layer, MaskConfig, Uuid};
 
-use super::spare_copper_test::{add, add_pour};
-use super::{Fixture, pt};
+use super::spare_copper_test::{add, add_pour, segment};
+use super::{Fixture, pt, trace, trace_on};
 
 const TOP: Layer = Layer::TOP_COPPER;
+const BOTTOM: Layer = Layer::BOT_COPPER;
 
 /// Follows the line from R1 to R2. The pours are not filled before.
 fn follow(f: &Fixture) -> SenseLineCopper {
@@ -55,6 +56,34 @@ fn a_line_may_meet_the_pour_at_its_pad_only() {
     assert_eq!(near, contact);
     let expected = libm::hypot(8.5 - 3., 3.25 - 0.5);
     assert!((far.away_mm - expected).abs() < 0.01, "{far:?}");
+}
+
+/// The pads are on the top side only, and still are what the distance is
+/// measured from.
+#[test]
+fn a_contact_on_another_layer_has_a_distance() {
+    let mut f = Fixture::with_devices();
+    let via = |x: f64| {
+        let id = Uuid::new_random();
+        Via::new(id, TOP, BOTTOM, pt(x, 3.), None, None, MaskConfig::Off).unwrap()
+    };
+    let vias = [via(-1.), via(9.)];
+    let [a, b] = vias.each_ref().map(|via| TraceAnchor::Via(via.uuid()));
+    let traces = vec![
+        trace(f.pad_anchor(f.r1, 0), a),
+        trace_on(BOTTOM, a, b),
+        trace(b, f.pad_anchor(f.r2, 0)),
+    ];
+    let line = segment(&f, vias.to_vec(), vec![], traces);
+    f.p.add_board_net_segment(f.board, line).unwrap();
+    add_pour(&mut f, BOTTOM, Path::rect(pt(3., 2.), pt(5., 4.)));
+    let found = follow(&f);
+    let [contact] = &found.contacts[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!((contact.with, contact.layer), (OtherCopper::Pour, BOTTOM));
+    let expected = libm::hypot(8.5 - 3., 3.25 - 0.5);
+    assert!((contact.away_mm - expected).abs() < 0.01, "{contact:?}");
 }
 
 #[test]

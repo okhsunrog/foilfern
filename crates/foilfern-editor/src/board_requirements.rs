@@ -9,7 +9,7 @@ use foilfern_core::project::board::{
 };
 use foilfern_core::project::board_requirements::{Check, Pad, Requirements, Severity};
 use foilfern_core::project::{BoardId, NetSignalId, Project};
-use foilfern_core::types::{Layer, Uuid};
+use foilfern_core::types::{Layer, Point, PositiveLength, Uuid};
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
@@ -346,6 +346,83 @@ fn pad_name(project: &Project, board: BoardId, (device, pad): PadAddress) -> Str
     anchor_name(project, board, anchor)
 }
 
+/// The line of a requirement, or what is missing on the board.
+fn sense_line(
+    project: &Project,
+    board: &Board,
+    check: &Check,
+) -> Result<std::result::Result<SenseLine, MissingReference>> {
+    let Check::SenseLine { from, to, taps, .. } = check else {
+        return Ok(Err(MissingReference::Pad));
+    };
+    let mut nets = BTreeSet::new();
+    for pad in [from, to].into_iter().chain(taps) {
+        let Some(pad) = footprint_pad(project, board, *pad)? else {
+            return Ok(Err(MissingReference::Pad));
+        };
+        nets.insert(pad.net());
+    }
+    let net = nets.pop_first().flatten().filter(|_| nets.is_empty());
+    let line = net.map(|net| SenseLine {
+        net,
+        from: from.address(),
+        to: to.address(),
+        taps: taps.iter().map(|tap| tap.address()).collect(),
+    });
+    Ok(line.ok_or(MissingReference::PadNet))
+}
+
+/// A straight piece of a sense line.
+pub(crate) struct SenseTrace {
+    pub net: NetSignalId,
+    pub layer: Layer,
+    pub from: Point,
+    pub to: Point,
+    pub width: PositiveLength,
+}
+
+/// The traces of all required sense lines. New copper of their nets has to
+/// stay off them, although it may touch any other trace.
+pub(crate) fn sense_traces(project: &Project, board: &Board) -> Result<Vec<SenseTrace>> {
+    let document = Requirements::load(project)?;
+    let mut lines = Vec::new();
+    for rule in document.on_board(board.id()) {
+        if matches!(rule.check, Check::SenseLine { .. }) {
+            lines.extend(sense_line(project, board, &rule.check)?);
+        }
+    }
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let copper = project.sense_lines(board.id(), &lines);
+    let copper = copper.map_err(crate::Error::from_export)?;
+    let own: BTreeSet<_> = copper.into_iter().flat_map(|line| line.traces).collect();
+    let mut found = Vec::new();
+    for segment in board.net_segments().values() {
+        let Some(net) = segment.net() else {
+            continue;
+        };
+        let at =
+            |anchor| board.anchor_position(segment, anchor, project.library(), project.circuit());
+        for trace in segment
+            .traces()
+            .values()
+            .filter(|t| own.contains(&t.uuid()))
+        {
+            if let (Some(from), Some(to)) = (at(trace.p1()), at(trace.p2())) {
+                found.push(SenseTrace {
+                    net,
+                    layer: trace.layer(),
+                    from,
+                    to,
+                    width: trace.width(),
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Looks at all sense lines of a board at once, since pours with changes are
 /// filled for it.
 fn sense_lines(
@@ -357,41 +434,16 @@ fn sense_lines(
     let mut lines = Vec::new();
     let mut limits = Vec::new();
     for rule in document.on_board(board.id()) {
-        let Check::SenseLine {
-            from,
-            to,
-            taps,
-            max_contact,
-        } = &rule.check
-        else {
+        let Check::SenseLine { max_contact, .. } = &rule.check else {
             continue;
         };
-        let mut nets = BTreeSet::new();
-        let mut is_known = true;
-        for pad in [from, to].into_iter().chain(taps) {
-            match footprint_pad(project, board, *pad)? {
-                Some(pad) => {
-                    nets.insert(pad.net());
-                }
-                None => is_known = false,
-            }
-        }
-        let net = nets.pop_first().flatten().filter(|_| nets.is_empty());
-        match net {
-            _ if !is_known => {
-                found.insert(rule.id.clone(), unresolved(MissingReference::Pad));
-            }
-            None => {
-                found.insert(rule.id.clone(), unresolved(MissingReference::PadNet));
-            }
-            Some(net) => {
-                lines.push(SenseLine {
-                    net,
-                    from: from.address(),
-                    to: to.address(),
-                    taps: taps.iter().map(|tap| tap.address()).collect(),
-                });
+        match sense_line(project, board, &rule.check)? {
+            Ok(line) => {
+                lines.push(line);
                 limits.push((rule.id.clone(), max_contact.to_mm()));
+            }
+            Err(missing) => {
+                found.insert(rule.id.clone(), unresolved(missing));
             }
         }
     }

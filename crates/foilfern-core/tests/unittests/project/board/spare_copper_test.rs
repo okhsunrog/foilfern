@@ -28,7 +28,7 @@ pub fn add(f: &mut Fixture, at: &[(f64, f64)], lines: &[(usize, usize)]) -> Vec<
     ids
 }
 
-fn segment(
+pub fn segment(
     f: &Fixture,
     vias: Vec<Via>,
     bends: Vec<Junction>,

@@ -120,7 +120,10 @@ pub(super) fn copper_at(
         }
         let mut copper = ch::paths_to_clipper(&outlines, max_arc_tolerance());
         ch::unite(&mut copper, NonZero).map_err(Error::from)?;
-        sheets.insert(*layer, copper);
+        // A pad on one side has an empty list for the others.
+        if !copper.is_empty() {
+            sheets.insert(*layer, copper);
+        }
     }
     Ok(sheets)
 }

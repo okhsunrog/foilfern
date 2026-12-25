@@ -17,6 +17,7 @@ use foilfern_core::utils::clipper_helpers as ch;
 use foilfern_core::utils::transform::Transform;
 use serde::Serialize;
 
+use crate::board_requirements::sense_traces;
 use crate::commands::{AddVia, NetRef, net_name, resolve_board};
 use crate::{Error, ProjectEditor, Result};
 
@@ -345,7 +346,8 @@ impl PlannedStitching {
     }
 }
 
-/// Where a via would touch an opening in the mask, print or another hole.
+/// Where a via would touch an opening in the mask, print, another hole or a
+/// sense line.
 fn openings_and_holes(
     project: &Project,
     board: &Board,
@@ -374,6 +376,12 @@ fn openings_and_holes(
             .max(radius + *settings.min_copper_npth_clearance());
         let outline = other.path.to_outline_strokes(other.diameter);
         blocked.extend(grow(ch::paths_to_clipper(&outline, tolerance), distance)?);
+    }
+    // A sense line on the net of the pour, which may not touch it.
+    for line in sense_traces(project, board)? {
+        let outline = Path::obround_line(line.from, line.to, line.width);
+        let distance = radius + *settings.min_copper_copper_clearance();
+        blocked.extend(grow(ch::paths_to_clipper(&[outline], tolerance), distance)?);
     }
     Ok(blocked)
 }

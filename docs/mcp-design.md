@@ -1721,7 +1721,9 @@ way:
 `measured.contacts` lists where the line touches a pour, trace, via or pad which
 is not part of it, more than `max_contact_mm` beyond the outline of the last
 pad. The limit leaves room for the pour around that pad. The rule is `pending`
-as long as the line does not lead to `to` and all `taps`.
+as long as the line does not lead to `to` and all `taps`. The vias of
+`vias_beside` and `stitching` stay off the line by themselves (API 103). A pour
+of the net does not: leave it out there with its outline or `keepout_add`.
 
 The builtin search, staged routing, joint repair and placement comparison
 inherit saved rules. Placement and path outcomes are measured on the

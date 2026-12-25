@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clipper::IntPoint;
+use foilfern_autoroute::{LayerScope, Obstacle, Shape};
 use foilfern_core::project::board::BoardPhysicalGeometry;
 use foilfern_core::project::board::drc::{BoardDrcData, DrcPad};
 use foilfern_core::project::{BoardId, ComponentInstanceId, NetSignalId};
@@ -17,6 +18,7 @@ use foilfern_core::utils::clipper_helpers as ch;
 use foilfern_core::utils::transform::Transform;
 use serde::Serialize;
 
+use crate::board_requirements::sense_traces;
 use crate::commands::autoroute::extract_problem;
 use crate::commands::{AddTrace, AddVia, Autoroute, NetRef, TraceEndpoint, resolve_board};
 use crate::{Error, ProjectEditor, Result};
@@ -226,13 +228,25 @@ impl PlannedViasBeside {
             ..Default::default()
         };
         let nets = BTreeSet::from([net]);
-        let extracted = extract_problem(sandbox.project(), board, &options, Some(&nets))?;
+        let mut extracted = extract_problem(sandbox.project(), board, &options, Some(&nets))?;
         if extracted.problem.rules.no_vias.contains(&net.0) {
             return Ok(vec![None; pads.len()]);
         }
         let own: Vec<_> = lands.iter().filter(|l| l.pad.net == Some(net.0)).collect();
         let off = self.size.to_nm() as f64 / 2. + BESIDE;
         let model = resolve_board(sandbox.project(), Some(board))?;
+        // Neither the via nor its lead may touch a sense line of the net.
+        for line in sense_traces(sandbox.project(), model)? {
+            let shape = Shape::Segment {
+                start: line.from,
+                end: line.to,
+                width: line.width,
+            };
+            if line.net == net {
+                let copper = Obstacle::copper(shape, LayerScope::single(line.layer), None);
+                extracted.problem.obstacles.push(copper);
+            }
+        }
         let web = *model.settings().drc_settings.min_drill_drill_clearance();
         let spacing = (*self.drill + web).to_nm() as f64;
         let mut taken: Vec<[f64; 2]> = Vec::new();
