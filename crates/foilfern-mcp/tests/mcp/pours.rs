@@ -129,6 +129,45 @@ fn stitching_joins_the_islands_which_the_fill_drops() {
     );
 }
 
+/// Two short traces end in the middle of a long one, given by coordinates.
+#[test]
+fn a_trace_which_ends_on_another_one_is_joined_with_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let trace =
+        |from: Value, to: Value| json!({"net":"A","from":from,"to":to,"layer":"top","width":0.3});
+    let long = trace(json!({"x":4,"y":5}), json!({"x":16,"y":5}));
+    // The second one is off by a rounded coordinate.
+    let short = [
+        trace(json!("R1.1"), json!({"x":5,"y":5})),
+        trace(json!("R2.1"), json!({"x":15,"y":5.004})),
+    ];
+    let orders = [
+        json!([long, short[0], short[1]]),
+        json!([short[0], short[1], long]),
+    ];
+    for traces in orders {
+        let candidate = copper(&mut session, json!({"traces":traces}));
+        assert_eq!(candidate["validation"]["acceptable"], true, "{candidate}");
+        // Only B is open.
+        assert_eq!(candidate["validation"]["after"]["unrouted"], 1);
+        assert_eq!(candidate["copper"]["trace_segments"], 5);
+    }
+    // The same one by one. The last call splits its own trace twice.
+    let mut last = Value::Null;
+    for trace in [&short[0], &short[1], &long] {
+        last = board_edit::trace_add(&mut session, args(trace.clone()))
+            .unwrap()
+            .result;
+    }
+    assert_eq!(last["traces"].as_array().unwrap().len(), 3, "{last}");
+    assert_eq!(last["unrouted"], 1, "{last}");
+    // Traces that only cross are none of this.
+    let across = trace(json!({"x":10,"y":3}), json!({"x":10,"y":7}));
+    let crossing = copper(&mut session, json!({"traces":[across]}));
+    assert_eq!(crossing["copper"]["trace_segments"], 1);
+}
+
 /// A pour of B on the bottom and the nets A and C still to be routed.
 pub(crate) fn session_with_a_pour(dir: &Path) -> Session {
     let mut session = board_session(dir);

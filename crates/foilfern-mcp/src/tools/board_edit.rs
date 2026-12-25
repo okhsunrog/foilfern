@@ -806,7 +806,7 @@ pub fn trace_add(session: &mut Session, args: TraceAddArgs) -> ToolResult<ToolOu
             net,
         }
         .attach_at_points(tx.project())?;
-        let result = tx.run(command)?;
+        let result = tx.run(command)?.join_loose_ends(tx)?;
         guard.enforce(tx.project())?;
         Ok(result)
     })?;

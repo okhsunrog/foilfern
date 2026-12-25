@@ -13,8 +13,8 @@ use foilfern_i18n::tr;
 use serde::Serialize;
 
 use crate::commands::{
-    AddPlane, AddTrace, AddVia, Autoroute, BoardSelection, MoveDevice, NetRef, TraceEndpoint,
-    resolve_board,
+    AddPlane, AddTrace, AddVia, Autoroute, BoardSelection, JoinLooseEnds, MoveDevice, NetRef,
+    TraceEndpoint, resolve_board,
 };
 use crate::{Command, Error, ProjectEditor, Result};
 
@@ -285,7 +285,7 @@ impl CopperPlan {
                 edits,
             )?;
         }
-        let removed: BTreeSet<_> = self
+        let mut removed: BTreeSet<_> = self
             .remove_traces
             .union(&self.remove_vias)
             .copied()
@@ -364,6 +364,7 @@ impl CopperPlan {
             vias.push(sandbox.execute(via)?.via);
         }
         let mut segments = 0;
+        let mut drawn = BTreeSet::new();
         for trace in self.traces {
             let cmd = AddTrace {
                 board: Some(self.board),
@@ -380,7 +381,16 @@ impl CopperPlan {
                 cmd.execute_with_widths(tx, &trace.segment_widths)
             })?;
             segments += added.traces.len();
+            drawn.extend(added.net);
         }
+        // A trace can end in the middle of one which was drawn before it, or
+        // of one after it.
+        let split = sandbox.execute(JoinLooseEnds {
+            board: self.board,
+            nets: drawn,
+        })?;
+        segments += split.len();
+        removed.extend(split.iter().map(|(trace, _)| *trace));
         let mut vias_beside = Vec::with_capacity(self.vias_beside.len());
         for plan in self.vias_beside {
             let found = plan.run(sandbox, self.board)?;

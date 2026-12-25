@@ -45,9 +45,11 @@ use crate::editor::{Command, Transaction};
 use crate::error::{Error, Result};
 
 mod local_via;
+mod loose_ends;
 mod plane_stitch;
 mod trace_replacement;
 pub use local_via::{ConnectLocalVia, LocalViaConnection};
+pub use loose_ends::{JoinLooseEnds, SplitTrace};
 pub use plane_stitch::{PlaneStitch, StitchPlaneIsland};
 pub use trace_replacement::TraceReplacement;
 
@@ -610,6 +612,30 @@ pub struct TraceResult {
     pub junctions: Vec<Uuid>,
     /// The new traces.
     pub traces: Vec<Uuid>,
+}
+
+impl TraceResult {
+    /// Joins the ends of the new traces with others of the net, and ends of
+    /// others with the new ones, where they lie on each other.
+    pub fn join_loose_ends(mut self, tx: &mut Transaction<'_>) -> Result<Self> {
+        let split = tx.run(JoinLooseEnds {
+            board: self.board,
+            nets: self.net.into_iter().collect(),
+        })?;
+        for (old, halves) in split {
+            if self.traces.contains(&old) {
+                self.traces.retain(|trace| *trace != old);
+                self.traces.extend(halves);
+            }
+        }
+        // The segments may have become one.
+        if let Some(trace) = self.traces.first() {
+            self.segment = find_segment(tx.project(), self.board, "Trace", *trace, |s| {
+                s.traces().contains_key(trace)
+            })?;
+        }
+        Ok(self)
+    }
 }
 
 /// Draws a trace from `start` over `points` to `end` on one copper layer
