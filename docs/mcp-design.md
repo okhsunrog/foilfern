@@ -2329,8 +2329,10 @@ For lines side by side the router first looks for the way of one trace as wide
 as all of them. Where it fits, they fit. Each line gets a lane beside the middle
 of this trunk, on grid lines in all eight directions, and the ordinary search
 draws it there. At a change of the layer the lanes spread to a row of vias and
-come together again. The pads decide the order of the lines, or the request
-with `keep_order`.
+come together again. If there is no room for all of them close to the pads, the
+trunk begins behind the first change of the layer there, and each line finds its
+own way to it. The pads decide the order of the lines, or the request with
+`keep_order`.
 
 `routing.sketches` reports each line with its exact path. `side_by_side` is
 false if no trunk was found, and the lines then went through the corridor one

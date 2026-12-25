@@ -253,6 +253,31 @@ fn lines_of_a_bus_change_the_layer_together() {
 }
 
 #[test]
+fn a_bus_comes_together_behind_crowded_pads() {
+    let mut p = board();
+    // Between these bars there is room for each line, but not for the bus.
+    for y in 0..7 {
+        let bar = Shape::rect(pt(7., 2.5 + f64::from(y)), mm(4.4), mm(0.2));
+        let top = LayerScope::Only(vec![TOP]);
+        p.add_obstacle(Obstacle::copper(bar, top, Some(net(90))));
+    }
+    let legs = vec![
+        leg(TOP, 3., &[(4., 5.5), (5.8, 5.5)]),
+        leg(BOTTOM, 3., &[(5.8, 5.5), (31.5, 5.5), (31.5, 20.)]),
+        leg(TOP, 3., &[(31.5, 20.), (31.5, 26.)]),
+    ];
+    sketch(&mut p, &bus(), legs);
+    let (r, report) = solved(&p);
+    assert_eq!(report.trunk[0].0, BOTTOM);
+    assert_eq!(r.vias().count(), 8);
+    let lines = lines(&r);
+    for i in 1..4 {
+        let shared = beside(&r, net(i), net(i + 1), 0.4);
+        assert!(shared > 25., "{i}: {shared} mm side by side, {lines}");
+    }
+}
+
+#[test]
 fn a_bus_tells_what_it_needs_and_what_there_is() {
     let mut p = board();
     // Room for three lines, not for four.

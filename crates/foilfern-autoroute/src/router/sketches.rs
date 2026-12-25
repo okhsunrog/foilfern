@@ -115,6 +115,29 @@ impl Router<'_> {
         }
     }
 
+    /// The layers on which a trunk may begin or stop. With `inside` these are
+    /// also the ones of further legs which begin within `reach` of the pads.
+    fn trunk_slots(&self, sketch: &Sketch, end: usize, at: P, reach: f64, inside: bool) -> u64 {
+        let near = |point: &Point| {
+            let p = P::from(*point);
+            diagonal((p.x - at.x) as f64, (p.y - at.y) as f64) <= reach
+        };
+        let last = sketch.legs.len().saturating_sub(1);
+        let legs = sketch.legs.iter().enumerate();
+        let legs = legs.map(|(i, leg)| (if end == 0 { i } else { last - i }, leg));
+        let usable = legs.filter(|(place, leg)| {
+            let begins = if end == 0 {
+                leg.path.first()
+            } else {
+                leg.path.last()
+            };
+            *place == 0 || inside && begins.is_some_and(near)
+        });
+        usable
+            .map(|(_, leg)| self.slots(&LayerScope::Only(leg.layers.clone())))
+            .fold(0, |all, slots| all | slots)
+    }
+
     fn area(&self, legs: &[CorridorLeg], margin: f64) -> Area {
         Area::new(self.grid, self.routing.len(), legs, margin, |layer| {
             self.slot(layer)
@@ -179,17 +202,27 @@ impl Router<'_> {
             let (Some(first), Some(last)) = (sketch.legs.first(), sketch.legs.last()) else {
                 return report;
             };
-            let end = |pads: &[P], leg: &CorridorLeg| End {
-                at: center(pads),
-                slots: self.slots(&LayerScope::Only(leg.layers.clone())),
+            let reach = nm(first.reach.max(last.reach)) + 2. * lanes.half as f64;
+            let at = [center(&starts), center(&ends)];
+            // Close to the pads there is often no room for all lines. Then
+            // the trunk may begin behind the first change of the layer, and
+            // each line finds its own way there.
+            let passage = |inside: bool| {
+                let slots = |end: usize| self.trunk_slots(sketch, end, at[end], reach, inside);
+                Passage {
+                    area: &area,
+                    ends: [0, 1].map(|end| {
+                        vec![End {
+                            at: at[end],
+                            slots: slots(end),
+                        }]
+                    }),
+                    reach,
+                    clearance: lanes.clearance,
+                    owner: NOBODY,
+                }
             };
-            let passage = Passage {
-                area: &area,
-                ends: [vec![end(&starts, first)], vec![end(&ends, last)]],
-                reach: nm(first.reach.max(last.reach)) + 2. * lanes.half as f64,
-                clearance: lanes.clearance,
-                owner: NOBODY,
-            };
+            let (passage, inner) = (passage(false), passage(true));
             let section = Section {
                 half: lanes.half,
                 change: lanes.change,
@@ -200,7 +233,9 @@ impl Router<'_> {
                 .find(|leg| nm(leg.reach) <= margin as f64);
             let trunk = match narrow {
                 Some(_) => None,
-                None => self.trunk(&passage, section, stop),
+                None => self
+                    .trunk(&passage, section, stop)
+                    .or_else(|| self.trunk(&inner, section, stop)),
             };
             let Some(trunk) = trunk else {
                 report.shortage = match narrow {
