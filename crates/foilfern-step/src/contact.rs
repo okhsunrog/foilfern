@@ -295,7 +295,7 @@ impl ModelFootprint {
             }
             on_pads += area * hits as f64 / (FOOT_SAMPLES * (FOOT_SAMPLES + 1) / 2) as f64;
         }
-        (all > 0.).then(|| on_pads / all)
+        (all > 0.).then_some(on_pads / all)
     }
 
     /// The pose after a quarter or half turn on the board, if the leads stand
