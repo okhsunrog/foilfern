@@ -1,6 +1,7 @@
 //! Port of libs/librepcb/core/export/graphicsexport.{h,cpp}.
 //! SVG/resvg/svg2pdf implement formats; lopdf combines vector PDF pages.
-use crate::{Drawing, Error, GraphicsSettings, Result, drawing::svg_options};
+use crate::drawing::{FONTS, svg_options};
+use crate::{Drawing, Error, GraphicsSettings, Result};
 use foilfern_core::{
     export::PageOrientation,
     fileio::{FilePath, file_utils},
@@ -8,6 +9,25 @@ use foilfern_core::{
 };
 use kurbo::{Affine, Rect};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
+/// Like `svg_options`, for the version of usvg which svg2pdf uses.
+fn pdf_options() -> svg2pdf::usvg::Options<'static> {
+    static DATABASE: OnceLock<Arc<svg2pdf::usvg::fontdb::Database>> = OnceLock::new();
+    let load = || {
+        let mut db = svg2pdf::usvg::fontdb::Database::new();
+        for font in FONTS {
+            db.load_font_data(font.to_vec());
+        }
+        db.load_system_fonts();
+        Arc::new(db)
+    };
+    let mut options = svg2pdf::usvg::Options {
+        fontdb: Arc::clone(DATABASE.get_or_init(load)),
+        ..Default::default()
+    };
+    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    options
+}
 struct PageLayout {
     svg: String,
     width: f64,
@@ -303,10 +323,7 @@ impl GraphicsExport {
                     }
                 }
                 "pdf" => {
-                    let mut options = svg2pdf::usvg::Options::default();
-                    options.fontdb_mut().load_system_fonts();
-                    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-                    let tree = svg2pdf::usvg::Tree::from_str(&svg, &options)
+                    let tree = svg2pdf::usvg::Tree::from_str(&svg, &pdf_options())
                         .map_err(|e| Error::Svg(e.to_string()))?;
                     let pdf = svg2pdf::to_pdf(
                         &tree,

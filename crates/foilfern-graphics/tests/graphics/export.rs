@@ -186,6 +186,18 @@ fn multiple_images_get_numbered_names_and_pdf_keeps_pages_and_text() {
     for id in pdf.get_pages().into_values() {
         assert!(pdf.get_dictionary(id).unwrap().get(b"MediaBox").is_ok());
     }
+    // The font of upstream's application, whatever the machine has.
+    let fonts: Vec<_> = pdf
+        .objects
+        .values()
+        .filter_map(|object| object.as_dict().ok()?.get(b"BaseFont").ok()?.as_name().ok())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect();
+    assert!(!fonts.is_empty());
+    assert!(
+        fonts.iter().all(|name| name.ends_with("NotoSans-Regular")),
+        "{fonts:?}"
+    );
 }
 #[test]
 fn errors_are_typed_and_raster_allocation_is_bounded() {

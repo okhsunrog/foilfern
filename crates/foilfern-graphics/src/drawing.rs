@@ -38,11 +38,21 @@ static_assertions::assert_impl_all!(Drawing:Send,Sync);
 fn paint(c: Color) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
 }
+/// The fonts of upstream's application, which it also exports with. Without
+/// them an export would depend on the fonts of the machine, and a wider one
+/// runs into the symbols next to a text.
+pub(crate) const FONTS: [&[u8]; 2] = [
+    include_bytes!("../../foilfern-app/ui/resources/share/librepcb/fonts/NotoSans-Regular.ttf"),
+    include_bytes!("../../foilfern-app/ui/resources/share/librepcb/fonts/NotoSansMono-Regular.ttf"),
+];
 pub(crate) fn svg_options() -> resvg::usvg::Options<'static> {
-    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
-    let fontdb = FONTS
+    static DATABASE: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    let fontdb = DATABASE
         .get_or_init(|| {
             let mut db = resvg::usvg::fontdb::Database::new();
+            for font in FONTS {
+                db.load_font_data(font.to_vec());
+            }
             db.load_system_fonts();
             Arc::new(db)
         })
@@ -60,14 +70,14 @@ fn font_metrics(mono: bool) -> (f64, f64) {
     let options = svg_options();
     let families = if mono {
         [
-            Family::Name("DejaVu Sans Mono"),
             Family::Name("Noto Sans Mono"),
+            Family::Name("DejaVu Sans Mono"),
             Family::Monospace,
         ]
     } else {
         [
-            Family::Name("DejaVu Sans"),
             Family::Name("Noto Sans"),
+            Family::Name("DejaVu Sans"),
             Family::SansSerif,
         ]
     };
@@ -390,9 +400,9 @@ impl Drawing {
                     .set(
                         "font-family",
                         if mono {
-                            "DejaVu Sans Mono, Noto Sans Mono, monospace"
+                            "Noto Sans Mono, DejaVu Sans Mono, monospace"
                         } else {
-                            "DejaVu Sans, Noto Sans, sans-serif"
+                            "Noto Sans, DejaVu Sans, sans-serif"
                         },
                     )
                     .set("font-size", size)
