@@ -3,7 +3,8 @@
 //! The free area is the common fill of these layers, minus everything a via
 //! should not touch. Vias are then added one by one at the free place which
 //! is farthest from the next connection, until every place is within reach.
-//! This spreads them evenly and needs no grid.
+//! This spreads them evenly and needs no grid. Last, the islands of these
+//! pours get a via each, which the fill would drop without a connection.
 
 use clipper::PolyFillType::{EvenOdd, NonZero};
 use clipper::{IntPoint, JoinType};
@@ -19,12 +20,15 @@ use serde::Serialize;
 use crate::commands::{AddVia, NetRef, net_name, resolve_board};
 use crate::{Error, ProjectEditor, Result};
 
+mod islands;
+
 type Paths = Vec<clipper::Path>;
 
 /// Distance to mask openings and print, for a closed ring of mask.
 const MASK_MARGIN: Length = Length::new(100_000);
 /// Most places looked at.
 const MAX_PLACES: i64 = 60_000;
+const ISLAND_ROUNDS: usize = 4;
 
 /// Stitching vias for the pours of one net.
 #[derive(Debug, Clone)]
@@ -38,6 +42,8 @@ pub struct PlannedStitching {
     pub area: Option<(Point, Point)>,
     /// Also use the courtyards of parts.
     pub under_parts: bool,
+    /// Also join islands of the pours from this area on, in mm².
+    pub islands: Option<f64>,
     pub limit: usize,
 }
 
@@ -51,9 +57,20 @@ pub struct Stitching {
     /// Farthest free place from a connection before and after.
     pub distance_before_mm: Option<f64>,
     pub distance_after_mm: f64,
+    /// Islands which the fill had dropped and which have a via now, and those
+    /// without a place for one.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub islands: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub islands_left: usize,
     /// The limit stopped it before every place was within reach.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 fn grow(mut paths: Paths, by: Length) -> Result<Paths> {
@@ -175,18 +192,50 @@ impl PlannedStitching {
             }
         }
         let round = |v: f64| (v * 1000.).round() / 1000.;
+        let hole = (*via.drill_diameter, *via.size);
         for at in &positions {
             sandbox.execute(AddVia {
                 position: Point::new(Length::from_mm(at.0)?, Length::from_mm(at.1)?),
                 ..template.clone()
             })?;
         }
+        let mut islands = Vec::new();
+        let mut islands_left = 0;
+        // An island can only be joined once the pour below it is.
+        for _ in 0..ISLAND_ROUNDS {
+            let Some(least) = self.islands.filter(|_| !limited) else {
+                break;
+            };
+            let joined = islands.len();
+            islands_left = 0;
+            for place in self.island_places(sandbox, board, &layers, hole, least)? {
+                match place {
+                    Some(position) if positions.len() + islands.len() < self.limit => {
+                        sandbox.execute(AddVia {
+                            position,
+                            ..template.clone()
+                        })?;
+                        islands.push(position.to_mm());
+                    }
+                    place => {
+                        limited |= place.is_some();
+                        islands_left += 1;
+                    }
+                }
+            }
+            if islands_left == 0 || islands.len() == joined {
+                break;
+            }
+        }
+        positions.extend(&islands);
         Ok(Stitching {
             net: name,
             layers,
             vias: positions.len(),
             distance_before_mm: before.filter(|d| d.is_finite()).map(round),
             distance_after_mm: farthest(&places).map_or(0., |(_, d)| round(d)),
+            islands: islands.len(),
+            islands_left,
             positions_mm: positions,
             limited,
         })
@@ -203,7 +252,6 @@ impl PlannedStitching {
     ) -> Result<Paths> {
         let tolerance = BoardPhysicalGeometry::arc_tolerance();
         let radius = Length::new(size.to_nm() / 2);
-        let hole = Length::new(drill.to_nm() / 2);
         let mut free: Option<Paths> = None;
         for layer in layers {
             let mut fill = Paths::new();
@@ -225,26 +273,8 @@ impl PlannedStitching {
             });
         }
         let mut free = free.unwrap_or_default();
-        let data = BoardPhysicalGeometry::from_project(project, board, None)?;
         let settings = &board.settings().drc_settings;
-        let mut blocked = Paths::new();
-        for side in [BoardSide::Top, BoardSide::Bottom] {
-            let surface = data.surface(side);
-            let mut openings = ch::paths_to_clipper(&surface.body, tolerance);
-            let mask = ch::paths_to_clipper(&surface.solder_resist, tolerance);
-            ch::subtract(&mut openings, &mask, EvenOdd, EvenOdd)?;
-            blocked.extend(grow(openings, radius + MASK_MARGIN)?);
-            let mut print = ch::paths_to_clipper(&surface.silkscreen, tolerance);
-            ch::unite(&mut print, EvenOdd)?;
-            blocked.extend(grow(print, radius + MASK_MARGIN)?);
-        }
-        for other in &data.holes {
-            // Between the drills, and from the via copper to a bare hole.
-            let distance = (hole + *settings.min_drill_drill_clearance())
-                .max(radius + *settings.min_copper_npth_clearance());
-            let outline = other.path.to_outline_strokes(other.diameter);
-            blocked.extend(grow(ch::paths_to_clipper(&outline, tolerance), distance)?);
-        }
+        let mut blocked = openings_and_holes(project, board, drill, size)?;
         // Copper on layers without this pour, such as inner signals.
         for segment in board.net_segments().values() {
             for trace in segment.traces().values() {
@@ -313,6 +343,39 @@ impl PlannedStitching {
         }
         out
     }
+}
+
+/// Where a via would touch an opening in the mask, print or another hole.
+fn openings_and_holes(
+    project: &Project,
+    board: &Board,
+    drill: Length,
+    size: Length,
+) -> Result<Paths> {
+    let tolerance = BoardPhysicalGeometry::arc_tolerance();
+    let radius = Length::new(size.to_nm() / 2);
+    let hole = Length::new(drill.to_nm() / 2);
+    let data = BoardPhysicalGeometry::from_project(project, board, None)?;
+    let settings = &board.settings().drc_settings;
+    let mut blocked = Paths::new();
+    for side in [BoardSide::Top, BoardSide::Bottom] {
+        let surface = data.surface(side);
+        let mut openings = ch::paths_to_clipper(&surface.body, tolerance);
+        let mask = ch::paths_to_clipper(&surface.solder_resist, tolerance);
+        ch::subtract(&mut openings, &mask, EvenOdd, EvenOdd)?;
+        blocked.extend(grow(openings, radius + MASK_MARGIN)?);
+        let mut print = ch::paths_to_clipper(&surface.silkscreen, tolerance);
+        ch::unite(&mut print, EvenOdd)?;
+        blocked.extend(grow(print, radius + MASK_MARGIN)?);
+    }
+    for other in &data.holes {
+        // Between the drills, and from the via copper to a bare hole.
+        let distance = (hole + *settings.min_drill_drill_clearance())
+            .max(radius + *settings.min_copper_npth_clearance());
+        let outline = other.path.to_outline_strokes(other.diameter);
+        blocked.extend(grow(ch::paths_to_clipper(&outline, tolerance), distance)?);
+    }
+    Ok(blocked)
 }
 
 /// The areas of all parts. A footprint without courtyard counts with the

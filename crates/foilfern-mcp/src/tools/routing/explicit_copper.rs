@@ -89,6 +89,10 @@ pub struct StitchingArg {
     /// and other holes are always avoided.
     #[serde(default)]
     pub under_parts: bool,
+    /// Pieces of a pour without a connection, which the fill drops, get a via
+    /// from this area in mm² on, if another layer has the net there (default
+    /// 2, 0 for none).
+    pub min_island_mm2: Option<f64>,
     /// Most vias to add (default 100, at most 400).
     pub max_vias: Option<usize>,
 }
@@ -105,6 +109,10 @@ impl StitchingArg {
         if !(0.5..=100.0).contains(&reach) {
             return Err(ToolError::invalid("reach_mm must be 0.5-100."));
         }
+        let least = self.min_island_mm2.unwrap_or(2.0);
+        if !(0.0..=1e6).contains(&least) {
+            return Err(ToolError::invalid("min_island_mm2 must be 0 or more."));
+        }
         Ok(PlannedStitching {
             net: resolve::net(project, &self.net)?.0,
             reach: board_edit::positive(reach, "reach_mm")?,
@@ -112,6 +120,7 @@ impl StitchingArg {
             size: dimension(self.size, "size")?,
             area: self.region.map(SchematicRegion::points).transpose()?,
             under_parts: self.under_parts,
+            islands: (least > 0.0).then_some(least),
             limit,
         })
     }

@@ -298,7 +298,8 @@ all pads. `no_place` names the others.
 To join ground pours all over the board, call `routing_copper_prepare` with
 `{"stitching":[{"net":"GND"}]}` after routing. It spreads vias evenly over the
 copper all pours share. `reach_mm` sets how far a free place may be from the
-next connection.
+next connection. Islands of the pours, which the fill would drop, get a via as
+well.
 
 Leave unused islands discarded. Use a stitch when the recovered copper
 serves a specific connection or return path. Inspect both layers around a

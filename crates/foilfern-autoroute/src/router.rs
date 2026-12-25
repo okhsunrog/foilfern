@@ -43,7 +43,7 @@ pub(crate) mod reference;
 pub(crate) mod regions;
 mod sketches;
 pub use local_via::{
-    LocalViaBridge, LocalViaSite, choose_escape_vias, find_escape_vias, find_local_via,
+    LocalViaBridge, LocalViaSite, ViaPlaces, choose_escape_vias, find_escape_vias, find_local_via,
     find_spaced_escape_vias,
 };
 

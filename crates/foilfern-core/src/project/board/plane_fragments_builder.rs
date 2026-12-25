@@ -511,18 +511,29 @@ impl PlaneJob {
         Ok(diagnostics)
     }
 
-    /// Rebuilds the selected layer and extracts all connected fills of the net.
-    pub fn reference_fragments(
+    /// Rebuilds the selected layer and tells what becomes of each fill of the
+    /// net on it.
+    pub fn net_fragments(
         mut self,
         layer: Layer,
         net: NetSignalId,
-    ) -> BoardExportResult<Vec<Path>> {
+    ) -> BoardExportResult<Vec<PlaneFragmentDiagnostic>> {
         self.layers.retain(|candidate| *candidate == layer);
         let (result, diagnostics) = self.run_inner(&AtomicBool::new(false), &|plane| {
             plane.layer == layer && plane.net == Some(net)
         });
         result.check()?;
-        Ok(diagnostics
+        Ok(diagnostics)
+    }
+
+    /// Rebuilds the selected layer and extracts all connected fills of the net.
+    pub fn reference_fragments(
+        self,
+        layer: Layer,
+        net: NetSignalId,
+    ) -> BoardExportResult<Vec<Path>> {
+        let fragments = self.net_fragments(layer, net)?;
+        Ok(fragments
             .into_iter()
             .filter(|fragment| fragment.status == PlaneFragmentStatus::Connected)
             .map(|fragment| fragment.outline)

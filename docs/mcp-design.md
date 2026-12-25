@@ -2497,6 +2497,12 @@ courtyards unless `under_parts` is set, and always mask openings, print and
 holes. `drill` and `size` replace the automatic via of the board, `region`
 limits the area and `max_vias` the number (default 100, at most 400).
 
+Since API 102 the islands of these pours get a via each as well, the pieces
+without a connection which the fill drops. The place has to lie above or below
+a connected pour of the net and clear of all foreign copper. Places outside of
+courtyards come first. `min_island_mm2` is the least area (default 2, 0 for
+none). `islands` counts them, and `islands_left` those without a place.
+
 `copper.stitching` reports layers, `vias`, `positions_mm` and the largest
 distance before and after. `limited:true` means that `max_vias` stopped it.
 The candidate gets the usual DRC and connectivity checks. Use

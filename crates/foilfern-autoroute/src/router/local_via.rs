@@ -110,6 +110,28 @@ pub fn choose_escape_vias(
     pads.iter().enumerate().map(choose).collect()
 }
 
+/// Tells where a via of a net is clear of foreign copper, holes and the
+/// board edge on all layers.
+pub struct ViaPlaces<'p> {
+    router: Router<'p>,
+    net: u32,
+}
+
+impl<'p> ViaPlaces<'p> {
+    pub fn new(problem: &'p RoutingProblem, net: NetId) -> Result<Self> {
+        let router = Router::new(problem)?;
+        let net = router.nets.binary_search(&net);
+        let net = net.map_err(|_| Error::InvalidLocalVia)? as u32;
+        Ok(Self { router, net })
+    }
+
+    pub fn is_clear(&self, place: Point) -> bool {
+        let radius = self.router.rules.via_radius.ceil() as i64;
+        let place = place.into();
+        self.router.within_region(place, radius) && self.router.local_via_clear(place, self.net)
+    }
+}
+
 impl Router<'_> {
     /// Goes through the sites with a clear via and straight lead, by the
     /// length of the lead, until `take` keeps one.

@@ -91,6 +91,44 @@ fn stitching_spreads_vias_over_the_common_pour_as_one_step() {
     }
 }
 
+/// The fill drops the pour on the bottom, which nothing joins, and the piece
+/// of the one on top behind a trace. The first via joins the bottom, and only
+/// then there is something to join the piece with.
+#[test]
+fn stitching_joins_the_islands_which_the_fill_drops() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let plan = |stitching: Value| {
+        let pour = |layer: &str| json!({"net":"B","layer":layer});
+        json!({
+            "planes":[pour("top"),pour("bottom")],
+            "traces":[{"from":{"x":22,"y":0.6},"to":{"x":22,"y":19.4},
+                "layer":"top","width":0.5,"net":"A"}],
+            "stitching":[stitching]
+        })
+    };
+    let without = copper(&mut session, plan(json!({"net":"B","min_island_mm2":0})));
+    let report = &without["copper"]["stitching"][0];
+    assert_eq!(report["vias"], 0, "{report}");
+    assert!(report.get("islands").is_none(), "{report}");
+    let with = copper(&mut session, plan(json!({"net":"B"})));
+    let report = &with["copper"]["stitching"][0];
+    assert_eq!(report["islands"], 2, "{report}");
+    assert_eq!(report["vias"], 2, "{report}");
+    assert!(report.get("islands_left").is_none(), "{report}");
+    let positions = report["positions_mm"].as_array().unwrap();
+    assert!(positions[0][0].as_f64().unwrap() < 22.);
+    assert!(positions[1][0].as_f64().unwrap() > 22.);
+    assert_eq!(with["validation"]["new_copper_error_count"], 0, "{with}");
+    // With a limit of one via the second island stays.
+    let limited = copper(&mut session, plan(json!({"net":"B","max_vias":1})));
+    let report = &limited["copper"]["stitching"][0];
+    assert_eq!(
+        (&report["islands"], &report["islands_left"]),
+        (&json!(1), &json!(1))
+    );
+}
+
 /// A pour of B on the bottom and the nets A and C still to be routed.
 pub(crate) fn session_with_a_pour(dir: &Path) -> Session {
     let mut session = board_session(dir);
