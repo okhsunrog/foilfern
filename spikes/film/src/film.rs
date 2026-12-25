@@ -116,6 +116,11 @@ impl Cards {
         self.out.at(t) * (1. - self.back.map_or(0., |b| b.at(t)))
     }
 
+    /// When they lie still. The camera then decides what is above.
+    pub fn settled(&self) -> f32 {
+        self.out.end()
+    }
+
     /// How much of the label `i` is there, 0 to 1.
     pub fn label(&self, i: usize, t: f32) -> f32 {
         let come = part(t, self.out.end() - 0.2 + 0.2 * i as f32, 0.35);
@@ -762,7 +767,17 @@ impl Film {
                 };
                 let pages = pages.iter().map(|p| self.page(p, &shown, count));
                 let pages = pages.collect::<Result<_>>()?;
-                self.books.push(Book { span, pages });
+                // Titles stand below the board and not on it.
+                let titled = self.script.scenes.iter().any(|s| {
+                    matches!(&s.action, Action::Title(t) if t.place == Place::Bottom)
+                        && s.start < span.end()
+                        && s.end() > span.start
+                });
+                self.books.push(Book {
+                    span,
+                    pages,
+                    titled,
+                });
             }
             Action::End { lines } => {
                 for line in lines {
@@ -797,6 +812,11 @@ impl Film {
             let label = page.label.clone();
             let label = label.unwrap_or_else(|| format!("Layer {}", layer + 1));
             legend.push((plates::hex(shade), label));
+        } else if let Some(label) = &page.label {
+            legend.push((
+                plates::hex(own.unwrap_or_else(|| plates::color(0))),
+                label.clone(),
+            ));
         } else {
             let board = self.state(state);
             let used: BTreeSet<_> = board.traces.iter().map(|t| board.layer(t)).collect();
@@ -824,6 +844,7 @@ impl Film {
             layer,
             color: own,
             nets,
+            across: page.width,
             legend,
         })
     }

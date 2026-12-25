@@ -35,6 +35,8 @@ const SLOWEST: f32 = 2.4;
 /// Texts stand above the board.
 const ABOVE: f32 = 0.18;
 const BELOW: f32 = 0.03;
+/// The same with a title there.
+const TITLED: f32 = 0.2;
 const SIDE: f32 = 0.03;
 
 /// A layer, or all of them without their filled areas.
@@ -47,12 +49,16 @@ pub struct Page {
     /// Nets with a color of their own.
     pub nets: Vec<Tint>,
     pub legend: Vec<(String, String)>,
+    /// Width of the picture in millimeters. Default: the board fills it.
+    pub across: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Book {
     pub span: Span,
     pub pages: Vec<Page>,
+    /// Whether a title stands below the board.
+    pub titled: bool,
 }
 
 pub fn color(layer: usize) -> [u8; 3] {
@@ -92,20 +98,27 @@ impl Book {
 }
 
 /// Where the board lies in the picture. One which is taller than wide is
-/// turned in a wide picture, so that it fills it.
-pub fn place(outline: &[Vec2], size: (u32, u32)) -> (Transform, f32) {
+/// turned in a wide picture, so that it fills it. With `across` the picture
+/// is that many millimeters wide instead. `below` is the share of the height
+/// which stays free there.
+pub fn place(
+    outline: &[Vec2],
+    size: (u32, u32),
+    below: f32,
+    across: Option<f32>,
+) -> (Transform, f32) {
     let (low, high) = bounds(outline.iter().copied()).unwrap_or_default();
     let (middle, board) = ((low + high) / 2., (high - low).max(Vec2::ONE));
     let (width, height) = (size.0 as f32, size.1 as f32);
-    let room = Vec2::new(width * (1. - 2. * SIDE), height * (1. - ABOVE - BELOW));
+    let room = Vec2::new(width * (1. - 2. * SIDE), height * (1. - ABOVE - below));
     let turned = (board.y > board.x) == (width > height) && board.x != board.y;
     let shape = if turned {
         Vec2::new(board.y, board.x)
     } else {
         board
     };
-    let scale = (room / shape).min_element();
-    let at = Vec2::new(width / 2., height * (ABOVE + (1. - ABOVE - BELOW) / 2.));
+    let scale = across.map_or_else(|| (room / shape).min_element(), |across| width / across);
+    let at = Vec2::new(width / 2., height * (ABOVE + (1. - ABOVE - below) / 2.));
     let place = Transform::from_translate(-middle.x, -middle.y);
     // Pixels count downward. Neither way is a mirror image.
     let place = if turned {
@@ -176,8 +189,14 @@ impl Pen {
 }
 
 impl Drawing {
-    fn new(page: &Page, state: &State, before: Option<&State>, size: (u32, u32)) -> Result<Self> {
-        let (place, scale) = self::place(&state.outline, size);
+    fn new(
+        page: &Page,
+        state: &State,
+        before: Option<&State>,
+        size: (u32, u32),
+        below: f32,
+    ) -> Result<Self> {
+        let (place, scale) = self::place(&state.outline, size, below, page.across);
         let pen = Pen { place, scale };
         let clear = || Pixmap::new(size.0, size.1).context("size");
         let mut ground = clear()?;
@@ -251,7 +270,9 @@ impl Plates {
             // Only the same look at another state shows what is new.
             let before = before.filter(|b| b.layer == page.layer);
             let before = before.map(|b| &states[&b.state]);
-            drawings.push(Drawing::new(page, &states[&page.state], before, size)?);
+            let below = if book.titled { TITLED } else { BELOW };
+            let state = &states[&page.state];
+            drawings.push(Drawing::new(page, state, before, size, below)?);
         }
         Ok(Self {
             book: book.clone(),
@@ -326,7 +347,9 @@ mod tests {
         };
         let size = (1920, 1080);
         for (board, turned) in [((60., 100.), true), ((120., 100.), false)] {
-            let (place, scale) = place(&outline(board.0, board.1), size);
+            let (_, fixed) = place(&outline(board.0, board.1), size, BELOW, Some(192.));
+            assert_eq!(fixed, 10.);
+            let (place, scale) = place(&outline(board.0, board.1), size, BELOW, None);
             let at = |x, y| {
                 let mut p = Point::from_xy(x, y);
                 place.map_point(&mut p);
@@ -354,6 +377,7 @@ mod tests {
             color: None,
             nets: Vec::new(),
             legend: Vec::new(),
+            across: None,
         };
         let book = Book {
             span: Span {
@@ -361,6 +385,7 @@ mod tests {
                 time: 8.,
             },
             pages: vec![page(0), page(1)],
+            titled: false,
         };
         assert_eq!(book.at(10.5), (0, 0.5));
         assert_eq!(book.at(15.), (1, 1.));

@@ -174,7 +174,8 @@ and the board fills the picture. One which is taller than wide is turned:
 
 Without `pages` each copper layer has one. The pages share the time, 3 to 4 s
 each are enough. The traces draw themselves in the first half of it. A page
-also takes a `state`, a `color` and `nets` like those of `xray`. Without
+also takes a `state`, a `color` and `nets` like those of `xray`, and a `width`
+in millimeters for the whole picture, to compare boards at one scale. Without
 `layer` all traces lie over each other, each layer in its color. Pages of the
 same layer with one `state` after the other draw only what is new, so they show
 how the routing came to be.
@@ -188,6 +189,8 @@ how the routing came to be.
 - `lift` (mm), `opacity` and `glow` of the layers `parts`, `silk.top`,
   `mask.top`, `copper.top`, `body`, `copper.bottom`, `mask.bottom` and
   `silk.bottom`, e.g. `parts.lift` or `copper.bottom.glow`;
+- `pads.shade` (1 is gold, 0 is dull) and `parts.opacity` (0.1 is a ghost), so
+  that growing traces stand out;
 - `vias.opacity`, `table.opacity`, `log.opacity`, `counters.opacity`;
 - `explode`, `board.flip`, `board.tilt`, `board.turn` (degrees), `board.lift`;
 - `camera.yaw`, `camera.pitch`, `camera.zoom`, `camera.x`, `camera.y`,

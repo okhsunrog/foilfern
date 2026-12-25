@@ -390,6 +390,8 @@ pub struct LayerPage {
     /// Nets with a color of their own.
     #[serde(default)]
     pub nets: Vec<Marked>,
+    /// Width of the picture in millimeters, to compare boards at one scale.
+    pub width: Option<f32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

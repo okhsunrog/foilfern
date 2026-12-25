@@ -1,12 +1,14 @@
 //! Draws the film at one moment onto the stage.
 
+use std::f32::consts::FRAC_PI_2;
+
 use anyhow::Result;
 use bevy::math::{Quat, Vec2, Vec3};
 use bevy::prelude::Transform;
 use foilfern_render3d::SurfaceRole;
 
 use crate::board::{Trace, Via, bounds};
-use crate::film::{Film, Flight, LANDING};
+use crate::film::{Cards, Film, Flight, LANDING};
 use crate::growth::{Growth, Pierce};
 use crate::overlay::{Layout, Moment, Overlay, Shown};
 use crate::plates::Plates;
@@ -19,6 +21,8 @@ use crate::xray::{self, Xray};
 
 const COPPER: Look = Look::metal([0.90, 0.58, 0.30, 1.]);
 const GOLD: Look = Look::metal([0.96, 0.78, 0.44, 1.]);
+/// Pads which leave the picture to the traces.
+const DULL: Look = Look::flat([0.36, 0.33, 0.27, 1.]);
 /// Drawing colors of the two sides, until the pour turns them into copper.
 const SIDES: [Look; 2] = [
     Look::flat([0.92, 0.40, 0.22, 1.]),
@@ -475,6 +479,14 @@ impl<'a> Painter<'a> {
         mix(COPPER, CARD_COPPER, smooth(apart))
     }
 
+    /// The direction on the board which is to the right in the picture, for
+    /// texts and lines beside the board. Quarters of a turn only.
+    fn right(&self, t: f32) -> Vec2 {
+        let yaw = self.film.tracks.get("camera.yaw", t);
+        let quarters = (yaw / 90.).round() * FRAC_PI_2;
+        Vec2::from_angle(quarters).round()
+    }
+
     /// Where the top of each copper layer is while they lie side by side,
     /// from above and row by row. Empty while the board is in one piece.
     fn cards(&self, t: f32) -> Vec<Vec3> {
@@ -488,12 +500,17 @@ impl<'a> Painter<'a> {
         let columns = (count as f32).sqrt().ceil() as usize;
         let rows = count.div_ceil(columns);
         let (low, high) = self.extent();
-        let step = high - low + CARD_GAP;
+        let settled = film.cards.as_ref().map_or(t, Cards::settled);
+        let right = self.right(settled);
+        let up = right.perp();
+        let size = high - low;
+        let across = right * (size.dot(right.abs()) + CARD_GAP.x);
+        let along = up * (size.dot(up.abs()) + CARD_GAP.y);
         let middle = |count: usize| (count - 1) as f32 / 2.;
         (0..count)
             .map(|i| {
                 let (column, row) = ((i % columns) as f32, (i / columns) as f32);
-                let place = Vec2::new(column - middle(columns), middle(rows) - row) * step;
+                let place = across * (column - middle(columns)) + along * (middle(rows) - row);
                 // One card after the other, from the top of the pile.
                 let late = 0.08 * i as f32;
                 let way = smooth(part(apart, late, 1. - 0.08 * (count - 1) as f32));
@@ -511,24 +528,39 @@ impl<'a> Painter<'a> {
         grown.fold(0., f32::max)
     }
 
+    /// The lower and the right edge of the board as seen in the picture, moved
+    /// outward: the middle, the way to a corner and the length.
+    fn rules(&self, t: f32, away: [f32; 2]) -> [(Vec2, Vec2, f32); 2] {
+        let (low, high) = self.extent();
+        let (size, middle) = (high - low, (low + high) / 2.);
+        let right = self.right(t);
+        let up = right.perp();
+        let (width, height) = (size.dot(right.abs()), size.dot(up.abs()));
+        [
+            (
+                middle - up * (height / 2. + away[0]),
+                right * width / 2.,
+                width,
+            ),
+            (
+                middle + right * (width / 2. + away[1]),
+                up * height / 2.,
+                height,
+            ),
+        ]
+    }
+
     /// Lines along two edges of the board which tell its size.
     fn measure(&self, stage: &mut Stage, t: f32, levels: &Levels) {
         let grown = self.measured(t);
         let mut lines = Triangles::default();
         if grown > 0. {
             const WIDTH: f32 = 0.16;
-            let (low, high) = self.extent();
             let z = levels.thickness;
-            let ends = [
-                [
-                    Vec2::new(low.x, low.y - RULE),
-                    Vec2::new(high.x, low.y - RULE),
-                ],
-                [
-                    Vec2::new(high.x + RULE, low.y),
-                    Vec2::new(high.x + RULE, high.y),
-                ],
-            ];
+            let ends = self.rules(t, [RULE, RULE]).map(|(middle, half, _)| {
+                // The line runs along the edge, from one corner to the other.
+                [middle - half, middle + half]
+            });
             for [a, b] in ends {
                 // From the middle outward, with a mark at each end.
                 let middle = (a + b) / 2.;
@@ -766,7 +798,8 @@ impl<'a> Painter<'a> {
             } else if shown > 0. {
                 pads.polygons(&now.sides[i].pads, z, up)?;
             }
-            let look = GOLD
+            let shade = film.tracks.get("pads.shade", t).clamp(0., 1.);
+            let look = mix(DULL, GOLD, shade)
                 .glowing(EMBER, film.tracks.glow(&layer, t))
                 .alpha(shown * film.tracks.opacity(&layer, t));
             stage.surface(&format!("pads {side}"), pads, look);
@@ -1146,25 +1179,21 @@ impl<'a> Painter<'a> {
         let grown = self.measured(t);
         let mut measures = Vec::new();
         if grown > 0. {
-            let (low, high) = self.extent();
-            let (size, middle) = (high - low, (low + high) / 2.);
             let z = self.levels(t).thickness;
-            for (length, x, y) in [
-                (size.x, middle.x, low.y - RULE_TEXT),
-                (size.y, high.x + RULE_TEXT + 1.4, middle.y),
-            ] {
+            for (at, _, length) in self.rules(t, [RULE_TEXT, RULE_TEXT + 5.]) {
                 // Whole millimeters as such, others with one digit.
                 let length = (length * 10.).round() / 10.;
-                let at = self.project(Vec3::new(x, y, z), t);
+                let at = self.project(at.extend(z), t);
                 measures.push((format!("{length} mm"), at, grown));
             }
         }
+        // Flat pictures lie over the board and what is written beside it.
+        let covered = film.books.iter().map(|b| b.strength(t)).fold(0., f32::max);
         if let Some(cards) = &film.cards {
-            let (low, high) = self.extent();
-            let below = Vec3::new((low.x + high.x) / 2., low.y - CARD_NAME, 0.);
+            let [(below, ..), _] = self.rules(cards.settled(), [CARD_NAME, 0.]);
             for (i, (label, card)) in cards.labels.iter().zip(self.cards(t)).enumerate() {
-                let at = self.project(below + card, t);
-                measures.push((label.clone(), at, cards.label(i, t)));
+                let at = self.project(below.extend(0.) + card, t);
+                measures.push((label.clone(), at, cards.label(i, t) * (1. - covered)));
             }
             measures.retain(|(_, _, opacity)| *opacity > 0.);
         }
