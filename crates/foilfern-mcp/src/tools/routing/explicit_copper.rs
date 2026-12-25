@@ -7,8 +7,8 @@ use foilfern_core::project::{BoardId, PadApertures, Project};
 use foilfern_core::types::MaskConfig;
 use foilfern_editor::commands::{AddVia, Autoroute, NetRef};
 use foilfern_editor::routing_service::{
-    CopperEndpoint, CopperPlan, LonePads, PlannedPadFanout, PlannedPlacement, PlannedPlane,
-    PlannedStitching, PlannedTrace, PlannedViasBeside, RoutingJob,
+    BundleLine, CopperEndpoint, CopperPlan, LonePads, PlannedBundle, PlannedPadFanout,
+    PlannedPlacement, PlannedPlane, PlannedStitching, PlannedTrace, PlannedViasBeside, RoutingJob,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -54,6 +54,10 @@ pub struct RoutingCopperArgs {
     /// Explicit same-layer paths, with optional corners in board mm.
     #[serde(default)]
     pub traces: Vec<PlannedTraceArg>,
+    /// Lines side by side along one exact way with given widths and gaps, e.g.
+    /// gate drives. Corners and the fans to the pins are worked out.
+    #[serde(default)]
+    pub bundles: Vec<BundleArg>,
     /// UUIDs of existing traces to replace in the same checked candidate.
     #[serde(default)]
     pub remove_traces: Vec<String>,
@@ -311,6 +315,42 @@ pub struct PlannedTraceArg {
     pub net: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BundleLineArg {
+    /// Pad name, via label or place at the start. Omit it to end the line
+    /// there with the bundle.
+    pub from: Option<PlannedEndpointArg>,
+    /// The same for the end of the way.
+    pub to: Option<PlannedEndpointArg>,
+    /// Width in mm.
+    pub width: f64,
+    /// Distance to the line before this one in mm, copper to copper, instead
+    /// of the one of the bundle.
+    pub gap: Option<f64>,
+    /// Net name or UUID; required without a pad or via at an end.
+    pub net: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BundleArg {
+    /// Corners of the middle of the bundle in board mm. The first and the last
+    /// part should lead straight away from the pins and leave as much length
+    /// as the fan is wide.
+    pub path: Vec<PointMm>,
+    pub layer: String,
+    /// Distance between neighbors in mm, copper to copper.
+    pub gap: f64,
+    /// Lines from left to right, seen along the way.
+    pub lines: Vec<BundleLineArg>,
+    /// Largest width in mm from the pins at the start to where the lines join
+    /// the bundle, for pins closer together than the lines.
+    pub from_width: Option<f64>,
+    /// The same for the pins at the end.
+    pub to_width: Option<f64>,
+}
+
 pub fn prepare_copper_job(session: &Session, args: RoutingCopperArgs) -> ToolResult<RoutingJob> {
     let open = session.project()?;
     let project = open.project();
@@ -328,6 +368,7 @@ pub fn prepare_copper_job(session: &Session, args: RoutingCopperArgs) -> ToolRes
         && plan.pad_apertures.is_empty()
         && plan.pad_fanouts.is_empty()
         && plan.vias_beside.is_empty()
+        && plan.bundles.is_empty()
         && plan.traces.is_empty()
         && plan.remove_vias.is_empty()
         && plan.remove_traces.is_empty()
@@ -369,6 +410,11 @@ impl RoutingCopperArgs {
                 .map(|g| g.pads.len() * (2 + usize::from(g.exit.is_some())))
                 .sum::<usize>()
             + args.vias_beside.iter().map(|v| v.pads.len()).sum::<usize>()
+            + args
+                .bundles
+                .iter()
+                .map(|b| b.lines.len() * (b.path.len() + 2))
+                .sum::<usize>()
             + args.traces.len()
             + args.remove_traces.len()
             + args.remove_vias.len()
@@ -540,6 +586,41 @@ impl RoutingCopperArgs {
                 board_edit::endpoint(project, board, &arg).map(CopperEndpoint::Existing)
             }
         };
+        let mut bundles = Vec::with_capacity(args.bundles.len());
+        for bundle in args.bundles {
+            if bundle.path.len() < 2 || bundle.lines.is_empty() {
+                return Err(ToolError::invalid(
+                    "A bundle needs a path of two or more points and at least one line.",
+                ));
+            }
+            let points = bundle.path.into_iter().map(PointMm::to_point);
+            let lines = bundle.lines.into_iter().map(|line| {
+                let end = |limit: Option<f64>, name| {
+                    let width = limit.map_or(line.width, |limit| limit.min(line.width));
+                    board_edit::positive(width, name)
+                };
+                Ok(BundleLine {
+                    ends: [
+                        end(bundle.from_width, "from_width")?,
+                        end(bundle.to_width, "to_width")?,
+                    ],
+                    width: board_edit::positive(line.width, "width")?,
+                    from: line.from.map(endpoint).transpose()?,
+                    to: line.to.map(endpoint).transpose()?,
+                    net: line.net.as_deref().map(net).transpose()?,
+                    gap: line
+                        .gap
+                        .map(|gap| board_edit::unsigned(gap, "gap"))
+                        .transpose()?,
+                })
+            });
+            bundles.push(PlannedBundle {
+                layer: board_edit::copper_layer(&bundle.layer)?,
+                path: points.collect::<ToolResult<_>>()?,
+                gap: board_edit::unsigned(bundle.gap, "gap")?,
+                lines: lines.collect::<ToolResult<_>>()?,
+            });
+        }
         let traces = args
             .traces
             .into_iter()
@@ -586,6 +667,7 @@ impl RoutingCopperArgs {
                 planes,
                 pad_apertures,
                 pad_fanouts,
+                bundles,
                 vias_beside: args
                     .vias_beside
                     .into_iter()

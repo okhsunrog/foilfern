@@ -129,6 +129,53 @@ fn stitching_joins_the_islands_which_the_fill_drops() {
     );
 }
 
+/// A and B from the pads of R1 to those of R2, around a corner in between.
+#[test]
+fn a_bundle_keeps_its_gap_from_pin_to_pin() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = board_session(temp.path());
+    let bundle = |path: Value| {
+        json!({"bundles":[{"layer":"top","gap":0.3,"path":path,"lines":[
+            {"from":"R1.2","to":"R2.2","width":0.6},
+            {"from":"R1.1","to":"R2.1","width":0.3}
+        ]}]})
+    };
+    let at = |x: f64, y: f64| json!({"x":x,"y":y});
+    let way = json!([at(8., 9.), at(9., 9.), at(10., 10.), at(12., 10.)]);
+    let candidate = copper(&mut session, bundle(way));
+    assert_eq!(candidate["validation"]["acceptable"], true, "{candidate:#}");
+    assert_eq!(candidate["validation"]["after"]["unrouted"], 0);
+    let lines = candidate["copper"]["bundles"][0].as_array().unwrap();
+    let points = |line: &Value| -> Vec<[f64; 2]> {
+        let points = line["points_mm"].as_array().unwrap().iter();
+        points
+            .map(|p| [0, 1].map(|i| p[i].as_f64().unwrap()))
+            .collect()
+    };
+    let (b, a) = (points(&lines[0]), points(&lines[1]));
+    // From middle to middle 0.75 mm, on the straight parts and the slope.
+    let slope = |line: &[[f64; 2]]| {
+        let slant = |w: &&[[f64; 2]]| (w[1][1] - w[0][1] - (w[1][0] - w[0][0])).abs() < 0.01;
+        let part = line
+            .windows(2)
+            .filter(slant)
+            .max_by(|v, w| (v[1][0] - v[0][0]).total_cmp(&(w[1][0] - w[0][0])));
+        part.map(|w| w[0][1] - w[0][0]).unwrap()
+    };
+    let apart = (slope(&b) - slope(&a)) / std::f64::consts::SQRT_2;
+    assert!((apart - 0.75).abs() < 0.01, "{apart}: {b:?} {a:?}");
+    apply(&mut session, &candidate);
+
+    let refused = |path: Value| {
+        let job = routing::prepare_copper_job(&session, args(bundle(path)));
+        job.and_then(routing::run_job).unwrap_err().message
+    };
+    let short = refused(json!([at(5.5, 10.), at(14.5, 10.)]));
+    assert!(short.contains("mm more between its pin"), "{short}");
+    let back = refused(json!([at(8., 9.), at(12., 9.), at(9., 10.)]));
+    assert!(back.contains("turns by more than 90°"), "{back}");
+}
+
 /// Two short traces end in the middle of a long one, given by coordinates.
 #[test]
 fn a_trace_which_ends_on_another_one_is_joined_with_it() {

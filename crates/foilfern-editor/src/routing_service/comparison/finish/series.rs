@@ -308,6 +308,7 @@ impl Layout<'_> {
             planes: vec![],
             pad_apertures: BTreeMap::new(),
             pad_fanouts: vec![],
+            bundles: vec![],
             vias_beside: vec![],
             vias: vec![via],
             traces,

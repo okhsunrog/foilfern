@@ -2318,6 +2318,31 @@ it measures all nets with a pour in one call and lists the narrowest first in
 as a trace of twice its drill. Widths above 20 mm are reported as 20 mm. The
 result is a width. It does not calculate current, voltage drop or heat.
 
+#### Lines side by side along an exact way
+
+`bundles` in `routing_copper_prepare` (API 102) draws lines without a search:
+
+```json
+{"bundles": [{"layer": "top", "gap": 0.2, "from_width": 0.22,
+  "path": [{"x": 60.9, "y": 28}, {"x": 60.9, "y": 25.8},
+           {"x": 62.1, "y": 24.6}, {"x": 72, "y": 24.6}],
+  "lines": [{"from": "U1.17", "width": 0.45}, {"from": "U1.16", "width": 0.45},
+            {"from": "U1.15", "width": 0.25, "gap": 0.4}]}]}
+```
+
+`path` is the middle of the bundle, and the lines go from left to right as seen
+along it. Each has its own `width`, and `gap` is the distance from copper to
+copper, for the bundle or before a single line. The gaps stay the same around
+the corners, which may turn by up to 90°.
+
+`from` and `to` are pads, vias or places. A line leaves the bundle at 45° to the
+height of its pin, and neighbors do so one after the other, so the gap stays
+there as well. This needs as much length between the pins and the end of the
+path as the fan is wide, and a refusal names what is missing. `from_width` and
+`to_width` limit the width in the fan, for pins closer together than the lines.
+A line without `from` or `to` ends with the bundle. `copper.bundles` lists the
+corners of each line, so another request can go on from there.
+
 #### Route along a sketch
 
 `sketches` in the options of the builtin router takes rough ways. Each has up

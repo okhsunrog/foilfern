@@ -2,7 +2,9 @@
 
 mod apertures;
 mod beside;
+mod bundle;
 pub use beside::{LonePads, PlannedViasBeside, ViasBeside};
+pub use bundle::{BundleLine, BundleWay, PlannedBundle};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -255,6 +257,8 @@ pub struct CopperPlan {
     pub pad_fanouts: Vec<PlannedPadFanout>,
     pub vias: Vec<AddVia>,
     pub traces: Vec<PlannedTrace>,
+    /// Lines side by side, drawn like the traces above.
+    pub bundles: Vec<PlannedBundle>,
     /// Places vias near pads, after the vias and traces above.
     pub vias_beside: Vec<PlannedViasBeside>,
     /// Joins the finished pours of these nets, after everything else.
@@ -264,6 +268,7 @@ pub struct CopperPlan {
 pub(super) struct StagedCopper {
     pub vias: Vec<Uuid>,
     pub trace_segments: usize,
+    pub bundles: Vec<Vec<BundleWay>>,
     pub vias_beside: Vec<ViasBeside>,
     pub planes: Vec<PlaneFill>,
     /// Still to be done, after all other copper.
@@ -358,6 +363,12 @@ impl CopperPlan {
                 &mut self.traces,
             )?;
         }
+        let mut bundles = Vec::with_capacity(self.bundles.len());
+        for bundle in self.bundles {
+            let project = sandbox.project();
+            let board = resolve_board(project, Some(self.board))?;
+            bundles.push(bundle.expand(project, board, &self.vias, &mut self.traces)?);
+        }
         let mut vias = Vec::with_capacity(self.vias.len());
         for mut via in self.vias {
             via.board = Some(self.board);
@@ -417,6 +428,7 @@ impl CopperPlan {
         Ok(StagedCopper {
             vias,
             trace_segments: segments,
+            bundles,
             vias_beside,
             planes,
             stitching: self.stitching,
@@ -492,6 +504,7 @@ pub(super) fn finish_copper(
             vias: added.vias.len()
                 + added.vias_beside.iter().map(|b| b.vias).sum::<usize>()
                 + stitched.iter().map(|s| s.vias).sum::<usize>(),
+            bundles: added.bundles,
             vias_beside: added.vias_beside,
             stitching: stitched,
             trace_segments: added.trace_segments,

@@ -381,6 +381,10 @@ vias:
 }]}
 ```
 
+If you know the way and the widths exactly, as for gate drives, use `bundles`
+of `routing_copper_prepare` instead: a `path` for the middle, a `gap` and a
+`width` for each line. It works out the corners and the fans to the pins.
+
 Route buses and lines whose way matters like this before the rest, apply them,
 and leave the remaining nets to the ordinary search. If the way is too narrow,
 a warning says how much room the lines need, how much there is, where, and

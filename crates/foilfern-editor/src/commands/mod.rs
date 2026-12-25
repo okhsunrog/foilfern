@@ -41,7 +41,9 @@ pub mod library;
 pub mod placement;
 pub mod project;
 mod resolve;
-pub(crate) use resolve::{board as resolve_board, net_name, required_net as resolve_net};
+pub(crate) use resolve::{
+    board as resolve_board, net_name, pad as resolve_pad, required_net as resolve_net,
+};
 pub mod schematic;
 pub mod schematic_anchor;
 pub mod schematic_block;
