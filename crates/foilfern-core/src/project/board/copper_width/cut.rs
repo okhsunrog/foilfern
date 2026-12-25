@@ -1,7 +1,10 @@
 //! The cheapest set of edges which separates two groups of nodes, found as
-//! the maximum flow between them (Dinic's algorithm).
+//! the maximum flow between them (shortest augmenting paths, Ahuja and
+//! Orlin). The pour of a supply takes hundreds of paths, so the distances
+//! are corrected where the flow has changed them and not measured anew.
 
-const UNSEEN: u32 = u32::MAX;
+/// The distance of a node without a way to a sink.
+const NEVER: u32 = u32::MAX;
 
 /// An edge which costs `capacity` to cut, in either direction.
 #[derive(Debug, Clone, Copy)]
@@ -29,11 +32,14 @@ pub(super) struct Network {
 struct Flow<'a> {
     net: &'a Network,
     through: Vec<i64>,
-    /// Steps from the sources, along edges which can take more.
-    level: Vec<u32>,
-    /// Arcs of a node before this one lead nowhere on this level graph.
+    /// At most the number of steps to the nearest sink, along edges which can
+    /// take more. A path goes down by one with each step.
+    distance: Vec<u32>,
+    /// Arcs of a node before this one lead to no nearer node.
     next: Vec<u32>,
     sink: &'a [bool],
+    /// How many distances were corrected since all were measured.
+    corrected: usize,
 }
 
 impl Network {
@@ -67,38 +73,33 @@ impl Network {
     }
 
     /// Cost of the cheapest cut between `from` and all nodes in `sink`, and
-    /// its edges. `None` if they touch or the cut costs `limit` or more. The
-    /// time depends on the copper around `from`, so give the smaller group
-    /// there.
+    /// its edges. `None` if they touch or the cut costs `limit` or more. Of
+    /// several cuts it is the one closest to `from`.
     pub fn cut(&self, from: &[u32], sink: &[bool], limit: u64) -> Option<(u64, Vec<Edge>)> {
+        if from.iter().any(|node| sink[*node as usize]) {
+            return None;
+        }
         let mut flow = Flow {
             net: self,
             through: vec![0; self.edges.len()],
-            level: vec![UNSEEN; sink.len()],
+            distance: Vec::new(),
             next: Vec::new(),
             sink,
+            corrected: 0,
         };
-        if from.iter().any(|node| flow.sink[*node as usize]) {
-            return None;
-        }
+        flow.measure();
         let mut total = 0;
-        while flow.spread(from) {
-            flow.next.clone_from(&self.first);
-            for &source in from {
-                while let Some(more) = flow.push(source) {
-                    total += more;
-                    if total >= limit {
-                        return None;
-                    }
-                }
+        for &source in from {
+            if !flow.fill(source, &mut total, limit) {
+                return None;
             }
         }
-        // What the last search could not reach lies behind the cut.
-        let near = |node: u32| flow.level[node as usize] != UNSEEN;
+        // What the sources cannot reach any more lies behind the cut.
+        let near = flow.reached(from);
         let cut = self
             .edges
             .iter()
-            .filter(|e| near(e.ends[0]) != near(e.ends[1]));
+            .filter(|e| near[e.ends[0] as usize] != near[e.ends[1] as usize]);
         Some((total, cut.copied().collect()))
     }
 
@@ -116,48 +117,62 @@ impl Flow<'_> {
         capacity - if arc.forward { through } else { -through }
     }
 
-    /// Finds the steps from the sources of all nodes which are not farther
-    /// than the next sink. False if there is none.
-    fn spread(&mut self, from: &[u32]) -> bool {
-        self.level.fill(UNSEEN);
-        let mut queue = from.to_vec();
-        for node in from {
-            self.level[*node as usize] = 0;
-        }
-        let mut end = UNSEEN;
+    /// Measures the distances of all nodes, starting at the sinks.
+    fn measure(&mut self) {
+        self.corrected = 0;
+        self.next.clone_from(&self.net.first);
+        self.distance.clear();
+        let start = |sink: &bool| if *sink { 0 } else { NEVER };
+        self.distance.extend(self.sink.iter().map(start));
+        let nodes = 0..self.sink.len() as u32;
+        let mut queue: Vec<u32> = nodes.filter(|node| self.sink[*node as usize]).collect();
         let mut done = 0;
         while let Some(&node) = queue.get(done) {
             done += 1;
-            let level = self.level[node as usize] + 1;
-            if level > end {
-                break;
-            }
             for &arc in self.net.arcs(node) {
+                // The flow would come from the other end.
+                let back = Arc {
+                    forward: !arc.forward,
+                    ..arc
+                };
                 let to = arc.to as usize;
-                if self.level[to] == UNSEEN && self.rest(arc) > 0 {
-                    self.level[to] = level;
-                    if self.sink[to] {
-                        end = level;
-                    } else {
-                        queue.push(arc.to);
-                    }
+                if self.distance[to] == NEVER && self.rest(back) > 0 {
+                    self.distance[to] = self.distance[node as usize] + 1;
+                    queue.push(arc.to);
                 }
             }
         }
-        end != UNSEEN
     }
 
-    /// Sends as much as one path from `source` to a sink takes.
-    fn push(&mut self, source: u32) -> Option<u64> {
+    /// Sends as much from `source` to the sinks as possible and adds it to
+    /// `total`. False once that is `limit` or more.
+    fn fill(&mut self, source: u32, total: &mut u64, limit: u64) -> bool {
         let mut path: Vec<(u32, Arc)> = Vec::new();
         let mut node = source;
-        while !self.sink[node as usize] {
+        while self.distance[source as usize] != NEVER {
+            if self.sink[node as usize] {
+                let least = path.iter().map(|(_, arc)| self.rest(*arc)).min();
+                let more = least.unwrap_or(0);
+                for (_, arc) in &path {
+                    self.through[arc.edge as usize] += if arc.forward { more } else { -more };
+                }
+                *total += more.unsigned_abs();
+                if *total >= limit {
+                    return false;
+                }
+                // The way up to the first full edge can be used again.
+                let full = path.iter().position(|(_, arc)| self.rest(*arc) == 0);
+                let full = full.unwrap_or(0);
+                node = path[full].0;
+                path.truncate(full);
+                continue;
+            }
             let here = node as usize;
-            let level = self.level[here];
             let mut found = None;
             while self.next[here] < self.net.first[here + 1] {
                 let arc = self.net.arcs[self.next[here] as usize];
-                if self.level[arc.to as usize] == level + 1 && self.rest(arc) > 0 {
+                let to = self.distance[arc.to as usize];
+                if to != NEVER && to + 1 == self.distance[here] && self.rest(arc) > 0 {
                     found = Some(arc);
                     break;
                 }
@@ -166,17 +181,43 @@ impl Flow<'_> {
             if let Some(arc) = found {
                 path.push((node, arc));
                 node = arc.to;
-            } else {
-                let (back, _) = path.pop()?;
+                continue;
+            }
+            // A dead end: the sinks are farther away than they were.
+            let open = self.net.arcs(node).iter();
+            let open = open.filter(|arc| self.rest(**arc) > 0);
+            let nearest = open.map(|arc| self.distance[arc.to as usize]).min();
+            self.distance[here] = nearest.map_or(NEVER, |d| d.saturating_add(1));
+            self.next[here] = self.net.first[here];
+            self.corrected += 1;
+            if self.corrected > self.sink.len() {
+                // Copper which is cut off would count up step by step.
+                self.measure();
+                path.clear();
+                node = source;
+            } else if let Some((back, _)) = path.pop() {
                 node = back;
-                self.next[node as usize] += 1;
             }
         }
-        let more = path.iter().map(|(_, arc)| self.rest(*arc)).min()?;
-        for (_, arc) in path {
-            self.through[arc.edge as usize] += if arc.forward { more } else { -more };
+        true
+    }
+
+    /// The nodes which the sources can still send something to.
+    fn reached(&self, from: &[u32]) -> Vec<bool> {
+        let mut near = vec![false; self.sink.len()];
+        let mut open = from.to_vec();
+        for node in from {
+            near[*node as usize] = true;
         }
-        Some(more.unsigned_abs())
+        while let Some(node) = open.pop() {
+            for &arc in self.net.arcs(node) {
+                if !near[arc.to as usize] && self.rest(arc) > 0 {
+                    near[arc.to as usize] = true;
+                    open.push(arc.to);
+                }
+            }
+        }
+        near
     }
 }
 

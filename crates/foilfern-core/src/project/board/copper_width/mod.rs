@@ -7,7 +7,9 @@
 //! copper which one had to cut, over all layers and parallel vias, to separate
 //! the parts. It is a width and no calculation of current or heat.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Mutex, PoisonError};
 
 use clipper::PolyFillType::{EvenOdd, NonZero};
 use rayon::prelude::*;
@@ -38,6 +40,12 @@ const FINE_CELLS: f64 = 50_000.;
 const NARROW: f64 = 8.;
 /// More parts of a net are not compared, the smallest are left out.
 const MAX_PARTS: usize = 16;
+
+/// The widths of the last nets by the key of their copper. A change of a
+/// board is measured before and after it, and again once it is applied, and
+/// most copper is the same each time.
+static KNOWN: Mutex<VecDeque<(u64, NetWidths)>> = Mutex::new(VecDeque::new());
+const KNOWN_NETS: usize = 64;
 
 /// The narrowest copper between two parts.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -195,6 +203,40 @@ impl Copper {
         Ok(own)
     }
 
+    /// Stands for all the widths depend on.
+    fn key(&self, net: NetSignalId) -> u64 {
+        let mut key = DefaultHasher::new();
+        net.hash(&mut key);
+        self.sheets.hash(&mut key);
+        self.pads.hash(&mut key);
+        for barrel in &self.barrels {
+            barrel.at.hash(&mut key);
+            key.write_u64(barrel.drill.to_bits());
+            key.write_u64(barrel.reach.to_bits());
+        }
+        let poured = self.parts.iter().filter(|(_, part)| part.poured);
+        poured.for_each(|(id, _)| id.hash(&mut key));
+        key.finish()
+    }
+
+    /// Widths between the largest parts on the pours.
+    fn pour_widths(&self, net: NetSignalId) -> Option<NetWidths> {
+        let mut parts = self.poured_parts();
+        parts.truncate(MAX_PARTS + 1);
+        let from = *parts.first()?;
+        let key = self.key(net);
+        let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = known().iter().find(|(old, _)| *old == key).cloned();
+        if let Some((_, widths)) = found {
+            return Some(widths);
+        }
+        let widths = self.widths(net, from, parts);
+        let mut known = known();
+        known.truncate(KNOWN_NETS - 1);
+        known.push_front((key, widths.clone()));
+        Some(widths)
+    }
+
     /// Parts on the pours, those with the largest pads first.
     fn poured_parts(&self) -> Vec<ComponentInstanceId> {
         let mut parts: Vec<_> = self.parts.iter().filter(|(_, p)| p.poured).collect();
@@ -274,13 +316,7 @@ impl Project {
             return Ok(Vec::new());
         }
         let data = self.copper_data(board)?;
-        let measure = |&net: &NetSignalId| {
-            let copper = self.net_copper(board, &data, net)?;
-            let mut parts = copper.poured_parts();
-            parts.truncate(MAX_PARTS + 1);
-            let from = parts.first().copied();
-            Ok(from.map(|from| copper.widths(net, from, parts)))
-        };
+        let measure = |&net: &NetSignalId| Ok(self.net_copper(board, &data, net)?.pour_widths(net));
         let nets: Vec<_> = nets.iter().collect();
         let found: BoardExportResult<Vec<_>> = nets.into_par_iter().map(measure).collect();
         Ok(found?.into_iter().flatten().collect())
