@@ -2288,6 +2288,26 @@ fn plane_diagnostic_distinguishes_discarded_and_kept_islands_without_editing() {
         assert_eq!(report["probe"]["status"], status);
         assert_eq!(report["totals"][status]["count"], 1);
         assert!(report["totals"][status]["area_mm2"].as_f64().unwrap() > 0.0);
+
+        // Without a plane all of them are looked at.
+        let all = |request: Value| {
+            let job = board_edit::prepare_plane_diagnostic(&session, args(request)).unwrap();
+            board_edit::run_plane_diagnostic(job).unwrap().result
+        };
+        let report = all(json!({"probe":{"x":10,"y":10}}));
+        let islands = report["islands"].as_array().unwrap();
+        assert_eq!(report["island_count"], islands.len());
+        for listed in [islands, report["probe"]["fragments"].as_array().unwrap()] {
+            let own = listed.iter().find(|island| island["plane"] == plane);
+            let own = own.unwrap_or_else(|| panic!("{report:#}"));
+            assert_eq!(
+                (&own["net"], &own["layer"]),
+                (&json!("A"), &json!("bot_cu"))
+            );
+            assert_eq!(own["status"], status);
+        }
+        let large = all(json!({"min_area_mm2":5000}));
+        assert_eq!(large["islands"], json!([]));
         assert_eq!(board_value(&session), before);
         assert_eq!(session.project().unwrap().project().revision(), revision);
     }

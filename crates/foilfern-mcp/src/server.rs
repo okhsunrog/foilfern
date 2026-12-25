@@ -1308,7 +1308,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Diagnose the actual fill of a copper plane on a read-only snapshot. Locate discarded islands by area and bounds, or probe a board point."
+        description = "Diagnose the actual fill of a copper plane on a read-only snapshot. Locate discarded islands by area and bounds, or probe a board point. Without a plane it lists the areas without a connection in all planes of the board."
     )]
     async fn plane_diagnose(
         &self,

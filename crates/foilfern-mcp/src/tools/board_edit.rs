@@ -4,12 +4,12 @@
 //! group each, see [`write`]), `specctra_import`, `planes_rebuild`
 //! (derived data only), `unrouted` and `specctra_export` (read).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use foilfern_core::fileio::{CleanFileNameOptions, FileNameCase, FilePath};
 use foilfern_core::geometry::Path;
 use foilfern_core::project::board::{
-    Board, BoardDevice, BoardItem, BoardStrokeTextData, PlaneFragmentDiagnostic,
+    Board, BoardDevice, BoardItem, BoardPlane, BoardStrokeTextData, PlaneFragmentDiagnostic,
     PlaneFragmentStatus, PlaneJob,
 };
 use foilfern_core::project::{BoardId, BoardMutation, Mutation, NetSignalId, PlaneId, Project};
@@ -1939,8 +1939,9 @@ pub fn planes_rebuild(session: &mut Session, args: BoardArgs) -> ToolResult<Tool
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlaneDiagnoseArgs {
-    /// UUID of a copper plane from board_get.
-    pub plane: String,
+    /// UUID of a copper plane from board_get. Omit it for the areas without a
+    /// connection in all planes of the board, the largest first.
+    pub plane: Option<String>,
     pub board: Option<String>,
     pub expected_revision: Option<u64>,
     /// Zero-based fragment offset. Discarded islands are listed first.
@@ -1950,16 +1951,27 @@ pub struct PlaneDiagnoseArgs {
     pub limit: Option<usize>,
     /// Also report which copper fragment contains this board point in mm.
     pub probe: Option<PointMm>,
+    /// Without `plane`, leave out smaller areas (default 2).
+    pub min_area_mm2: Option<f64>,
 }
 
 pub struct PlaneDiagnosticJob {
     job: PlaneJob,
-    plane: PlaneId,
+    /// One plane, or all with their descriptions and the least area.
+    planes: DiagnosedPlanes,
     metadata: Value,
     offset: usize,
     limit: usize,
     probe: Option<Point>,
 }
+
+enum DiagnosedPlanes {
+    One(PlaneId),
+    All(BTreeMap<PlaneId, Value>, f64),
+}
+
+/// Areas which the fill drops or leaves floating are of interest from here on.
+const ISLAND_MM2: f64 = 2.;
 
 pub(super) fn plane_fragment_status(kind: PlaneFragmentStatus) -> (usize, &'static str) {
     match kind {
@@ -1977,29 +1989,54 @@ pub fn prepare_plane_diagnostic(
     let project = session.project()?.project();
     super::write::check_revision(project, args.expected_revision)?;
     let (_, board, model) = resolve::board(project, args.board.as_deref())?;
-    let plane = PlaneId(resolve::required_uuid(&args.plane, "plane")?);
-    let model = model
-        .plane(plane)
-        .ok_or_else(|| ToolError::not_found("Plane was not found on this board."))?;
     let limit = args.limit.unwrap_or(16);
     if !(1..=64).contains(&limit) {
         return Err(ToolError::invalid("limit must be between 1 and 64."));
     }
-    let metadata = json!({
+    let mut metadata = json!({
         "project": project.uuid(),
         "base_revision": project.revision(),
         "board": board,
-        "plane": plane,
-        "layer": model.layer().id(),
-        "net": model.net().map(|net| resolve::net_name(project, net)),
-        "keep_islands": model.keep_islands(),
     });
+    let describe = |plane: &BoardPlane| {
+        json!({
+            "plane": plane.id(),
+            "layer": plane.layer().id(),
+            "net": plane.net().map(|net| resolve::net_name(project, net)),
+            "keep_islands": plane.keep_islands(),
+        })
+    };
+    let planes = match (&args.plane, args.min_area_mm2) {
+        (Some(_), Some(_)) => {
+            return Err(ToolError::invalid(
+                "min_area_mm2 is for all planes. Omit it or plane.",
+            ));
+        }
+        (Some(plane), None) => {
+            let plane = PlaneId(resolve::required_uuid(plane, "plane")?);
+            let model = model
+                .plane(plane)
+                .ok_or_else(|| ToolError::not_found("Plane was not found on this board."))?;
+            merge(&mut metadata, describe(model));
+            DiagnosedPlanes::One(plane)
+        }
+        (None, least) => {
+            let least = least.unwrap_or(ISLAND_MM2);
+            if !(least.is_finite() && least >= 0.) {
+                return Err(ToolError::invalid("min_area_mm2 must not be negative."));
+            }
+            metadata["min_area_mm2"] = json!(least);
+            let planes = model.planes().values();
+            let planes = planes.map(|plane| (plane.id(), describe(plane)));
+            DiagnosedPlanes::All(planes.collect(), least)
+        }
+    };
     let job = project
         .plane_job(board, None)?
-        .ok_or_else(|| ToolError::internal("The board has no planes to fill."))?;
+        .ok_or_else(|| ToolError::invalid("The board has no planes to fill."))?;
     Ok(PlaneDiagnosticJob {
         job,
-        plane,
+        planes,
         metadata,
         offset: args.offset,
         limit,
@@ -2007,15 +2044,94 @@ pub fn prepare_plane_diagnostic(
     })
 }
 
+/// Adds the fields of an object to another one.
+fn merge(object: &mut Value, fields: Value) {
+    if let (Value::Object(object), Value::Object(fields)) = (object, fields) {
+        object.extend(fields);
+    }
+}
+
+fn fragment_json(area: f64, fragment: &PlaneFragmentDiagnostic) -> Value {
+    let vertices = fragment.outline.vertices();
+    json!({
+        "status": plane_fragment_status(fragment.status).1,
+        "area_mm2": area,
+        "bounds": {
+            "min": {
+                "x": vertices.iter().map(|v| mm(v.pos.x)).reduce(f64::min),
+                "y": vertices.iter().map(|v| mm(v.pos.y)).reduce(f64::min),
+            },
+            "max": {
+                "x": vertices.iter().map(|v| mm(v.pos.x)).reduce(f64::max),
+                "y": vertices.iter().map(|v| mm(v.pos.y)).reduce(f64::max),
+            },
+        },
+    })
+}
+
+/// The areas of all planes which nothing connects, the largest first.
+fn islands_of_all(
+    mut metadata: Value,
+    planes: &BTreeMap<PlaneId, Value>,
+    fragments: Vec<PlaneFragmentDiagnostic>,
+    least: f64,
+    (offset, limit): (usize, usize),
+    probe: Option<Point>,
+) -> ToolResult<ToolOutput> {
+    let describe = |area: f64, fragment: &PlaneFragmentDiagnostic| {
+        let mut own = planes.get(&fragment.plane).cloned().unwrap_or_default();
+        merge(&mut own, fragment_json(area, fragment));
+        own
+    };
+    if let Some(point) = probe {
+        let hits = fragments.iter().filter(|fragment| fragment.contains(point));
+        let hits: Vec<_> = hits.map(|f| describe(f.area_mm2(), f)).collect();
+        metadata["probe"] = json!({"point": views::point(point), "fragments": hits});
+    }
+    let islands = fragments.iter().filter(|fragment| {
+        matches!(
+            fragment.status,
+            PlaneFragmentStatus::IslandDiscarded | PlaneFragmentStatus::IslandKept
+        )
+    });
+    let islands = islands.map(|fragment| (fragment.area_mm2(), fragment));
+    let mut islands: Vec<_> = islands.filter(|(area, _)| *area >= least).collect();
+    islands.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let together: f64 = islands.iter().map(|(area, _)| area).sum();
+    let on: BTreeSet<_> = islands.iter().map(|(_, island)| island.plane).collect();
+    let shown = islands.iter().skip(offset).take(limit);
+    let shown: Vec<_> = shown.map(|(area, f)| describe(*area, f)).collect();
+    metadata["island_count"] = json!(islands.len());
+    metadata["island_area_mm2"] = json!(together);
+    metadata["islands"] = json!(shown);
+    let next = offset.saturating_add(limit);
+    metadata["next_offset"] = json!((next < islands.len()).then_some(next));
+    let (count, on, all) = (islands.len(), on.len(), planes.len());
+    ToolOutput::new(
+        format!(
+            "{count} areas of {least} mm² or more have no connection, {together:.0} mm² together, \
+             in {on} of {all} planes."
+        ),
+        metadata,
+    )
+}
+
 pub fn run_plane_diagnostic(work: PlaneDiagnosticJob) -> ToolResult<ToolOutput> {
     let PlaneDiagnosticJob {
         job,
-        plane,
+        planes,
         mut metadata,
         offset,
         limit,
         probe,
     } = work;
+    let plane = match planes {
+        DiagnosedPlanes::One(plane) => plane,
+        DiagnosedPlanes::All(planes, least) => {
+            let fragments = job.diagnose_all()?;
+            return islands_of_all(metadata, &planes, fragments, least, (offset, limit), probe);
+        }
+    };
     let mut fragments: Vec<_> = job
         .diagnose(plane)?
         .into_iter()
@@ -2030,23 +2146,6 @@ pub fn run_plane_diagnostic(work: PlaneDiagnosticJob) -> ToolResult<ToolOutput> 
         counts[index] += 1;
         areas[index] += area;
     }
-    let describe = |(area, fragment): &(f64, PlaneFragmentDiagnostic)| {
-        let vertices = fragment.outline.vertices();
-        json!({
-            "status": status(fragment.status).1,
-            "area_mm2": area,
-            "bounds": {
-                "min": {
-                    "x": vertices.iter().map(|v| mm(v.pos.x)).reduce(f64::min),
-                    "y": vertices.iter().map(|v| mm(v.pos.y)).reduce(f64::min),
-                },
-                "max": {
-                    "x": vertices.iter().map(|v| mm(v.pos.x)).reduce(f64::max),
-                    "y": vertices.iter().map(|v| mm(v.pos.y)).reduce(f64::max),
-                },
-            },
-        })
-    };
     metadata["fragment_count"] = json!(fragments.len());
     metadata["totals"] = json!({
         "island_discarded": { "count": counts[0], "area_mm2": areas[0] },
@@ -2059,7 +2158,7 @@ pub fn run_plane_diagnostic(work: PlaneDiagnosticJob) -> ToolResult<ToolOutput> 
             .iter()
             .skip(offset)
             .take(limit)
-            .map(describe)
+            .map(|(area, fragment)| fragment_json(*area, fragment))
             .collect::<Vec<_>>()
     );
     let next = offset.saturating_add(limit);

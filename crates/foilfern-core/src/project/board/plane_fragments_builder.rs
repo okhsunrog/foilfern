@@ -171,6 +171,7 @@ impl PlaneFragments {
 /// A fragment at the final island filter of a plane fill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaneFragmentDiagnostic {
+    pub plane: PlaneId,
     pub status: PlaneFragmentStatus,
     pub outline: Path,
 }
@@ -535,6 +536,13 @@ impl PlaneJob {
         }
         let (result, diagnostics) =
             self.run_inner(&AtomicBool::new(false), &|data| data.uuid == plane.0);
+        result.check()?;
+        Ok(diagnostics)
+    }
+
+    /// Like [`diagnose()`](Self::diagnose) for all planes of the board.
+    pub fn diagnose_all(self) -> BoardExportResult<Vec<PlaneFragmentDiagnostic>> {
+        let (result, diagnostics) = self.run_inner(&AtomicBool::new(false), &|_| true);
         result.check()?;
         Ok(diagnostics)
     }
@@ -1051,6 +1059,7 @@ impl PlaneJob {
                 };
                 if inspect {
                     diagnostics.push(PlaneFragmentDiagnostic {
+                        plane: PlaneId(plane.uuid),
                         status,
                         outline: ch::path_from_clipper(&fragment),
                     });
@@ -1085,6 +1094,7 @@ impl PlaneJob {
                     .iter()
                     .cloned()
                     .map(|outline| PlaneFragmentDiagnostic {
+                        plane: PlaneId(plane.uuid),
                         status: PlaneFragmentStatus::Netless,
                         outline,
                     }),

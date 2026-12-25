@@ -276,12 +276,15 @@ for `erc_run`). Approvals are saved with the project, and DRC lists them
 separately.
 
 `plane_diagnose` runs the normal fill on a snapshot without editing the board.
-Pass a plane UUID from `board_get`. The report shows the count and area of
-connected, discarded, kept-island and netless fragments at the final island
-filter. Each fragment has board-space bounds in mm, with discarded islands
-listed first. Pass `probe: {"x": 34.2, "y": 25}` to test whether a point is
-inside any fragment, including discarded ones. Use `offset` and `limit`
-to page through the report and `expected_revision` to pin it to your read.
+With `{}` it lists the areas of 2 mm² or more without a connection in all
+planes, the largest first. A `stitching` in `routing_copper_prepare` gives them
+vias. For a single plane pass its UUID from `board_get`. The report then shows
+the count and area of connected, discarded, kept-island and netless fragments
+at the final island filter. Each fragment has board-space bounds in mm, with
+discarded islands listed first. Pass `probe: {"x": 34.2, "y": 25}` to test
+whether a point is inside any fragment, including discarded ones. Use `offset`
+and `limit` to page through the report and `expected_revision` to pin it to
+your read.
 
 For a discarded island, choose a via center using `probe` and an existing
 same-net anchor on another copper layer. Pass `plane`, `position`,
