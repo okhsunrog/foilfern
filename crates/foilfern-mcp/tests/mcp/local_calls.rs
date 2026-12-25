@@ -520,6 +520,7 @@ const PAIR_PCB: &str = r#"(kicad_pcb (version 20260206)
       (gr_rect (start 0 0) (end 30 20) (layer "Edge.Cuts"))
       (footprint "Test:Port" (layer "F.Cu") (at 15 10) (attr smd)
         (property "Reference" "J1" (at 0 2 0) (layer "F.SilkS") (effects (font (size 1 1))))
+        (pad "" np_thru_hole circle (at 0 -7) (size 1.2 1.2) (drill 1.2) (layers "*.Cu" "*.Mask"))
         (pad "1" smd rect (at -5 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "DATA"))
         (pad "2" smd rect (at 5 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "DATA"))))"#;
 

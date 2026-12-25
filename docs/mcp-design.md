@@ -1382,7 +1382,9 @@ change. The review does not gate apply.
 
 `board_get` includes standalone land geometry in `standalone_pads`, with
 absolute positions, pad and segment UUIDs, net and lock state. It returns
-null for that inventory when `include_pads` is false. Use the
+null for that inventory when `include_pads` is false. `bare_holes` (API 102)
+lists the holes without plating of each device, such as those for the pegs of a
+connector, with `diameter` and absolute `points`, two or more for a slot. Use the
 [independent plot check](gerber-check.md) for a second connectivity check
 on a supported saved board.
 

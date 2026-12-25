@@ -14,7 +14,7 @@ use crate::error::{ToolError, ToolResult};
 use crate::outcome::ToolOutput;
 use crate::resolve;
 use crate::session::Session;
-use crate::units::deg;
+use crate::units::{deg, mm};
 use crate::views;
 
 mod orientation;
@@ -287,6 +287,18 @@ pub fn device_json(
         })
         .collect();
     result["pads"] = Value::Array(pads);
+    // Bare holes, such as those for the pegs of a connector, block copper on
+    // all layers.
+    let transform = d.transform();
+    let holes = d.footprint(p.library())?.holes().iter().map(|hole| {
+        let path = transform.map(hole.path());
+        let points = path.vertices().iter().map(|v| views::point(v.pos));
+        json!({ "diameter": mm(hole.diameter()), "points": points.collect::<Vec<_>>() })
+    });
+    let holes: Vec<_> = holes.collect();
+    if !holes.is_empty() {
+        result["bare_holes"] = Value::Array(holes);
+    }
     Ok(result)
 }
 
