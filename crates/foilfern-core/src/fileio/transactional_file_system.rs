@@ -68,8 +68,9 @@ pub type FileFilter<'a> = &'a dyn Fn(&str) -> bool;
 /// Snapshot of the in-memory modifications (upstream `State`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
-    /// New or modified files (relative path → content).
-    pub modified_files: HashMap<String, Vec<u8>>,
+    /// New or modified files (relative path → content). The content is
+    /// shared, so a snapshot copies no 3D models.
+    pub modified_files: HashMap<String, Arc<[u8]>>,
     /// Removed files (relative paths).
     pub removed_files: HashSet<String>,
     /// Removed directories (relative paths with trailing `/`, or `""` for
@@ -264,7 +265,7 @@ impl TransactionalFileSystem {
         let mut inner = self.lock();
         let state = Arc::make_mut(&mut inner.state);
         state.removed_files.remove(&cleaned);
-        state.modified_files.insert(cleaned, content.to_vec());
+        state.modified_files.insert(cleaned, content.into());
         Ok(())
     }
 
@@ -400,7 +401,7 @@ impl TransactionalFileSystem {
         // New or modified files.
         for (filepath, content) in &state.modified_files {
             let fp = self.path.path_to(filepath);
-            if !fp.is_existing_file() || file_utils::read_file(&fp)? != *content {
+            if !fp.is_existing_file() || file_utils::read_file(&fp)? != **content {
                 modifications.push(filepath.clone());
             }
         }
@@ -662,7 +663,7 @@ impl FileSystem for TransactionalFileSystem {
 /// Reads a file of the file system with an already locked state.
 fn read_locked(root: &FilePath, state: &State, cleaned: &str) -> Result<Option<Vec<u8>>> {
     if let Some(content) = state.modified_files.get(cleaned) {
-        return Ok(Some(content.clone()));
+        return Ok(Some(content.to_vec()));
     }
     if !state.is_removed(cleaned) {
         let fp = root.path_to(cleaned);
@@ -766,7 +767,9 @@ fn load_diff(fp: &FilePath) -> Result<State> {
     for node in root.children_named("modified_file") {
         let rel_path = node.required_child("@0")?.value()?;
         let content = file_utils::read_file(&modified_files_dir.path_to(rel_path))?;
-        state.modified_files.insert(rel_path.to_owned(), content);
+        state
+            .modified_files
+            .insert(rel_path.to_owned(), content.into());
     }
     for node in root.children_named("removed_file") {
         state
