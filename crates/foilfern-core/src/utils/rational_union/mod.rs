@@ -22,6 +22,8 @@ use std::collections::{BTreeMap, VecDeque};
 use clipper::{IntPoint, PolyFillType};
 use dashu_ratio::RBig;
 
+pub(crate) use bounds::IntBox;
+
 /// The coordinate range accepted by Clipper 1.
 const MAX_COORD: i64 = 0x3fff_ffff_ffff_ffff;
 

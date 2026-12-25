@@ -12,6 +12,7 @@
 //!   upstream texts and approvals.
 //! - [`GeometryGenerator`]: the copper and stop mask areas used by
 //!   the checks.
+//! - [`TextInk`]: the printed area of one text, for many tests.
 //!
 //! The DRC settings (upstream `BoardDesignRuleCheckSettings`) live in the
 //! library module because organizations provide them too
@@ -23,6 +24,7 @@ mod error;
 mod geometry_generator;
 mod job;
 mod messages;
+mod text_ink;
 
 pub use check::{DrcProgress, DrcProgressCallback, DrcResult, run_drc};
 pub use data::{
@@ -34,3 +36,4 @@ pub use error::{Error, Result};
 pub use geometry_generator::GeometryGenerator;
 pub use job::{DrcJob, PreparedDrc};
 pub use messages::{DrcMessage, DrcMessageKind};
+pub use text_ink::TextInk;

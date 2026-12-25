@@ -5,7 +5,9 @@
 //! they still run full DRC on the selected patch before publishing it.
 
 use foilfern_core::geometry::Path;
-use foilfern_core::project::board::drc::{BoardDrcData, DrcStrokeText, GeometryGenerator, Result};
+use foilfern_core::project::board::drc::{
+    BoardDrcData, DrcStrokeText, GeometryGenerator, Result, TextInk,
+};
 use foilfern_core::project::board::{
     Board, BoardDevice, BoardPhysicalGeometry, BoardStrokeTextData,
 };
@@ -23,7 +25,7 @@ pub struct LegendObstacles {
     board: Region,
     mask: Region,
     courtyards: Vec<(Uuid, Region)>,
-    other_texts: BTreeMap<TextKey, Region>,
+    other_texts: BTreeMap<TextKey, TextInk>,
     clearance: Length,
     /// Devices without courtyard geometry; outlines are used as a fallback.
     pub outline_fallbacks: Vec<Uuid>,
@@ -109,10 +111,8 @@ fn generator() -> GeometryGenerator {
     GeometryGenerator::new(BoardPhysicalGeometry::arc_tolerance())
 }
 
-fn text_region(text: &DrcStrokeText, offset: Length) -> Result<Region> {
-    let mut geometry = generator();
-    geometry.add_stroke_text(text, offset)?;
-    geometry.take_region()
+fn text_ink(text: &DrcStrokeText, offset: Length) -> Result<TextInk> {
+    TextInk::new(&generator(), text, offset)
 }
 
 fn add_area(geometry: &mut GeometryGenerator, path: &Path) -> Result<()> {
@@ -168,8 +168,8 @@ pub fn text_outside(
     if area.is_empty() {
         return Ok(None);
     }
-    let ink = text_region(&stroke(project, board, text, device)?, Length::ZERO)?;
-    Ok(Some(!ink.difference(&area)?.is_empty()))
+    let ink = text_ink(&stroke(project, board, text, device)?, Length::ZERO)?;
+    Ok(Some(!ink.is_within(&area)?))
 }
 
 /// Scoped text keys whose physical ink crosses the board outline or a
@@ -195,9 +195,7 @@ pub fn outside_texts(
         if (data.silkscreen_layers_top.contains(&text.layer)
             || data.silkscreen_layers_bot.contains(&text.layer)
             || (include_values && matches!(text.layer, Layer::TOP_VALUES | Layer::BOT_VALUES)))
-            && !text_region(text, Length::ZERO)?
-                .difference(&area)?
-                .is_empty()
+            && !text_ink(text, Length::ZERO)?.is_within(&area)?
         {
             outside.insert((component, text.uuid));
         }
@@ -233,14 +231,12 @@ impl LegendObstacles {
     /// courtyard is nearer to its center than the owner's. A name placed
     /// closer to a neighbour labels the wrong part. Without owner geometry
     /// any position passes.
-    pub(crate) fn owned_by(&self, ink: &Region, owner: Uuid) -> bool {
-        let Some((lo, hi)) = region_box(ink) else {
+    pub(crate) fn owned_by(&self, ink: &TextInk, owner: Uuid) -> bool {
+        let Some((lo, hi)) = ink.bounds() else {
             return true;
         };
-        let center = (
-            (i128::from(lo.0) + i128::from(hi.0)) / 2,
-            (i128::from(lo.1) + i128::from(hi.1)) / 2,
-        );
+        let middle = |a: Length, b: Length| (i128::from(a.to_nm()) + i128::from(b.to_nm())) / 2;
+        let center = (middle(lo.x, hi.x), middle(lo.y, hi.y));
         let distance = |region: &Region| {
             region_box(region).map(|(lo, hi)| {
                 let gap =
@@ -375,14 +371,14 @@ impl LegendObstacles {
             for other in &d.stroke_texts {
                 let key = (Some(d.uuid), other.uuid);
                 if layers.contains(&other.layer) && exclude != Some(key) {
-                    other_texts.insert(key, text_region(other, Length::ZERO)?);
+                    other_texts.insert(key, text_ink(other, Length::ZERO)?);
                 }
             }
         }
         for other in &data.stroke_texts {
             let key = (None, other.uuid);
             if layers.contains(&other.layer) && exclude != Some(key) {
-                other_texts.insert(key, text_region(other, Length::ZERO)?);
+                other_texts.insert(key, text_ink(other, Length::ZERO)?);
             }
         }
         Ok(Self {
@@ -414,54 +410,36 @@ impl LegendObstacles {
         board: &Board,
         text: &BoardStrokeTextData,
         device: Option<&BoardDevice>,
-    ) -> Result<(LegendCheck, Region)> {
+    ) -> Result<(LegendCheck, TextInk)> {
         let source = stroke(project, board, text, device)?;
         let target = (device.map(|d| d.component().0), text.uuid());
         self.check_stroke(&source, target)
-    }
-
-    /// Cheap, one-sided rejection during translation search. A shared
-    /// interior point proves an overlap. No candidate can be accepted here.
-    fn blocked_stroke(&self, source: &DrcStrokeText, target: TextKey) -> Result<bool> {
-        let geometry = generator();
-        if geometry.stroke_text_hits(source, Length::ZERO, |p| {
-            self.courtyards.iter().any(|(_, r)| r.contains_strict(p))
-                || self
-                    .other_texts
-                    .iter()
-                    .any(|(&id, r)| id != target && r.contains_strict(p))
-        })? {
-            return Ok(true);
-        }
-        geometry.stroke_text_hits(source, self.clearance, |p| {
-            !self.board.covers(p) || self.mask.contains_strict(p)
-        })
     }
 
     fn check_stroke(
         &self,
         source: &DrcStrokeText,
         target: TextKey,
-    ) -> Result<(LegendCheck, Region)> {
-        let ink = text_region(source, Length::ZERO)?;
-        let clearance = text_region(source, self.clearance)?;
+    ) -> Result<(LegendCheck, TextInk)> {
+        let ink = text_ink(source, Length::ZERO)?;
+        let clearance = text_ink(source, self.clearance)?;
         let mut courtyard_overlaps = Vec::new();
         for (uuid, region) in &self.courtyards {
-            if !ink.intersection(region)?.is_empty() {
+            if ink.overlaps(region)? {
                 courtyard_overlaps.push(*uuid);
             }
         }
         let mut text_overlap = false;
-        for (&key, region) in &self.other_texts {
-            if key != target && !ink.intersection(region)?.is_empty() {
+        for (&key, other) in &self.other_texts {
+            if key != target && ink.overlaps_ink(other)? {
                 text_overlap = true;
                 break;
             }
         }
         Ok((
             LegendCheck {
-                outside_board: !clearance.difference(&self.board)?.is_empty(),
-                mask_overlap: !clearance.intersection(&self.mask)?.is_empty(),
+                outside_board: !clearance.is_within(&self.board)?,
+                mask_overlap: clearance.overlaps(&self.mask)?,
                 courtyard_overlaps,
                 text_overlap,
             },
@@ -496,7 +474,7 @@ mod tests {
     use foilfern_core::types::Point;
 
     #[test]
-    fn stroke_witness_never_replaces_the_full_check() {
+    fn a_text_ignores_its_own_ink_and_finds_a_narrow_opening() {
         use foilfern_core::types::{Angle, PositiveLength};
         let origin = Point::ORIGIN;
         let mut obstacles = LegendObstacles {
@@ -533,38 +511,20 @@ mod tests {
             )],
         };
         let key = (None, stroke.uuid);
-        let ink = text_region(&stroke, Length::ZERO).unwrap();
+        let ink = text_ink(&stroke, Length::ZERO).unwrap();
         obstacles.other_texts.insert(key, ink.clone());
-        assert!(!obstacles.blocked_stroke(&stroke, key).unwrap());
         assert!(obstacles.check_stroke(&stroke, key).unwrap().0.clear());
         obstacles
             .other_texts
             .insert((None, Uuid::new_random()), ink);
-        assert!(obstacles.blocked_stroke(&stroke, key).unwrap());
         assert!(obstacles.check_stroke(&stroke, key).unwrap().0.text_overlap);
         obstacles.other_texts.clear();
-        // A collision between two sampled ends must still be found.
+        // Neither end of the line is near the opening.
         obstacles.mask = region(
             Point::from_nm(900_000, -150_000),
             Point::from_nm(1_100_000, 150_000),
         );
-        assert!(!obstacles.blocked_stroke(&stroke, key).unwrap());
         assert!(obstacles.check_stroke(&stroke, key).unwrap().0.mask_overlap);
-        for rotation in [Angle::DEG0, Angle::DEG90, Angle::DEG180] {
-            for mirror in [true, false] {
-                for x in -12..=12 {
-                    let t = DrcStrokeText {
-                        rotation,
-                        mirror,
-                        position: Point::from_nm(x * 500_000, 0),
-                        ..stroke.clone()
-                    };
-                    let blocked = obstacles.blocked_stroke(&t, key).unwrap();
-                    let exact = obstacles.check_stroke(&t, key).unwrap().0;
-                    assert!(!blocked || !exact.clear());
-                }
-            }
-        }
     }
 
     #[test]

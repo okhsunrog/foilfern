@@ -6,8 +6,47 @@
 
 use super::{Operand, Point, Region};
 use clipper::PolyFillType;
+use dashu_ratio::RBig;
+
+/// The lower left and the upper right corner of a box in nanometres.
+pub(crate) type IntBox = ((i64, i64), (i64, i64));
 
 impl Region {
+    /// The boxes of the contours which reach into the open `query` box, holes
+    /// included. They are rounded outwards to nanometres.
+    pub(crate) fn boxes_near(&self, query: &IntBox) -> Vec<IntBox> {
+        let min = Point::from_nm(query.0.0, query.0.1);
+        let max = Point::from_nm(query.1.0, query.1.1);
+        let floor = |v: &RBig| i64::try_from(v.floor()).unwrap_or(i64::MIN);
+        let ceil = |v: &RBig| i64::try_from(v.ceil()).unwrap_or(i64::MAX);
+        self.path_bounds
+            .iter()
+            .filter(|(a, b)| a.x < max.x && min.x < b.x && a.y < max.y && min.y < b.y)
+            .map(|(a, b)| ((floor(&a.x), floor(&a.y)), (ceil(&b.x), ceil(&b.y))))
+            .collect()
+    }
+
+    /// Whether the region fills the box, as far as it can be told without
+    /// an arrangement. `false` can also mean that a contour comes near.
+    pub(crate) fn surely_covers(&self, min: &Point, max: &Point) -> bool {
+        let clear = |a: &Point, b: &Point| {
+            (a.x < min.x && b.x < min.x)
+                || (a.x > max.x && b.x > max.x)
+                || (a.y < min.y && b.y < min.y)
+                || (a.y > max.y && b.y > max.y)
+        };
+        self.paths
+            .iter()
+            .zip(&self.path_bounds)
+            .filter(|(_, (a, b))| !clear(a, b))
+            .all(|(path, _)| {
+                path.iter()
+                    .zip(path.iter().cycle().skip(1))
+                    .all(|(a, b)| clear(a, b))
+            })
+            && self.contains_strict(min)
+    }
+
     pub(super) fn operand_within(&self, min: &Point, max: &Point) -> Operand {
         if self
             .bounds

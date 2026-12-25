@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use foilfern_core::project::board::drc::TextInk;
 use foilfern_core::project::board::{Board, BoardDevice, BoardStrokeTextData};
 use foilfern_core::project::{BoardId, BoardMutation, ComponentInstanceId, Mutation, Project};
 use foilfern_core::types::{
@@ -124,6 +125,10 @@ fn bounds(region: &Region) -> Result<Option<Rect>, Error> {
     ))
 }
 
+fn ink_bounds(ink: &TextInk) -> Option<Rect> {
+    ink.bounds().map(|(min, max)| Rect { min, max })
+}
+
 struct Space {
     board: Rect,
     fixed: Vec<(Rect, BoxConflict)>,
@@ -158,8 +163,8 @@ impl Space {
         for path in obstacles.mask.path_bounds() {
             fixed.push((envelope(path)?.expanded(edge), BoxConflict::StopMask));
         }
-        for (&(owner, uuid), region) in &obstacles.other_texts {
-            if let Some(b) = bounds(region)? {
+        for (&(owner, uuid), ink) in &obstacles.other_texts {
+            if let Some(b) = ink_bounds(ink) {
                 fixed.push((
                     b.expanded(gap),
                     BoxConflict::Text(owner.map(ComponentInstanceId), uuid),
@@ -204,8 +209,8 @@ fn local_ink(
     text.set_position(Point::ORIGIN);
     text.set_rotation(rotation);
     let source = super::stroke(project, board, text, Some(device)).map_err(geometry)?;
-    let ink = super::text_region(&source, Length::ZERO).map_err(geometry)?;
-    bounds(&ink)?.ok_or_else(|| {
+    let ink = super::text_ink(&source, Length::ZERO).map_err(geometry)?;
+    ink_bounds(&ink).ok_or_else(|| {
         Error::InvalidArgument(tr!(
             "librepcb::editor::CmdAddDeviceToBoard",
             "The requested legend label has no visible strokes."
@@ -647,7 +652,7 @@ pub fn place<E: From<Error>>(
             if unplaced == Unplaced::Stays
                 && let Some(ink) = original_ink.remove(&key)
             {
-                if let Some(area) = bounds(&ink)? {
+                if let Some(area) = ink_bounds(&ink) {
                     kept.insert(task.component, (area, task.original.uuid()));
                 }
                 obstacles.other_texts.insert(key, ink);

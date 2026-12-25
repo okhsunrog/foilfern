@@ -385,44 +385,26 @@ impl GeometryGenerator {
         Ok(())
     }
 
-    fn stroke_operand(&self, path: &Path, width: PositiveLength) -> Operand {
-        Operand::from_integer(&self.convert(&path.to_outline_strokes(width)), NonZero)
-    }
-
-    /// Prove a collision at an interior point of one stroke. This uses the
-    /// actual flattened contour and fill rule, even for tiny or bent strokes.
-    /// A miss is inconclusive. The caller must still check the full region.
-    /// The predicate must describe an open area (no boundary-only contact).
-    pub fn stroke_text_hits(
+    /// The flattened outline of each line of a stroke text, expanded by
+    /// `offset`. Each is filled by the nonzero rule.
+    pub(super) fn stroke_text_outlines(
         &self,
         st: &DrcStrokeText,
         offset: Length,
-        mut blocked: impl FnMut(&rational_union::Point) -> bool,
-    ) -> Result<bool> {
+    ) -> Result<Vec<ClipperPaths>> {
         let width = stroke_width(st, offset)?;
         let transform = Transform::new(st.position, st.rotation, st.mirror);
-        for path in transform.map(&st.paths) {
-            let mut ink = None;
-            for vertex in path.vertices() {
-                let p = rational_union::Point::from_nm(vertex.pos.x.to_nm(), vertex.pos.y.to_nm());
-                if blocked(&p)
-                    && ink
-                        .get_or_insert_with(|| self.stroke_operand(&path, width))
-                        .contains_strict(&p)
-                {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
+        Ok(transform
+            .map(&st.paths)
+            .iter()
+            .map(|path| self.convert(&path.to_outline_strokes(width)))
+            .collect())
     }
 
     /// Adds the strokes of a stroke text, expanded by `offset`.
     pub fn add_stroke_text(&mut self, st: &DrcStrokeText, offset: Length) -> Result<()> {
-        let width = stroke_width(st, offset)?;
-        let transform = Transform::new(st.position, st.rotation, st.mirror);
-        for path in transform.map(&st.paths) {
-            self.operands.push(self.stroke_operand(&path, width));
+        for outline in self.stroke_text_outlines(st, offset)? {
+            self.push_operand(&outline, NonZero);
         }
         Ok(())
     }

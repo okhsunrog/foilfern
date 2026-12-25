@@ -90,14 +90,6 @@ impl Region {
     }
 }
 
-impl super::Operand {
-    /// A witness of positive area must be strictly inside the filled operand.
-    pub(crate) fn contains_strict(&self, p: &Point) -> bool {
-        winding_at(self.paths.iter().map(Vec::as_slice), p)
-            .is_some_and(|w| super::sweep::filled(w, self.fill))
-    }
-}
-
 /// Returns None on the boundary. Horizontal rays use half-open edges so
 /// a shared vertex is counted once. Oppositely wound holes cancel.
 fn winding_at<'a>(rings: impl Iterator<Item = &'a [Point]>, p: &Point) -> Option<i64> {

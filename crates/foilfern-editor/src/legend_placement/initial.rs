@@ -223,9 +223,6 @@ pub fn place<E: From<Error>>(
                             };
                             report.attempts += 1;
                             source.position = position;
-                            if obstacles.blocked_stroke(&source, target)? {
-                                continue;
-                            }
                             let (check, ink) = obstacles.check_stroke(&source, target)?;
                             if check.clear() {
                                 if obstacles.owned_by(&ink, component.0) {
