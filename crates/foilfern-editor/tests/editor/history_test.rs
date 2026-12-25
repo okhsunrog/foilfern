@@ -215,9 +215,11 @@ fn checkpoints_keep_named_states_and_restoring_is_a_step() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("exists"), "{error}");
-    for name in ["", ".hidden", "a/b", "ü", "../up"] {
+    for name in ["", ".hidden", "a/b", "ü", "../up", " ", "end "] {
         assert!(project.create_checkpoint(name, None, true).is_err());
     }
+    project.create_checkpoint("two words", None, false).unwrap();
+    project.remove_checkpoint("two words").unwrap();
     project.save().unwrap();
     let drawn = files(dir);
     drop(project);

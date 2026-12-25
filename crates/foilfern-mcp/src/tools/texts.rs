@@ -43,6 +43,7 @@ pub struct NewBoardText {
     /// Board layer, default top_legend. Text on bottom layers is mirrored.
     pub layer: Option<String>,
     /// Text height, default 1 mm.
+    #[serde(alias = "height")]
     pub height_mm: Option<f64>,
     /// Stroke width, default 0.15 mm or the board's silkscreen minimum.
     pub stroke_width_mm: Option<f64>,
@@ -63,6 +64,7 @@ pub struct BoardTextChange {
     pub position: Option<PointMm>,
     /// Absolute rotation in degrees.
     pub rotation: Option<f64>,
+    #[serde(alias = "height")]
     pub height_mm: Option<f64>,
     pub stroke_width_mm: Option<f64>,
     pub align: Option<FieldAlign>,
@@ -357,6 +359,7 @@ pub struct NewNote {
     /// Bottom-left corner in sheet millimeters.
     pub position: PointMm,
     /// Text height, default 2.5 mm.
+    #[serde(alias = "height")]
     pub height_mm: Option<f64>,
 }
 
@@ -369,6 +372,7 @@ pub struct NoteChange {
     pub text: Option<String>,
     /// Bottom-left corner in sheet millimeters.
     pub position: Option<PointMm>,
+    #[serde(alias = "height")]
     pub height_mm: Option<f64>,
 }
 

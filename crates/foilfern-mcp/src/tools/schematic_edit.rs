@@ -897,6 +897,7 @@ pub struct SymbolTextMoveArgs {
     /// Absolute schematic position in millimeters.
     pub position: PointMm,
     /// New text height in millimeters.
+    #[serde(alias = "height_mm")]
     pub height: Option<f64>,
     /// New rotation in degrees.
     pub rotation: Option<f64>,

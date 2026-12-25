@@ -159,14 +159,16 @@ fn is_large(path: &str) -> bool {
 fn check_name(name: &str) -> Result<()> {
     let valid = (1..=64).contains(&name.len())
         && !name.starts_with('.')
+        && name.trim() == name
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b' '));
     if valid {
         Ok(())
     } else {
         Err(Error::InvalidArgument(format!(
-            "Invalid checkpoint name {name:?}. Use 1-64 letters, digits, dots, dashes or underscores."
+            "Invalid checkpoint name {name:?}. Use 1-64 ASCII letters, digits, spaces, dots, \
+             dashes or underscores."
         )))
     }
 }

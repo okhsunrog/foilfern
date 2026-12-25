@@ -461,6 +461,7 @@ struct InitialField {
     /// Absolute angle in degrees.
     rotation: Option<f64>,
     /// Text height in millimeters.
+    #[serde(alias = "height_mm")]
     height: Option<f64>,
     /// Anchor of the text at its position, as reported by schematic_get
     /// texts[].align. Omit a part to keep the library value.
@@ -640,6 +641,7 @@ struct PageNote {
     /// Bottom-left anchor in sheet coordinates in mm.
     position: PointMm,
     /// Text height in mm.
+    #[serde(alias = "height_mm")]
     height: f64,
 }
 

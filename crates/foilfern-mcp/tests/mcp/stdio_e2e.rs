@@ -2623,7 +2623,7 @@ async fn stdio_explicit_wire_paths_validate_and_replay() {
             {"net":"GND","pins":["R4.2"],"paths":[["R4.2",{"x":20,"y":r4["y"]}]],
              "label":{"x":20,"y":r4["y"]}}
         ],
-        "notes":[{"text":"RESET","position":{"x":20,"y":30},"height":1.5}]
+        "notes":[{"text":"RESET","position":{"x":20,"y":30},"height_mm":1.5}]
     });
     let summary = call_ok(&client, "project_summary", json!({})).await;
     let netlist = call_ok(&client, "netlist", json!({})).await;

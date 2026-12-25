@@ -116,7 +116,7 @@ fn board_texts_are_added_changed_and_removed_in_one_step() {
         args(json!({
             "change":[
                 {"target":rows[0]["target"],"text":"5V","position":{"x":24,"y":15}},
-                {"target":name["target"],"position":{"x":10,"y":14},"height_mm":0.8}
+                {"target":name["target"],"position":{"x":10,"y":14},"height":0.8}
             ],
             "remove":[rows[2]["target"]["uuid"]]
         })),

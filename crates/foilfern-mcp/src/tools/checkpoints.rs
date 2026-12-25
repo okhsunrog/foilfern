@@ -17,7 +17,8 @@ use crate::tools::write::{Written, check_revision};
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CheckpointCreateArgs {
-    /// 1-64 letters, digits, dots, dashes or underscores, e.g. "before-routing".
+    /// 1-64 ASCII letters, digits, spaces, dots, dashes or underscores, e.g.
+    /// "before routing".
     pub name: String,
     /// What this state is good for.
     pub note: Option<String>,

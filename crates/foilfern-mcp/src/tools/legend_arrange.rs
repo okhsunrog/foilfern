@@ -36,6 +36,7 @@ pub struct LegendArrangeArgs {
     /// Parts whose names stay as they are, e.g. those placed by hand.
     pub except: Vec<String>,
     /// Text height of these names in mm (default 0.8, at least the board's minimum).
+    #[serde(alias = "height")]
     pub height_mm: Option<f64>,
     /// Stroke width in mm (default 0.15, at least the board's minimum).
     pub stroke_width_mm: Option<f64>,
