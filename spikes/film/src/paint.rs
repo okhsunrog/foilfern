@@ -9,6 +9,7 @@ use crate::board::{Trace, Via, bounds};
 use crate::film::{Film, Flight, LANDING};
 use crate::growth::{Growth, Pierce};
 use crate::overlay::{Layout, Moment, Overlay, Shown};
+use crate::plates::Plates;
 use crate::script::{Action, Format, Place, Scene};
 use crate::shapes::{self, Triangles};
 use crate::stage::{LENS, Look, Stage};
@@ -294,6 +295,7 @@ pub struct Painter<'a> {
     layout: Layout,
     overlay: Overlay,
     xrays: Vec<Xray>,
+    plates: Vec<Plates>,
 }
 
 impl<'a> Painter<'a> {
@@ -327,11 +329,14 @@ impl<'a> Painter<'a> {
         let size = stage.size();
         let xrays = film.xrays.iter();
         let xrays = xrays.map(|view| Xray::new(view, &film.states, size));
+        let plates = film.books.iter();
+        let plates = plates.map(|book| Plates::new(book, &film.states, size));
         Ok(Self {
             film,
             layout,
             overlay: Overlay::new(size, layout, panel),
             xrays: xrays.collect::<Result<_>>()?,
+            plates: plates.collect::<Result<_>>()?,
         })
     }
 
@@ -368,6 +373,9 @@ impl<'a> Painter<'a> {
         }
         for xray in &self.xrays {
             xray.draw(&mut frame, size.0, t);
+        }
+        for plates in &self.plates {
+            plates.draw(&mut frame, size.0, t);
         }
         self.overlay.draw(&mut frame, &self.moment(t)?)?;
         // Fine grain hides the steps of the dark gradients after encoding.
@@ -1168,6 +1176,9 @@ impl<'a> Painter<'a> {
             }
         }
         let xray = film.xrays.iter().find(|x| xray::strength(x.span, t) > 0.);
+        let xray = xray.map(|x| (x.legend.as_slice(), xray::strength(x.span, t)));
+        let book = film.books.iter().find(|b| b.strength(t) > 0.);
+        let book = book.map(|b| (b.pages[b.at(t).0].legend.as_slice(), b.strength(t)));
         let closing = film
             .ending
             .map_or(0., |e| smooth(part(t, e.start + e.time * 0.18, 1.1)));
@@ -1188,7 +1199,7 @@ impl<'a> Painter<'a> {
             titles,
             stats,
             measures,
-            legend: xray.map(|x| (x.legend.as_slice(), xray::strength(x.span, t))),
+            legend: book.or(xray),
             veil,
             closing,
             title: &film.script.title,

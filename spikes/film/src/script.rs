@@ -77,6 +77,7 @@ pub struct Audio {
     /// Beats per minute. Scenes start on half beats.
     pub tempo: f32,
     pub mood: Mood,
+    pub sounds: Sounds,
     /// A track to play instead of the generated music.
     pub file: Option<PathBuf>,
     /// Second of that track at which the film starts.
@@ -91,6 +92,7 @@ impl Default for Audio {
         Self {
             tempo: 100.,
             mood: Mood::default(),
+            sounds: Sounds::default(),
             file: None,
             skip: 0.,
             music: 1.,
@@ -104,6 +106,17 @@ impl Audio {
     pub fn beat(&self) -> f32 {
         60. / self.tempo
     }
+}
+
+/// How much of the picture has a sound.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sounds {
+    /// One voice at a time, and soft sounds for what moves the whole picture.
+    #[default]
+    Few,
+    /// Every trace, via, part, number and line. For small boards.
+    Many,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -351,6 +364,34 @@ pub struct Xray {
     pub ground: Option<String>,
 }
 
+/// Copper layers over the whole picture, one after the other.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layers {
+    /// Default: the state on the board at this time.
+    pub state: Option<String>,
+    /// Default: each copper layer.
+    #[serde(default)]
+    pub pages: Vec<LayerPage>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayerPage {
+    /// Counted from the top side, which is 1. Without it all layers lie over
+    /// each other, without their filled areas.
+    pub layer: Option<usize>,
+    pub label: Option<String>,
+    /// Default: that of the scene. The next page with the same layer draws
+    /// only what is new.
+    pub state: Option<String>,
+    /// `#rrggbb`.
+    pub color: Option<String>,
+    /// Nets with a color of their own.
+    #[serde(default)]
+    pub nets: Vec<Marked>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Marked {
@@ -406,6 +447,7 @@ pub enum Action {
     /// The size of the board, drawn along its edges.
     Measure,
     Xray(Xray),
+    Layers(Layers),
     Spec(Task),
     Sheet,
     Outline,
@@ -504,7 +546,7 @@ const TIMING: [&str; 9] = [
 ];
 
 const ACTIONS: &str = "tease, spec, sheet, outline, parts, route, fly, explode, join, spread, \
-                       gather, flip, pour, mask, xray, camera, animate, light, measure, title, stats, caption, end, \
+                       gather, flip, pour, mask, xray, layers, camera, animate, light, measure, title, stats, caption, end, \
                        pause";
 
 /// The action with its default length and whether the next scene waits.
@@ -551,6 +593,7 @@ fn action(kind: &str, rest: Map<String, Value>) -> Result<(Action, f32, bool)> {
         "stats" => (Action::Stats(read(rest)?), 3.6, false),
         "measure" => plain(rest, Action::Measure, 3., false)?,
         "xray" => (Action::Xray(read(rest)?), 8., true),
+        "layers" => (Action::Layers(read(rest)?), 16., true),
         "spec" => (Action::Spec(read(rest)?), 7., true),
         "sheet" => plain(rest, Action::Sheet, 5.4, true)?,
         "outline" => plain(rest, Action::Outline, 1.4, true)?,
@@ -599,6 +642,10 @@ fn states_of(action: &Action) -> Vec<&String> {
         Action::Fly(f) => vec![&f.to],
         Action::Pour { state } => state.iter().collect(),
         Action::Xray(x) => std::iter::once(&x.from).chain(&x.to).collect(),
+        Action::Layers(l) => {
+            let pages = l.pages.iter().filter_map(|p| p.state.as_ref());
+            pages.chain(&l.state).collect()
+        }
         _ => Vec::new(),
     }
 }

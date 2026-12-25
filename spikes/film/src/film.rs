@@ -12,8 +12,10 @@ use foilfern_render3d::Pose;
 use crate::board::{Spot, State, Trace, Via, bounds, um};
 use crate::growth::{Plan, Settings, follow, plan};
 use crate::overlay::Layout;
+use crate::plates::{self, Book, Page};
 use crate::script::{
-    Action, Ease, Face, Feed, Focus, Format, Order, Place, Scene, Script, Shot, Style, listed,
+    Action, Ease, Face, Feed, Focus, Format, LayerPage, Order, Place, Scene, Script, Shot, Style,
+    listed,
 };
 use crate::sheet::Sheet;
 use crate::spec::Spec;
@@ -182,6 +184,7 @@ fn energy(action: &Action) -> Option<f32> {
         Action::Tease { .. } => 0.55,
         // Something is examined.
         Action::Xray(_) => 0.35,
+        Action::Layers(_) => 0.5,
         Action::Camera(_)
         | Action::Animate(_)
         | Action::Caption(_)
@@ -215,6 +218,7 @@ pub struct Film {
     pub teases: Vec<Tease>,
     pub measures: Vec<Span>,
     pub xrays: Vec<View>,
+    pub books: Vec<Book>,
     /// State on the board at the start.
     pub base: String,
     pub notes: Vec<String>,
@@ -297,6 +301,7 @@ impl Film {
             teases: Vec::new(),
             measures: Vec::new(),
             xrays: Vec::new(),
+            books: Vec::new(),
             base,
             notes: Vec::new(),
             script,
@@ -742,6 +747,23 @@ impl Film {
                     legend,
                 });
             }
+            Action::Layers(l) => {
+                let shown = l.state.clone();
+                let shown = shown.unwrap_or_else(|| self.state_at(span.start).to_owned());
+                let count = self.state(&shown).inner.len() + 2;
+                let pages = if l.pages.is_empty() {
+                    let all = (1..=count).map(|layer| LayerPage {
+                        layer: Some(layer),
+                        ..Default::default()
+                    });
+                    all.collect()
+                } else {
+                    l.pages.clone()
+                };
+                let pages = pages.iter().map(|p| self.page(p, &shown, count));
+                let pages = pages.collect::<Result<_>>()?;
+                self.books.push(Book { span, pages });
+            }
             Action::End { lines } => {
                 for line in lines {
                     self.fill(line, span.start)?;
@@ -752,6 +774,58 @@ impl Film {
             Action::Pause => {}
         }
         Ok(())
+    }
+
+    /// A picture of the scene `layers`, for a board with `count` layers.
+    fn page(&self, page: &LayerPage, shown: &str, count: usize) -> Result<Page> {
+        let state = page.state.as_deref().unwrap_or(shown);
+        let layer = page.layer.map(|layer| {
+            ensure!(
+                (1..=count).contains(&layer),
+                "`layer` is a number from 1 to {count}"
+            );
+            Ok(layer - 1)
+        });
+        let layer = layer.transpose()?;
+        if let Some(own) = &page.color {
+            color(own)?;
+        }
+        let own = page.color.as_deref().map(bytes);
+        let mut legend = Vec::new();
+        if let Some(layer) = layer {
+            let shade = own.unwrap_or_else(|| plates::color(layer));
+            let label = page.label.clone();
+            let label = label.unwrap_or_else(|| format!("Layer {}", layer + 1));
+            legend.push((plates::hex(shade), label));
+        } else {
+            let board = self.state(state);
+            let used: BTreeSet<_> = board.traces.iter().map(|t| board.layer(t)).collect();
+            for layer in used {
+                let shade = own.unwrap_or_else(|| plates::color(layer));
+                legend.push((plates::hex(shade), format!("Layer {}", layer + 1)));
+            }
+        }
+        let mut nets = Vec::new();
+        for n in &page.nets {
+            color(&n.color)?;
+            let group = listed(&n.net);
+            self.check_nets(&group, state)?;
+            legend.push((
+                n.color.clone(),
+                n.label.clone().unwrap_or_else(|| n.net.clone()),
+            ));
+            nets.push(Tint {
+                nets: group,
+                color: bytes(&n.color),
+            });
+        }
+        Ok(Page {
+            state: state.to_owned(),
+            layer,
+            color: own,
+            nets,
+            legend,
+        })
     }
 
     /// Shows or hides solder mask and print.

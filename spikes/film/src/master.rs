@@ -8,10 +8,13 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 
 use crate::film::Film;
 use crate::score;
+use crate::script::Sounds;
 use crate::synth::{RATE, Stereo};
 
-/// Loudness of videos on the large platforms, in LUFS.
+/// Loudness of videos on the large platforms, in LUFS, and that of a film
+/// with few sounds. Held chords are louder than their number says.
 const TARGET: f32 = -14.;
+const QUIET: f32 = -17.;
 
 pub fn write(sound: &Stereo, file: &Path) -> Result<()> {
     let spec = WavSpec {
@@ -62,7 +65,9 @@ pub fn master(film: &Film, out: &Path, from: f32, to: f32, stems: Option<&Path>)
     let raw = out.with_extension("raw.wav");
     write(&sum, &raw)?;
     let now = loudness(&raw)?;
-    let gain = TARGET - now;
+    let audio = film.script.audio.as_ref();
+    let many = audio.is_some_and(|a| a.sounds == Sounds::Many);
+    let gain = if many { TARGET } else { QUIET } - now;
     let status = Command::new("ffmpeg")
         .args(["-y", "-loglevel", "error", "-i"])
         .arg(&raw)

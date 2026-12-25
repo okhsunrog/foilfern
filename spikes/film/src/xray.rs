@@ -15,7 +15,7 @@ use crate::board::{Polygons, State, Trace};
 use crate::film::Span;
 use crate::tracks::{part, smooth};
 
-const BACK: [u8; 3] = [11, 17, 23];
+pub const BACK: [u8; 3] = [11, 17, 23];
 /// Copper without a color of its own, which is mostly ground.
 pub const GROUND: &str = "#15554a";
 const RING: [u8; 3] = [160, 200, 184];
@@ -62,7 +62,7 @@ pub struct Xray {
     after: Option<Plate>,
 }
 
-fn paint([r, g, b]: [u8; 3]) -> Paint<'static> {
+pub fn paint([r, g, b]: [u8; 3]) -> Paint<'static> {
     let mut paint = Paint::default();
     paint.set_color(Color::from_rgba8(r, g, b, 255));
     paint.anti_alias = true;

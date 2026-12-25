@@ -118,6 +118,7 @@ A scene starts when the one before it ends. Every scene can also have:
 | `pour` | Planes flow out of their vias. The board gets its body. `state` is optional. |
 | `mask` | Solder mask and print sweep over the board. |
 | `xray` | A flat look through the board from above at state `from`. In the middle of the scene `to` replaces it. See below. |
+| `layers` | The copper layers over the whole picture, one after the other, flat and without parts. See below. |
 | `camera` | `yaw` (0 is the front), `pitch` (90 is from above, negative is from below), `zoom` (1 is the whole board, 0.3 is close), `focus`. Omitted values stay. |
 | `light` | `nets` glow in `color`, for example to point at a fault. `others` dims the rest, `glow` is the strength. With `pulse` light runs along the copper. |
 | `measure` | Lines along two edges of the board with its size, from its outline. Look from above and leave room, `zoom` 1.5 or more. |
@@ -161,6 +162,23 @@ entry.
 Change the board to the same state meanwhile, with a `route` of style `flash`
 and `"wait": false`.
 
+`layers` shows the routing. In a view of the board parts, mask and pours hide
+most of it. Here the traces of a layer are bright, its filled areas are dark,
+and the board fills the picture. One which is taller than wide is turned:
+
+```
+{"do":"layers","state":"final","time":14,"pages":[
+  {"layer":1,"label":"1  Parts and gate drive"},
+  {"layer":2,"label":"2  Ground"}]}
+```
+
+Without `pages` each copper layer has one. The pages share the time, 3 to 4 s
+each are enough. The traces draw themselves in the first half of it. A page
+also takes a `state`, a `color` and `nets` like those of `xray`. Without
+`layer` all traces lie over each other, each layer in its color. Pages of the
+same layer with one `state` after the other draw only what is new, so they show
+how the routing came to be.
+
 ### Properties
 
 `{"do":"animate","what":["body.opacity"],"to":0.2,"time":1}` moves a property,
@@ -188,19 +206,24 @@ rights of others.
 |---|---|
 | `tempo` | Beats per minute, default 100. Starts and lengths of scenes are rounded to half beats. |
 | `mood` | `drive` (default) has drums and a bass, `calm` only chords and notes. |
+| `sounds` | `few` (default) has one voice at a time, `many` a sound for every trace, via, part, number and line. |
 | `file` | A track of your own instead of the generated music, with its `tempo`. `skip` is the second at which the film starts in it. |
 | `music`, `effects` | Levels, default 1, 0 is off. |
 
-Every sound belongs to something in the picture and starts with it. Parts touch
-down, large ones low. Traces play notes, low on the left of the board and high
-on the right, in the chords of the music. Vias ring where they come out. Copper
-burns, layers and board move air. `good` and `bad` log lines have their own
-sounds, and bad news stops the drums.
+Every sound belongs to something in the picture and starts with it. While
+copper grows, the music leaves the melody to it: about two notes a second, low
+on the left of the board and high on the right, in the chords of the music.
+Large parts touch down, and what moves the whole picture moves air. `good` and
+`bad` log lines have a note. Texts, numbers, vias and small parts are silent.
+
+With `many` all of them can be heard: traces and vias play their own notes,
+copper burns, numbers tick. That suits a short film of a small board. With a
+thousand traces it turns into noise.
 
 The music gets fuller with the scenes: only chords for `spec`, a beat with the
 first `route`, everything for `pour` and `mask`. It sinks under water while the
 camera is below the board, steps back behind loud effects and ends in major.
-The film has the loudness of the large platforms, -14 LUFS.
+The film has -17 LUFS, with `many` the -14 LUFS of the large platforms.
 
 ### Numbers in texts
 

@@ -13,10 +13,12 @@ use bevy::math::Vec2;
 use crate::board::bounds;
 use crate::film::{Change, Film, LANDING};
 use crate::growth::head;
-use crate::script::{Action, Mood, Tone};
+use crate::script::{Action, Mood, Sounds, Tone};
 use crate::synth::{self, Noise, RATE, Stereo, pitch};
 use crate::tracks::{part, smooth};
 use crate::xray;
+
+mod quiet;
 
 /// Chords of the four bars, in half tones over D, from low to high.
 const CHORDS: [[i32; 5]; 4] = [
@@ -54,6 +56,8 @@ struct Score<'a> {
     out: Stereo,
     /// What the room answers to.
     send: Stereo,
+    /// The music leaves the melody to the copper while it grows.
+    few: bool,
 }
 
 /// The sound of the whole film.
@@ -66,9 +70,13 @@ pub fn mix(film: &Film) -> Result<Mix> {
         noise: Noise::default(),
         out: Stereo::new(film.duration()),
         send: Stereo::new(film.duration()),
+        few: audio.sounds == Sounds::Few,
     };
     let mut effects = new();
-    effects.events();
+    match audio.sounds {
+        Sounds::Few => effects.few(),
+        Sounds::Many => effects.events(),
+    }
     let effects = effects.finish(0.9, |t| {
         audio.effects * film.tracks.get("effects.volume", t).max(0.)
     });
@@ -543,6 +551,14 @@ impl Score<'_> {
                     }
                 }
             }
+            Action::Layers(l) => {
+                let count = l.pages.len().max(1);
+                for page in 0..count {
+                    let t = start + time * page as f32 / count as f32;
+                    let air = synth::whoosh(&mut self.noise, 0.5, 300., 2_800., 0.5);
+                    self.play(&air, t, 0.4, 0., 0.3);
+                }
+            }
             Action::Spec(_)
             | Action::Sheet
             | Action::Outline
@@ -615,7 +631,8 @@ impl Score<'_> {
         self.low_notes(mood, home);
         let notes = self.arpeggio(mood, home);
         self.out.add(&notes, 1.);
-        self.out.add(&notes.echo(beat * 0.75, 0.42), 0.45);
+        let repeats = if self.few { 0.16 } else { 0.45 };
+        self.out.add(&notes.echo(beat * 0.75, 0.42), repeats);
         self.send.add(&notes, 0.5);
 
         // Slow notes over the last chord.
@@ -626,7 +643,9 @@ impl Score<'_> {
                 self.play(&note, t, 0.2, -0.5 + 0.2 * k as f32, 0.8);
             }
         }
-        self.rises();
+        if !self.few {
+            self.rises();
+        }
     }
 
     /// Kick, clap and hats. Returns the times of the kicks.
@@ -642,7 +661,12 @@ impl Score<'_> {
             let energy = self.energy(t);
             if i % 4 == 0 && energy >= 0.6 {
                 kicks.push(t);
-                self.play(&kick, t, 0.36 + 0.24 * energy, 0., 0.04);
+                let gain = 0.36 + 0.24 * energy;
+                let gain = if self.few { gain * 0.6 } else { gain };
+                self.play(&kick, t, gain, 0., 0.04);
+            }
+            if self.few {
+                continue;
             }
             if i % 8 == 4 && energy >= 0.72 {
                 self.play(&clap, t, 0.3 * energy, 0.05, 0.35);
@@ -700,7 +724,17 @@ impl Score<'_> {
             }
             let energy = self.energy(t);
             let growing = self.growing(t);
+            if self.few && growing {
+                continue;
+            }
             let every = match energy {
+                e if self.few => {
+                    if e < 0.25 {
+                        8
+                    } else {
+                        4
+                    }
+                }
                 e if e < 0.25 => 8,
                 e if e < 0.6 || growing || mood == Mood::Calm => 2,
                 _ => 1,

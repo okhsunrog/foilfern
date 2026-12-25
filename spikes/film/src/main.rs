@@ -7,6 +7,7 @@ mod growth;
 mod master;
 mod overlay;
 mod paint;
+mod plates;
 mod props;
 mod render;
 mod score;

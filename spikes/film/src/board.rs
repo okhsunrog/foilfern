@@ -19,6 +19,7 @@ use foilfern_core::project::board::{
 use foilfern_core::project::{AssemblyVariantId, BoardId, Project, ProjectLoader};
 use foilfern_core::types::{Layer, Point};
 use foilfern_core::utils::clipper_helpers as ch;
+use foilfern_core::utils::transform::Transform as Placement;
 use foilfern_render3d::{BoardMesh, BoardSnapshot, Marking, MeshPart, Pose, SurfaceRole};
 use foilfern_step::{Lands, ModelFootprint, StepModel};
 
@@ -172,6 +173,21 @@ fn inner_copper(project: &Project, board: &Board, layer: Layer) -> Result<Polygo
             let round = |diameter| Outline::circle(diameter).translated(via.position());
             shapes.push(round(real.size));
             drills.push(round(real.drill_diameter));
+        }
+    }
+    let (layers, rules) = (board.copper_layers(), board.design_rules());
+    for device in board.devices().values() {
+        for pad in device.pads(project.library(), project.circuit())? {
+            let joined = board.anchor_trace_layers(pad.trace_anchor());
+            let place = Placement::new(pad.position(), pad.rotation(), pad.mirrored());
+            let copper = pad.geometries(&layers, rules, &joined);
+            for shape in copper.get(&layer).into_iter().flatten() {
+                shapes.extend(shape.to_outlines()?.iter().map(|path| place.map(path)));
+            }
+            for hole in pad.properties().holes().iter() {
+                let lines = hole.path().to_outline_strokes(hole.diameter());
+                drills.extend(lines.iter().map(|path| place.map(path)));
+            }
         }
     }
     let tolerance = BoardPhysicalGeometry::arc_tolerance();
@@ -495,6 +511,26 @@ impl State {
         let lengths = nets.iter().filter_map(|net| self.covered.get(net));
         let [with, all] = lengths.fold([0.; 2], |sum, l| [sum[0] + l[0], sum[1] + l[1]]);
         if all > 0. { (with / all) as f32 } else { 0. }
+    }
+
+    /// The number of the copper layer of a trace, 0 is the top side.
+    pub fn layer(&self, trace: &Trace) -> usize {
+        let slabs = self.inner.len() + 1;
+        if trace.top {
+            0
+        } else if trace.inside > 0. {
+            ((1. - trace.inside / self.thickness) * slabs as f32).round() as usize
+        } else {
+            slabs
+        }
+    }
+
+    /// All copper of a layer, 0 is the top side.
+    pub fn copper(&self, layer: usize) -> &Polygons {
+        match layer.checked_sub(1) {
+            None => &self.sides[0].copper,
+            Some(inner) => self.inner.get(inner).unwrap_or(&self.sides[1].copper),
+        }
     }
 
     pub fn has_net(&self, net: &str) -> bool {
