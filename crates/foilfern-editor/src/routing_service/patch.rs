@@ -5,6 +5,7 @@
 use foilfern_core::project::{BoardId, BoardMutation, Mutation};
 use foilfern_core::types::Uuid;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::{
     Autoroute, AutorouteResult, MAX_CANDIDATE_MUTATIONS, RefillReport, RoutingCandidateDetails,
@@ -12,28 +13,109 @@ use super::{
 };
 use crate::ProjectEditor;
 use crate::board_requirements::RoutingGuard;
+use crate::commands::ReturnPathPreference;
 
-/// The exact operations selected by a builtin routing trial, including
-/// retained refill changes. No stored validation verdict is trusted.
+/// The exact operations of a checked candidate, including retained refill
+/// changes. No stored validation verdict is trusted.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoutingPatch {
     project: Uuid,
     board: BoardId,
-    request: Box<Autoroute>,
-    routing: Box<AutorouteResult>,
+    details: PatchDetails,
     refill: Option<RefillReport>,
     mutations: Vec<Mutation>,
 }
 
+#[derive(Serialize, Deserialize)]
+enum PatchDetails {
+    Builtin {
+        request: Box<Autoroute>,
+        routing: Box<AutorouteResult>,
+    },
+    Restored {
+        text: String,
+        report: Map<String, Value>,
+        request: Option<Box<Autoroute>>,
+        reference: Option<Box<ReturnPathPreference>>,
+    },
+}
+
+/// A candidate of any other preparation, replayed from a patch file. Its
+/// report is kept as it was printed. Conditions of the request itself (a net
+/// that must improve, pads that must share one fill) held when the patch was
+/// saved, and the same copper on the same source gives the same answer.
+#[derive(Debug, Clone, Serialize)]
+pub struct RestoredDetails {
+    #[serde(flatten)]
+    report: Map<String, Value>,
+    #[serde(skip)]
+    pub(super) text: String,
+    #[serde(skip)]
+    pub(super) request: Option<Box<Autoroute>>,
+    #[serde(skip)]
+    pub(super) reference: Option<Box<ReturnPathPreference>>,
+}
+
+impl PatchDetails {
+    fn of(details: &RoutingCandidateDetails) -> Result<Self, RoutingError> {
+        if let RoutingCandidateDetails::Builtin {
+            request, routing, ..
+        } = details
+        {
+            return Ok(Self::Builtin {
+                request: request.clone(),
+                routing: routing.clone(),
+            });
+        }
+        let report = match serde_json::to_value(details) {
+            Ok(Value::Object(report)) => report,
+            Ok(_) => Map::new(),
+            Err(error) => {
+                return Err(RoutingError::Refused(format!(
+                    "Cannot store the report of the candidate: {error}"
+                )));
+            }
+        };
+        Ok(Self::Restored {
+            text: details.undo_text(),
+            report,
+            request: details.request().cloned().map(Box::new),
+            reference: details.reference().cloned().map(Box::new),
+        })
+    }
+
+    fn restore(self) -> RoutingCandidateDetails {
+        match self {
+            Self::Builtin { request, routing } => RoutingCandidateDetails::Builtin {
+                backend: "builtin",
+                request,
+                routing,
+            },
+            Self::Restored {
+                text,
+                report,
+                request,
+                reference,
+            } => RoutingCandidateDetails::Restored(RestoredDetails {
+                report,
+                text,
+                request,
+                reference,
+            }),
+        }
+    }
+}
+
 impl RoutingPatch {
     fn check_scope(&self) -> Result<(), RoutingError> {
-        if self.request.board != Some(self.board)
+        let own_board = match &self.details {
+            PatchDetails::Builtin { request, .. } => request.board == Some(self.board),
+            PatchDetails::Restored { .. } => true,
+        };
+        if !own_board
             || self.mutations.len() > MAX_CANDIDATE_MUTATIONS
-            || !self
-                .mutations
-                .iter()
-                .all(|change| matches_board(change, self.board))
+            || !self.mutations.iter().all(|change| self.is_expected(change))
         {
             return Err(RoutingError::Refused(
                 "Routing patch must contain only routing changes on the selected board.".into(),
@@ -41,24 +123,35 @@ impl RoutingPatch {
         }
         Ok(())
     }
-}
 
-fn matches_board(mutation: &Mutation, board: BoardId) -> bool {
-    let Mutation::Board(change) = mutation else {
-        return false;
-    };
-    match change {
-        BoardMutation::AddNetSegment { board: id, .. } => *id == board,
-        BoardMutation::RemoveNetSegment(segment)
-        | BoardMutation::AddNetSegmentElements { segment, .. }
-        | BoardMutation::RemoveNetSegmentElements { segment, .. }
-        | BoardMutation::UpdateNetSegmentElements { segment, .. } => segment.board == board,
-        _ => false,
+    /// The router changes only traces and vias. Explicit copper also places
+    /// parts, pours and sets the openings of pads.
+    fn is_expected(&self, mutation: &Mutation) -> bool {
+        let explicit = matches!(self.details, PatchDetails::Restored { .. });
+        let change = match mutation {
+            Mutation::Board(change) => change,
+            Mutation::SetLibraryPadApertures(_) => return explicit,
+            _ => return false,
+        };
+        match change {
+            BoardMutation::AddNetSegment { board, .. } => *board == self.board,
+            BoardMutation::RemoveNetSegment(segment)
+            | BoardMutation::AddNetSegmentElements { segment, .. }
+            | BoardMutation::RemoveNetSegmentElements { segment, .. }
+            | BoardMutation::UpdateNetSegmentElements { segment, .. } => {
+                segment.board == self.board
+            }
+            BoardMutation::UpdateDevice { board, .. }
+            | BoardMutation::AddPlane { board, .. }
+            | BoardMutation::UpdatePlane { board, .. } => explicit && *board == self.board,
+            BoardMutation::RemovePlane(plane) => explicit && plane.board == self.board,
+            _ => false,
+        }
     }
 }
 
 impl RoutingService {
-    /// Freeze a validated, still-current builtin candidate for the local CLI.
+    /// Freeze a validated, still-current candidate for the local CLI.
     pub fn export_patch(
         &self,
         editor: &ProjectEditor,
@@ -67,14 +160,6 @@ impl RoutingService {
         let candidate = self.candidate(id)?;
         self.check_source(editor.project(), candidate)?;
         let info = candidate.info();
-        let RoutingCandidateDetails::Builtin {
-            request, routing, ..
-        } = &info.details
-        else {
-            return Err(RoutingError::Refused(
-                "Only builtin routing trials can be saved.".into(),
-            ));
-        };
         if !info.validation.acceptable {
             return Err(RoutingError::Refused(format!(
                 "Cannot save a routing patch that failed validation. {}",
@@ -84,8 +169,7 @@ impl RoutingService {
         let patch = RoutingPatch {
             project: info.project,
             board: info.board,
-            request: request.clone(),
-            routing: routing.clone(),
+            details: PatchDetails::of(&info.details)?,
             refill: info.refill.clone(),
             mutations: candidate.mutations.clone(),
         };
@@ -116,12 +200,7 @@ impl RoutingService {
             })?;
         let after = capture_routing_state(&mut source.sandbox, board)?;
         source.refill = patch.refill;
-        let details = RoutingCandidateDetails::Builtin {
-            backend: "builtin",
-            request: patch.request,
-            routing: patch.routing,
-        };
-        let candidate = source.freeze(board, details, before, after)?;
+        let candidate = source.freeze(board, patch.details.restore(), before, after)?;
         if !candidate.info().validation.acceptable {
             return Err(RoutingError::Refused(
                 "Routing patch failed fresh board validation.".into(),

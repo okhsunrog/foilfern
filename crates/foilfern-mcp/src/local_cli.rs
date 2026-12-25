@@ -27,7 +27,7 @@ pub enum Command {
         tool: String,
         #[arg(default_value = "{}")]
         json: String,
-        /// Store a design preview or checked routing trial, or replay it with the matching apply tool and --save.
+        /// Store a design preview or checked routing candidate, or replay it with the matching apply tool and --save.
         #[arg(long, value_name = "FILE")]
         patch: Option<String>,
         /// Write the first PNG from design_preview, design_review or render to a new file.
@@ -47,7 +47,7 @@ pub enum Command {
         /// Write PNGs to a new directory by call and image index, returning result.png_paths.
         #[arg(long, value_name = "DIR")]
         png_dir: Option<String>,
-        /// Store the checked result of the batch's last design_preview, routing_compare or routing_prepare; with --save, replay it into its one design_apply or routing_apply call whose arguments are {}.
+        /// Store the batch's last design preview or checked routing candidate; with --save, replay it into its one design_apply or routing_apply call whose arguments are {}.
         #[arg(long, value_name = "FILE")]
         patch: Option<String>,
     },
@@ -71,8 +71,6 @@ fn applied_by(tool: &str) -> Option<&'static str> {
     }
 }
 
-const PATCHED: [&str; 3] = ["design_preview", "routing_compare", "routing_prepare"];
-
 /// The one call that stores (without --save) or replays (with --save) the
 /// patch of a batch.
 fn patch_call(calls: &[Call], save: bool) -> Result<usize, String> {
@@ -94,8 +92,8 @@ fn patch_call(calls: &[Call], save: bool) -> Result<usize, String> {
     } else {
         calls
             .iter()
-            .rposition(|call| PATCHED.contains(&call.tool.as_str()))
-            .ok_or_else(|| "--patch without --save stores the last design_preview, routing_compare or routing_prepare of the batch; the batch has none.".into())
+            .rposition(|call| applied_by(&call.tool).is_some())
+            .ok_or_else(|| "--patch without --save stores the last design preview or routing candidate of the batch; the batch has none.".into())
     }
 }
 
@@ -254,9 +252,9 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
             ..
         } => {
             match tool.as_str() {
-                "design_preview" | "routing_compare" | "routing_prepare" if !save => (),
                 "design_apply" | "routing_apply" if save => (),
-                _ => return Err("--patch requires design_preview, routing_compare or routing_prepare without --save, or the matching apply tool with --save".into()),
+                tool if !save && applied_by(tool).is_some() => (),
+                _ => return Err("--patch requires design_preview or a tool preparing a routing candidate without --save, or the matching apply tool with --save".into()),
             }
             Some(path.clone())
         }
@@ -342,8 +340,8 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
                 };
                 let saved = match call.tool.as_str() {
                     "design_preview" => patch::save(&runner, path, expected, None),
-                    "routing_prepare" => save(&found["candidate"]),
-                    "routing_compare" => save(&found["recommended"]),
+                    "routing_compare" | "routing_placement_compare" => save(&found["recommended"]),
+                    tool if applied_by(tool).is_some() => save(&found["candidate"]),
                     _ => Ok(()),
                 };
                 let result = &mut response["structuredContent"]["result"];
@@ -366,11 +364,7 @@ pub async fn execute(server: FoilfernMcp, command: Command, save: bool) -> Resul
                 && let Some(apply) = applied_by(&call.tool)
                 && let Some(warnings) = response["structuredContent"]["warnings"].as_array_mut()
             {
-                warnings.push(json!(if PATCHED.contains(&call.tool.as_str()) {
-                    format!("This result lives only in this process and is discarded when it exits. Apply it with {apply} later in the same batch, or keep it with --patch FILE (call or batch) and replay that file into {apply} with --save.")
-                } else {
-                    format!("This result lives only in this process and is discarded when it exits. Apply it with {apply} later in the same batch.")
-                }));
+                warnings.push(json!(format!("This result lives only in this process and is discarded when it exits. Apply it with {apply} later in the same batch, or keep it with --patch FILE (call or batch) and replay that file into {apply} with --save.")));
             }
             emit(index, &call.tool, &response)?;
             let failed = response["isError"] == true || patch_missing;

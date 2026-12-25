@@ -19,7 +19,7 @@ use crate::ProjectEditor;
 use crate::commands::autoroute::critical_returns;
 use crate::commands::{
     Autoroute, AutorouteResult, ConnectLocalVia, CriticalReturn, EditRoutingGeometry,
-    LocalViaConnection, PlaneStitch, StitchPlaneIsland,
+    LocalViaConnection, PlaneStitch, ReturnPathPreference, StitchPlaneIsland,
 };
 use crate::routing_validation::{
     RoutingSnapshot, RoutingValidation, capture_routing_state, capture_routing_state_with_cancel,
@@ -45,7 +45,7 @@ pub use copper::{
     PlannedTrace,
 };
 pub use detour::{Detour, DetourReport, DetourRequest, EnclosedPin, Opening, OpeningReason};
-pub use patch::RoutingPatch;
+pub use patch::{RestoredDetails, RoutingPatch};
 pub use placement::{
     PlacementComparison, PlacementJob, PlacementRequest, PlacementResults, PlacementSearchStatus,
     PlacementSites, PlacementTarget, PlacementTrace, PlacementVia,
@@ -155,6 +155,8 @@ pub enum RoutingCandidateDetails {
         detour_request: Box<DetourRequest>,
         detours: Box<DetourReport>,
     },
+    /// Any of the others but Builtin, replayed from a patch file.
+    Restored(RestoredDetails),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -201,6 +203,50 @@ impl RoutingCandidateDetails {
             request: Box::new(request),
             routing: Box::new(routing),
         })
+    }
+
+    /// What the router was asked for, if it ran.
+    fn request(&self) -> Option<&Autoroute> {
+        match self {
+            Self::Builtin { request, .. } => Some(request),
+            Self::Copper { route, .. } | Self::Edit { route, .. } => {
+                route.as_ref().map(|route| &route.request)
+            }
+            Self::Regional { regional, .. } => Some(&regional.request),
+            Self::Staged { staged } => Some(&staged.request),
+            Self::Repair { repair } => Some(&repair.route),
+            Self::Restored(restored) => restored.request.as_deref(),
+            Self::LocalVia { .. } | Self::PlaneStitch { .. } | Self::Detour { .. } => None,
+        }
+    }
+
+    /// The critical nets and the pour below them to measure at the end.
+    fn reference(&self) -> Option<&ReturnPathPreference> {
+        match self {
+            Self::Detour { detour_request, .. } => Some(&detour_request.reference),
+            Self::Restored(restored) => restored.reference.as_deref(),
+            _ => self
+                .request()
+                .and_then(|request| request.return_path.as_deref()),
+        }
+    }
+
+    /// The name of the undo step.
+    fn undo_text(&self) -> String {
+        match self {
+            Self::Builtin { .. }
+            | Self::Regional { .. }
+            | Self::Repair { .. }
+            | Self::Staged { .. }
+            | Self::LocalVia { .. } => foilfern_i18n::tr!("Autorouter", "Autoroute Board"),
+            Self::Edit { .. } => {
+                foilfern_i18n::tr!("librepcb::editor::CmdBoardNetLineEdit", "Edit trace")
+            }
+            Self::Copper { .. } => "Add routed copper".into(),
+            Self::PlaneStitch { .. } => "Stitch copper plane island".into(),
+            Self::Detour { .. } => "Reroute below critical nets".into(),
+            Self::Restored(restored) => restored.text.clone(),
+        }
     }
 
     fn validate(&self, before: &RoutingSnapshot, after: &RoutingSnapshot) -> RoutingValidation {
@@ -602,31 +648,15 @@ impl RoutingSource {
             refill,
             ..
         } = self;
-        let request = match &details {
-            RoutingCandidateDetails::Builtin { request, .. } => Some(request.as_ref()),
-            RoutingCandidateDetails::Copper { route, .. }
-            | RoutingCandidateDetails::Edit { route, .. } => route.as_ref().map(|r| &r.request),
-            RoutingCandidateDetails::Regional { regional, .. } => Some(&regional.request),
-            RoutingCandidateDetails::Staged { staged } => Some(&staged.request),
-            RoutingCandidateDetails::Repair { repair } => Some(&repair.route),
-            RoutingCandidateDetails::LocalVia { .. }
-            | RoutingCandidateDetails::PlaneStitch { .. }
-            | RoutingCandidateDetails::Detour { .. } => None,
-        };
-        let reference = match &details {
-            RoutingCandidateDetails::Detour { detour_request, .. } => {
-                Some(&detour_request.reference)
-            }
-            _ => request.and_then(|request| request.return_path.as_deref()),
-        };
         let (return_path, critical_return) = {
             let p = sandbox.project();
             let b = crate::commands::resolve_board(p, Some(board))?;
-            match reference {
+            match details.reference() {
                 Some(target) => (Some(Box::new(target.review(p, b)?)), Vec::new()),
                 None => {
                     let default = Autoroute::default();
-                    let critical = request.unwrap_or(&default).critical_signals(p, board)?;
+                    let request = details.request().unwrap_or(&default);
+                    let critical = request.critical_signals(p, board)?;
                     (None, critical_returns(p, b, &critical)?)
                 }
             }
@@ -984,21 +1014,7 @@ impl RoutingService {
             return Err(crate::Error::GroupActive.into());
         }
         candidate.check_accepted_gaps(editor.project(), names)?;
-        let text = match candidate.info.details {
-            RoutingCandidateDetails::Builtin { .. }
-            | RoutingCandidateDetails::Regional { .. }
-            | RoutingCandidateDetails::Repair { .. }
-            | RoutingCandidateDetails::Staged { .. }
-            | RoutingCandidateDetails::LocalVia { .. } => {
-                foilfern_i18n::tr!("Autorouter", "Autoroute Board")
-            }
-            RoutingCandidateDetails::Edit { .. } => {
-                foilfern_i18n::tr!("librepcb::editor::CmdBoardNetLineEdit", "Edit trace")
-            }
-            RoutingCandidateDetails::Copper { .. } => "Add routed copper".into(),
-            RoutingCandidateDetails::PlaneStitch { .. } => "Stitch copper plane island".into(),
-            RoutingCandidateDetails::Detour { .. } => "Reroute below critical nets".into(),
-        };
+        let text = candidate.info.details.undo_text();
         editor.execute_atomic(text, |tx| -> crate::Result<()> {
             let guard = crate::board_requirements::RoutingGuard::capture(
                 tx.project(),

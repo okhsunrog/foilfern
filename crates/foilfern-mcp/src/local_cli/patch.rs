@@ -17,7 +17,7 @@ struct Archive<P> {
     patch: P,
 }
 
-const ROUTING_HEADER: &[u8] = b"Foilfern routing patch 1\n";
+const ROUTING_HEADER: &[u8] = b"Foilfern routing patch 2\n";
 const HEADER: &[u8] = b"Foilfern design patch 1\n";
 
 // Hash length-delimited paths and bytes in stable order. Ignore lock files,

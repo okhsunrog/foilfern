@@ -540,8 +540,10 @@ Use the same binary for both calls. Only load patches you trust. The version
 header and SHA-256 checksum detect format errors and accidental corruption
 but do not authenticate the producer.
 
-For builtin routing, `call routing_prepare --patch FILE` saves an acceptable
-trial. `call routing_compare --patch FILE` saves the recommended candidate.
+For routing, `call routing_prepare --patch FILE` saves an acceptable trial.
+`call routing_compare --patch FILE` saves the recommended candidate. Since API
+102 every tool that prepares a candidate takes the option, for example
+`routing_copper_prepare`, `routing_edit_prepare` and `plane_stitch_prepare`.
 Without a recommendation, or if the candidate is not acceptable, no file is
 written. The trial result is still printed, with `patch_path: null` and
 `patch_error`, and the process exits with status 1. An existing file is refused
@@ -552,8 +554,9 @@ on a snapshot before ordinary apply and never reruns pathfinding. Design
 and routing patches have distinct headers and are local CLI files only.
 
 Since API 92 `batch` takes `--patch FILE` as well. Without `--save` the last
-`design_preview`, `routing_compare` or `routing_prepare` of the batch writes
-the file, so earlier calls can edit and save the project first. With
+design preview or routing candidate of the batch writes the file, so earlier
+calls can edit and save the project first, and later ones such as
+`routing_preview` can draw it. With
 `--save` the file is replayed into the batch's one `design_apply` or
 `routing_apply` call whose arguments are `{}`, and later calls (for example
 `unrouted` and `drc_run`) see the applied result. A batch without such a

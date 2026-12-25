@@ -514,6 +514,87 @@ fn routing_patch_applies_the_selected_copper_in_a_new_process() {
     assert_eq!(std::fs::read(&none).unwrap(), b"keep");
 }
 
+/// Copper drawn by hand moves a part, pours and opens a pad as well. The patch
+/// keeps all of it, with the report as it was printed.
+#[test]
+fn hand_copper_is_kept_for_a_later_process() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name).to_str().unwrap().to_owned();
+    let (pcb, project, patch) = (path("pair.kicad_pcb"), path("board"), path("hand.ffpatch"));
+    std::fs::write(&pcb, PAIR_PCB).unwrap();
+    let setup = batch(
+        &tmp.path().join("setup.json"),
+        json!([
+            {"tool":"project_create","arguments":{"directory":project,"name":"Route","create_board":false,"kicad_board":pcb}},
+            {"tool":"project_save"}
+        ]),
+        &[],
+    );
+    assert!(setup.status.success());
+    let copper = json!({
+        "placements":[{"component":"J1","position":{"x":14,"y":10}}],
+        "pad_apertures":[{"pads":["J1.1"],"stop_mask":0.1}],
+        "planes":[{"net":"DATA","layer":"bot_cu"}],
+        "vias":[{"label":"a","net":"DATA","position":{"x":14,"y":6}}],
+        "traces":[
+            {"from":"J1.1","to":{"via":"a"},"points":[{"x":9,"y":6}],"width":0.5},
+            {"from":{"via":"a"},"to":"J1.2","points":[{"x":19,"y":6}],"width":0.5}
+        ]
+    });
+    let stored = batch(
+        &tmp.path().join("store.json"),
+        json!([
+            {"tool":"routing_copper_prepare","arguments":copper},
+            {"tool":"routing_preview","arguments":{"candidate":{"$ref":"0#/structuredContent/result/candidate"}}}
+        ]),
+        &["--project", &project, "--patch", &patch],
+    );
+    assert!(
+        stored.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&stored.stderr),
+        String::from_utf8_lossy(&stored.stdout)
+    );
+    let rows = records(&stored);
+    let prepared = &rows[0]["response"]["structuredContent"]["result"];
+    assert_eq!(prepared["patch_path"], patch);
+    assert_eq!(prepared["copper"]["placements"], 1);
+    let board = || {
+        let out = run(&["--project", &project, "call", "board_get"]);
+        records(&out)[0]["response"]["structuredContent"]["result"].clone()
+    };
+    assert_eq!(board()["traces"], json!([]));
+    let applied = run(&[
+        "--project",
+        &project,
+        "call",
+        "routing_apply",
+        "--patch",
+        &patch,
+        "--save",
+    ]);
+    assert!(
+        applied.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&applied.stderr),
+        String::from_utf8_lossy(&applied.stdout)
+    );
+    let result = &records(&applied)[0]["response"]["structuredContent"]["result"];
+    assert_eq!(result["copper"], prepared["copper"]);
+    assert_eq!(result["mutation_count"], prepared["mutation_count"]);
+    assert_eq!(result["validation"]["acceptable"], true);
+    let after = board();
+    assert_eq!(after["traces"].as_array().unwrap().len(), 4);
+    assert_eq!(after["vias"].as_array().unwrap().len(), 1);
+    assert_eq!(after["planes"].as_array().unwrap().len(), 1);
+    assert_eq!(after["devices"][0]["position"], json!({"x":14.0,"y":10.0}));
+    // The hole for a peg moves with the part.
+    assert_eq!(
+        after["devices"][0]["bare_holes"],
+        json!([{"diameter":1.2,"points":[{"x":14.0,"y":17.0}]}])
+    );
+}
+
 const PAIR_PCB: &str = r#"(kicad_pcb (version 20260206)
       (general (thickness 1.6))
       (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
