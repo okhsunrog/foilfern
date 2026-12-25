@@ -2309,7 +2309,9 @@ the same number of open connections.
 {"net": "VSYS", "from": "R501", "to": ["U2", "C501"]}
 ```
 
-Without `from` and `to` it measures as described above. A plated hole counts
+Without `from` and `to` it measures as described above. Without `net` (API 102)
+it measures all nets with a pour in one call and lists the narrowest first in
+`nets`, much faster than one call for each. A plated hole counts
 as a trace of twice its drill. Widths above 20 mm are reported as 20 mm. The
 result is a width. It does not calculate current, voltage drop or heat.
 

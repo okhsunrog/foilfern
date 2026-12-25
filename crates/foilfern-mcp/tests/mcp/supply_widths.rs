@@ -44,6 +44,11 @@ fn a_candidate_names_the_place_where_it_cuts_a_supply() {
     let whole = measure(&session, json!({"net": "A"})).result;
     let before = whole["to"][0]["width_mm"].as_f64().unwrap();
     assert!(before > 2., "{whole}");
+    // Without a net, all nets with a pour, here one.
+    let all = measure(&session, json!({})).result;
+    let net = |of: &Value| json!([of["net"], of["from"], of["to"]]);
+    assert_eq!(all["nets"].as_array().unwrap().len(), 1, "{all}");
+    assert_eq!(net(&all["nets"][0]), net(&whole));
 
     let cut = copper(&mut session, json!({"traces": [dip("top")]}));
     let validation = &cut.result["validation"];
@@ -122,6 +127,7 @@ fn a_width_needs_parts_on_the_net() {
         let error = job.and_then(pour_width::run).unwrap_err();
         error.message
     };
+    assert!(fails(json!({"from": "R1"})).contains("Give net"));
     // No pour of B, and only traces could join its parts.
     assert!(fails(json!({"net": "B"})).contains("No part is in a pour of B"));
     let none = measure(&session, json!({"net": "B", "from": "R1", "to": ["R2"]}));

@@ -1580,7 +1580,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Measure the narrowest copper between the parts of a net, over pours, traces and parallel vias on all layers, with the place where it is narrow. DRC and connectivity do not see a supply pour which a trace has cut to a thin strip. Without from and to it measures all parts in the pours of the net from the largest one. A width in mm, no current or heat calculation. Read-only."
+        description = "Measure the narrowest copper between the parts of a net, over pours, traces and parallel vias on all layers, with the place where it is narrow. DRC and connectivity do not see a supply pour which a trace has cut to a thin strip. Without from and to it measures all parts in the pours of the net from the largest one, and without net all nets with a pour. A width in mm, no current or heat calculation. Read-only."
     )]
     async fn pour_width_measure(
         &self,

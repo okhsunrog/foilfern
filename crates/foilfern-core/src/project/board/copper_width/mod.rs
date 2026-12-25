@@ -187,20 +187,42 @@ impl Copper {
                 for (layer, paths) in &copper {
                     let sheet = own.sheets.entry(*layer).or_default();
                     sheet.extend(paths.iter().cloned());
-                    if let Some(pour) = pours.get(layer) {
-                        let mut shared = paths.clone();
-                        ch::intersect(&mut shared, pour, NonZero, NonZero).map_err(Error::from)?;
-                        part.poured |= !shared.is_empty();
-                    }
                 }
                 own.pads.push((id, copper));
             }
         }
+        own.find_poured(&pours)?;
         for sheet in own.sheets.values_mut() {
             ch::unite(sheet, NonZero).map_err(Error::from)?;
             ch::subtract(sheet, &drills, EvenOdd, NonZero).map_err(Error::from)?;
         }
         Ok(own)
+    }
+
+    /// Marks the parts with a pad in a pour. All pads of a layer are cut with
+    /// the pour at once, since a large one has thousands of corners.
+    fn find_poured(&mut self, pours: &Sheets) -> BoardExportResult<()> {
+        for (layer, pour) in pours {
+            let on_layer = self.pads.iter().filter_map(|(_, copper)| copper.get(layer));
+            let mut shared: ClipperPaths = on_layer.flatten().cloned().collect();
+            ch::intersect(&mut shared, pour, NonZero, NonZero).map_err(Error::from)?;
+            for (id, copper) in &self.pads {
+                let Some(paths) = copper.get(layer) else {
+                    continue;
+                };
+                let has = |p| {
+                    paths
+                        .iter()
+                        .any(|path| clipper::point_in_polygon(p, path) != 0)
+                };
+                if let Some(part) = self.parts.get_mut(id)
+                    && !part.poured
+                {
+                    part.poured = shared.iter().flatten().any(|p| has(*p));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Stands for all the widths depend on.
