@@ -27,7 +27,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::error::{ToolError, ToolResult};
+use crate::error::{ErrorKind, ToolError, ToolResult};
 use crate::outcome::ToolOutput;
 use crate::resolve;
 use crate::session::Session;
@@ -1205,11 +1205,22 @@ pub fn schematic_compose(
             })
         })
         .collect::<ToolResult<Vec<_>>>()?;
-    let rails = args
-        .rails
-        .iter()
-        .map(|key| Ok(resolve::net(p, key)?.0))
-        .collect::<ToolResult<Vec<_>>>()?;
+    // One list of rails serves all pages, also before the last one exists.
+    let mut rails = Vec::new();
+    let mut unknown = Vec::new();
+    for key in &args.rails {
+        match resolve::net(p, key) {
+            Ok((id, _)) => rails.push(id),
+            Err(error) if error.kind == ErrorKind::NotFound => unknown.push(key.as_str()),
+            Err(error) => return Err(error),
+        }
+    }
+    let unknown = (!unknown.is_empty()).then(|| {
+        format!(
+            "No net of the project has these names yet, so they were not needed as rails: {}.",
+            unknown.join(", ")
+        )
+    });
     let done = write(session, "schematic_compose", args.expected_revision, |tx| {
         Ok(tx.run(ComposeSchematic {
             schematic: Some(id),
@@ -1242,7 +1253,7 @@ pub fn schematic_compose(
             "connectivity_preserved": true,
         }),
     )
-    .map(|out| out.warnings(r.warnings.clone()))
+    .map(|out| out.warnings(r.warnings.clone()).warnings(unknown))
 }
 
 /// `schematic_tidy`.

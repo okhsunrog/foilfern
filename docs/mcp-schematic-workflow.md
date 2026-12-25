@@ -29,7 +29,8 @@ For a whole new page, describe the circuit and let the tool draw it:
 3. Check the page with `design_review` and open the PNG.
 
 `schematic_compose` draws rails and grounds with supply symbols, hangs
-support parts at their pins, puts decoupling capacitors on common rails and
+support parts at their pins, puts decoupling capacitors on common rails, draws
+the transistors of a half bridge with their shunt one above the other and
 groups the pins of plain rectangular symbols by function. It needs the
 "LibrePCB Base" library for the supply symbols. The circuit stays the same,
 and one `undo` restores the previous drawing. Call it again after adding

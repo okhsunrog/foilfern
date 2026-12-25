@@ -1591,7 +1591,10 @@ too:
   loads below and series parts inline. Lanes are stacked in pin order and
   joined by nested bends, so they never cross; a lane that needs a bend
   over 22.86 mm is drawn apart and joined by its label, together with its
-  equals. Neighboring lanes hanging to one side keep the pin pitch. Rail
+  equals. A transistor whose lower pin meets the upper pin of another one, or
+  of a shunt, stands above it on one wire, and what else is on that net
+  branches off to the right. Neighboring lanes hanging to one side keep the
+  pin pitch. Rail
   capacitors form a bank with common rails, or stay at the pins of a part
   with up to eight pins. Tiles are packed per block, and blocks in rows of
   columns in the proportions of the sheet frame. `arrange_pins` moves the

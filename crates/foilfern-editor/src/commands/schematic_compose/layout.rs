@@ -13,6 +13,8 @@ use foilfern_core::utils::transform::Transform;
 
 use super::tile::{Bounds, G, Label, P, Placed, Side, Tile, down, nearest, spread, text, up};
 
+mod legs;
+
 /// Longest vertical bend between a pin and its lane.
 const MAX_BEND: i64 = 9 * G;
 /// Height of a supply symbol with its text.
@@ -173,6 +175,8 @@ pub(super) struct Composer<'a> {
     page: (i64, i64),
     used: BTreeSet<usize>,
     members: BTreeSet<usize>,
+    /// Pins of parts on a net which are wired to the next part of a leg.
+    joined: BTreeSet<(usize, NetSignalId)>,
 }
 
 impl<'a> Composer<'a> {
@@ -200,6 +204,7 @@ impl<'a> Composer<'a> {
             page,
             used: BTreeSet::new(),
             members: BTreeSet::new(),
+            joined: BTreeSet::new(),
         }
     }
 
@@ -570,10 +575,7 @@ impl<'a> Composer<'a> {
         };
         let turned = p.gates[gate].turned(turns);
         let gate = &turned;
-        // Pins on the grid.
-        let origin = gate.pins.first().map_or((0, 0), |pin| {
-            (-pin.at.0.rem_euclid(G), -pin.at.1.rem_euclid(G))
-        });
+        let origin = origin(gate);
         let mv = |p: P| (p.0 + origin.0, p.1 + origin.1);
         let body = gate.body.moved(origin);
         let mut t = Tile::default();
@@ -584,6 +586,9 @@ impl<'a> Composer<'a> {
             let at = mv(pin.at);
             let s = pin.out.1;
             titled_aside |= s > 0;
+            if self.joined.contains(&(part, net)) {
+                continue;
+            }
             match self.role(net) {
                 Role::Ground if s > 0 => self.vertical_label(&mut t, net, at, s),
                 Role::Rail if s < 0 => self.vertical_label(&mut t, net, at, s),
@@ -951,8 +956,19 @@ impl<'a> Composer<'a> {
         let mut order: Vec<usize> = (0..anchors.len()).collect();
         order.sort_by_key(|i| !self.circuit.parts[anchors[*i]].is_companion());
         let mut drawn = BTreeMap::new();
+        let mut stacked = BTreeSet::new();
+        for leg in self.legs(&anchors) {
+            let (tile, nets) = self.leg(&leg, &local);
+            let place = anchors.iter().position(|part| *part == leg[0]);
+            drawn.insert((place.unwrap_or_default(), 0), tile);
+            apart.extend(nets);
+            stacked.extend(leg);
+        }
         for i in order {
             let part = anchors[i];
+            if stacked.contains(&part) {
+                continue;
+            }
             for gate in 0..self.circuit.parts[part].gates.len() {
                 let (tile, nets) = self.anchor(part, gate, &local);
                 drawn.insert((i, gate), tile);
@@ -1184,6 +1200,13 @@ impl<'a> Composer<'a> {
         groups.retain(|g| !g.parts.is_empty());
         groups
     }
+}
+
+/// Moves the pins of a gate onto the grid.
+fn origin(gate: &Gate) -> P {
+    gate.pins.first().map_or((0, 0), |pin| {
+        (-pin.at.0.rem_euclid(G), -pin.at.1.rem_euclid(G))
+    })
 }
 
 /// Maps a symbol point by a pose at the origin.
