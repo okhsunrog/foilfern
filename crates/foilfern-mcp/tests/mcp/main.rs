@@ -17,6 +17,7 @@ mod part;
 mod pours;
 mod routing;
 mod routing_candidates;
+mod sense_lines;
 mod sketches;
 mod spare_copper;
 mod stdio_e2e;

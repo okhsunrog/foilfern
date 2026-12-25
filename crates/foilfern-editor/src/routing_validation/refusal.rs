@@ -57,7 +57,7 @@ impl RoutingValidation {
         let failed = self.board_requirements_after.iter();
         let failed: Vec<_> = failed.filter(|f| Finding::blocks_routing(f)).collect();
         if !failed.is_empty() {
-            let names = failed.iter().map(|finding| finding.id.clone());
+            let names = failed.iter().map(|finding| finding.title());
             let names = some_of(names, failed.len());
             reasons.push(format!("Board requirements fail: {names}."));
         }

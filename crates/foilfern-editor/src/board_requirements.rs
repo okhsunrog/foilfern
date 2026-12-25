@@ -1,8 +1,12 @@
 //! Measure saved board requirements against the actual project geometry.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Display};
 
-use foilfern_core::project::board::{Board, FootprintPadView, centerline_length_mm};
+use foilfern_core::geometry::TraceAnchor;
+use foilfern_core::project::board::{
+    Board, FootprintPadView, OtherCopper, PadAddress, SenseContact, SenseLine, centerline_length_mm,
+};
 use foilfern_core::project::board_requirements::{Check, Pad, Requirements, Severity};
 use foilfern_core::project::{BoardId, NetSignalId, Project};
 use foilfern_core::types::{Layer, Uuid};
@@ -10,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::routing_service::region::{Copper, copper_matching};
+use crate::routing_validation::anchor_name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,10 +60,82 @@ pub enum Measurement {
         layers: BTreeSet<Layer>,
         via_count: usize,
     },
+    SenseLine {
+        /// Whether the line leads to its last pad.
+        complete: bool,
+        /// How far from that pad it touches other copper of the net.
+        contact_mm: f64,
+        /// The contacts beyond the limit, the farthest first.
+        contacts: Vec<Contact>,
+        /// Taps which it does not reach.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        missing_taps: Vec<String>,
+    },
     ProtectedCopper {
         object: Uuid,
         changed: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactKind {
+    Pour,
+    Trace,
+    Via,
+    Pad,
+}
+
+/// A place where a sense line touches other copper of its net.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Contact {
+    pub with: ContactKind,
+    /// The trace or via.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<Uuid>,
+    /// The pad, such as `C5.1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<String>,
+    pub layer: Layer,
+    pub at_mm: (f64, f64),
+    /// Distance from the outline of the pad where the line has to end.
+    pub away_mm: f64,
+}
+
+impl Contact {
+    fn new(project: &Project, board: BoardId, contact: &SenseContact) -> Self {
+        let (with, object, pad) = match contact.with {
+            OtherCopper::Pour => (ContactKind::Pour, None, None),
+            OtherCopper::Trace(id) => (ContactKind::Trace, Some(id), None),
+            OtherCopper::Via(id) => (ContactKind::Via, Some(id), None),
+            OtherCopper::Pad(pad) => (ContactKind::Pad, None, Some(pad_name(project, board, pad))),
+        };
+        Self {
+            with,
+            object,
+            pad,
+            layer: contact.layer,
+            at_mm: contact.at.to_mm(),
+            away_mm: contact.away_mm,
+        }
+    }
+}
+
+impl Display for Contact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let with = match (self.with, &self.pad) {
+            (_, Some(pad)) => pad.as_str(),
+            (ContactKind::Pour, _) => "a pour",
+            (ContactKind::Trace, _) => "another trace",
+            (ContactKind::Via, _) => "another via",
+            (ContactKind::Pad, None) => "a pad",
+        };
+        let ((x, y), away) = (self.at_mm, self.away_mm);
+        write!(
+            f,
+            "touches {with} at ({x:.2}, {y:.2}), {away:.2} mm from its pad"
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76,6 +153,16 @@ pub struct Finding {
 impl Finding {
     pub fn blocks_routing(&self) -> bool {
         self.severity == Severity::Hard && matches!(self.status, Status::Fail | Status::Unresolved)
+    }
+
+    /// Its ID, with the place of a wrong contact.
+    pub fn title(&self) -> String {
+        match &self.measured {
+            Measurement::SenseLine { contacts, .. } if !contacts.is_empty() => {
+                format!("{} ({})", self.id, contacts[0])
+            }
+            _ => self.id.clone(),
+        }
     }
 }
 
@@ -139,7 +226,7 @@ impl RoutingGuard {
             .findings_after(project)?
             .into_iter()
             .filter(Finding::blocks_routing)
-            .map(|finding| finding.id)
+            .map(|finding| finding.title())
             .collect();
         if blockers.is_empty() {
             Ok(())
@@ -170,10 +257,17 @@ impl State {
             }
             _ => BTreeMap::new(),
         };
+        let mut lines = match native {
+            Some(native) => sense_lines(project, native, document)?,
+            None => BTreeMap::new(),
+        };
         let mut findings = Vec::new();
         for rule in document.on_board(board) {
             let (status, measured) = match native {
-                Some(native) => observe(project, native, &rule.check, &protected)?,
+                Some(native) => match lines.remove(&rule.id) {
+                    Some(line) => line,
+                    None => observe(project, native, &rule.check, &protected)?,
+                },
                 None => unresolved(MissingReference::Board),
             };
             findings.push(Finding {
@@ -213,7 +307,9 @@ impl State {
             }
             if finding.status == Status::Pending
                 && before.findings.iter().any(|old| {
-                    old.id == finding.id && matches!(old.measured, Measurement::TracePath { .. })
+                    old.id == finding.id
+                        && (old.status == Status::Pass
+                            || matches!(old.measured, Measurement::TracePath { .. }))
                 })
             {
                 finding.status = Status::Fail;
@@ -240,6 +336,95 @@ fn measured(met: bool, value: Measurement) -> (Status, Measurement) {
 
 fn unresolved(reference: MissingReference) -> (Status, Measurement) {
     (Status::Unresolved, Measurement::Missing { reference })
+}
+
+fn pad_name(project: &Project, board: BoardId, (device, pad): PadAddress) -> String {
+    let anchor = TraceAnchor::FootprintPad {
+        device: device.0,
+        pad,
+    };
+    anchor_name(project, board, anchor)
+}
+
+/// Looks at all sense lines of a board at once, since pours with changes are
+/// filled for it.
+fn sense_lines(
+    project: &Project,
+    board: &Board,
+    document: &Requirements,
+) -> Result<BTreeMap<String, (Status, Measurement)>> {
+    let mut found = BTreeMap::new();
+    let mut lines = Vec::new();
+    let mut limits = Vec::new();
+    for rule in document.on_board(board.id()) {
+        let Check::SenseLine {
+            from,
+            to,
+            taps,
+            max_contact,
+        } = &rule.check
+        else {
+            continue;
+        };
+        let mut nets = BTreeSet::new();
+        let mut is_known = true;
+        for pad in [from, to].into_iter().chain(taps) {
+            match footprint_pad(project, board, *pad)? {
+                Some(pad) => {
+                    nets.insert(pad.net());
+                }
+                None => is_known = false,
+            }
+        }
+        let net = nets.pop_first().flatten().filter(|_| nets.is_empty());
+        match net {
+            _ if !is_known => {
+                found.insert(rule.id.clone(), unresolved(MissingReference::Pad));
+            }
+            None => {
+                found.insert(rule.id.clone(), unresolved(MissingReference::PadNet));
+            }
+            Some(net) => {
+                lines.push(SenseLine {
+                    net,
+                    from: from.address(),
+                    to: to.address(),
+                    taps: taps.iter().map(|tap| tap.address()).collect(),
+                });
+                limits.push((rule.id.clone(), max_contact.to_mm()));
+            }
+        }
+    }
+    if lines.is_empty() {
+        return Ok(found);
+    }
+    let copper = project.sense_lines(board.id(), &lines);
+    let copper = copper.map_err(crate::Error::from_export)?;
+    for ((id, limit), line) in limits.into_iter().zip(copper) {
+        let far = line.contacts.iter().filter(|c| c.away_mm > limit);
+        let contacts: Vec<_> = far
+            .map(|contact| Contact::new(project, board.id(), contact))
+            .collect();
+        let missing = line.missing.into_iter();
+        let missing_taps: Vec<_> = missing
+            .map(|pad| pad_name(project, board.id(), pad))
+            .collect();
+        let status = if !contacts.is_empty() {
+            Status::Fail
+        } else if line.reaches && missing_taps.is_empty() {
+            Status::Pass
+        } else {
+            Status::Pending
+        };
+        let measured = Measurement::SenseLine {
+            complete: line.reaches,
+            contact_mm: line.contacts.first().map_or(0., |c| c.away_mm),
+            contacts,
+            missing_taps,
+        };
+        found.insert(id, (status, measured));
+    }
+    Ok(found)
 }
 
 fn observe(
@@ -364,6 +549,8 @@ fn observe(
                 },
             )
         }
+        // Measured together by `sense_lines()`.
+        Check::SenseLine { .. } => unresolved(MissingReference::Pad),
         Check::ProtectedCopper { object } => {
             if protected.contains_key(object) {
                 (

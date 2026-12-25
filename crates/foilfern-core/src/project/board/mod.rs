@@ -57,6 +57,7 @@ mod polygon_data;
 mod reference_coverage;
 mod routing_preferences;
 pub use routing_preferences::RoutingPreferences;
+mod sense_line;
 mod spare_copper;
 mod specctra_export;
 mod stroke_text_data;
@@ -99,6 +100,7 @@ pub use polygon_data::BoardPolygonData;
 pub use reference_coverage::{
     ReferenceCoverage, ReferenceGap, ReferenceNetCoverage, ReferenceSelection,
 };
+pub use sense_line::{OtherCopper, PadAddress, SenseContact, SenseLine, SenseLineCopper};
 pub use spare_copper::SpareCopper;
 pub use specctra_export::{
     ANONYMOUS_NET_PREFIX, BoardSpecctraExport, SPECCTRA_HOST_CAD, SPECCTRA_HOST_VERSION,

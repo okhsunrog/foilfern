@@ -17,7 +17,7 @@ use rayon::prelude::*;
 use super::drc::{BoardDrcData, DrcPad};
 use super::plane_fragments_builder::max_arc_tolerance;
 use super::{BoardExportResult, BoardPlane};
-use crate::geometry::Path;
+use crate::geometry::{PadGeometry, Path};
 use crate::project::error::{EntityKind, Error};
 use crate::project::{BoardId, ComponentInstanceId, NetSignalId, Project};
 use crate::types::{Layer, Point};
@@ -67,7 +67,7 @@ pub struct NetWidths {
 }
 
 /// Copper of a net on each layer.
-type Sheets = BTreeMap<Layer, ClipperPaths>;
+pub(super) type Sheets = BTreeMap<Layer, ClipperPaths>;
 
 /// A plated hole.
 struct Barrel {
@@ -99,12 +99,19 @@ fn area(paths: &ClipperPaths) -> f64 {
     paths.iter().map(|p| clipper::area(p)).sum::<f64>().abs()
 }
 
-/// The copper outlines of a pad on each layer, in board coordinates.
 fn pad_copper(pad: &DrcPad) -> BoardExportResult<Sheets> {
     let place = Transform::new(pad.position, pad.rotation, pad.mirror);
+    copper_at(&pad.geometries, &place)
+}
+
+/// The copper of a pad at its place on each layer.
+pub(super) fn copper_at(
+    geometries: &BTreeMap<Layer, Vec<PadGeometry>>,
+    place: &Transform,
+) -> BoardExportResult<Sheets> {
     let mut sheets = Sheets::new();
     // Mask and paste have outlines too.
-    let copper = pad.geometries.iter().filter(|(layer, _)| layer.is_copper());
+    let copper = geometries.iter().filter(|(layer, _)| layer.is_copper());
     for (layer, shapes) in copper {
         let mut outlines = Vec::new();
         for shape in shapes {

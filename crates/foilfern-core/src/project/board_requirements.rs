@@ -70,6 +70,16 @@ pub enum Check {
         #[serde(default)]
         priority: bool,
     },
+    /// A line which meets the other copper of its net at the pad `to` only.
+    SenseLine {
+        from: Pad,
+        to: Pad,
+        /// Pads which the line may serve on its way.
+        #[serde(default)]
+        taps: Vec<Pad>,
+        /// How far from the pad `to` the contact may reach.
+        max_contact: PositiveLength,
+    },
     ProtectedCopper {
         object: Uuid,
     },
@@ -123,6 +133,9 @@ impl Requirements {
                     ..
                 } => {
                     valid_layers(layers) && (layers.is_some() || allow_vias.is_some() || *priority)
+                }
+                Check::SenseLine { from, to, taps, .. } => {
+                    from != to && !taps.contains(from) && !taps.contains(to)
                 }
                 Check::ProtectedCopper { .. } => true,
             };

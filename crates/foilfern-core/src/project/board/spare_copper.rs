@@ -15,7 +15,7 @@ use super::{Board, BoardExportResult, FootprintPadView, centerline_length_mm};
 use crate::geometry::TraceAnchor;
 use crate::project::error::{EntityKind, Error};
 use crate::project::{BoardId, NetSegmentId, NetSignalId, Project};
-use crate::types::{Layer, Point, Uuid};
+use crate::types::{Layer, Point, PositiveLength, Uuid};
 use crate::utils::clipper_helpers::{self as ch, ClipperPaths};
 
 /// Shorter ones belong to the shape of a joint.
@@ -41,19 +41,19 @@ pub struct SpareCopper {
 
 type Node = (Option<NetSegmentId>, TraceAnchor);
 
-struct Edge {
-    ends: [usize; 2],
-    trace: Uuid,
-    layer: Layer,
-    width: f64,
+pub(super) struct Edge {
+    pub ends: [usize; 2],
+    pub trace: Uuid,
+    pub layer: Layer,
+    pub width: PositiveLength,
     length_mm: f64,
 }
 
 /// The traces of a net between their anchors.
-struct Network<'a> {
+pub(super) struct Network<'a> {
     nodes: Vec<Node>,
-    places: Vec<Point>,
-    edges: Vec<Edge>,
+    pub places: Vec<Point>,
+    pub edges: Vec<Edge>,
     /// Edges at each node.
     at: Vec<Vec<usize>>,
     pads: Vec<FootprintPadView<'a>>,
@@ -61,7 +61,7 @@ struct Network<'a> {
 }
 
 impl<'a> Network<'a> {
-    fn new(p: &'a Project, board: &'a Board, net: NetSignalId) -> BoardExportResult<Self> {
+    pub fn new(p: &'a Project, board: &'a Board, net: NetSignalId) -> BoardExportResult<Self> {
         let mut own = Self {
             nodes: Vec::new(),
             places: Vec::new(),
@@ -98,7 +98,7 @@ impl<'a> Network<'a> {
                     ends,
                     trace: trace.uuid(),
                     layer: trace.layer(),
-                    width: trace.width().to_mm(),
+                    width: trace.width(),
                     length_mm: centerline_length_mm(own.places[ends[0]], own.places[ends[1]]),
                 });
             }
@@ -119,10 +119,22 @@ impl<'a> Network<'a> {
         Ok(own)
     }
 
-    fn is_pad(&self, node: usize) -> bool {
-        let (_, anchor) = self.nodes[node];
+    /// The node of an anchor with a trace.
+    pub fn find(&self, anchor: TraceAnchor) -> Option<usize> {
+        self.nodes.iter().position(|(_, own)| *own == anchor)
+    }
+
+    pub fn anchor(&self, node: usize) -> TraceAnchor {
+        self.nodes[node].1
+    }
+
+    pub fn edges_at(&self, node: usize) -> &[usize] {
+        &self.at[node]
+    }
+
+    pub fn is_pad(&self, node: usize) -> bool {
         matches!(
-            anchor,
+            self.anchor(node),
             TraceAnchor::Pad(_) | TraceAnchor::FootprintPad { .. }
         )
     }
@@ -155,7 +167,7 @@ impl<'a> Network<'a> {
             i != edge
                 && other.layer == layer
                 && !other.ends.contains(&node)
-                && distance_mm(at, a, b) < other.width / 2.
+                && distance_mm(at, a, b) < other.width.to_mm() / 2.
         };
         self.pads.iter().any(in_pad) || self.edges.iter().enumerate().any(on_trace)
     }
@@ -304,7 +316,7 @@ impl<'a> Network<'a> {
 }
 
 /// Distance of a point from a line between two others.
-fn distance_mm(at: Point, a: Point, b: Point) -> f64 {
+pub(super) fn distance_mm(at: Point, a: Point, b: Point) -> f64 {
     let [(x, y), (ax, ay), (bx, by)] = [at, a, b].map(Point::to_mm);
     let (dx, dy) = (bx - ax, by - ay);
     let square = dx * dx + dy * dy;

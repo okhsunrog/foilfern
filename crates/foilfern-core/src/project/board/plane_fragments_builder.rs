@@ -472,6 +472,34 @@ impl Project {
         self.apply_plane_job_result(result)?;
         Ok(planes)
     }
+
+    /// The fills of the planes on some layers. Layers with changes since the
+    /// last fill are calculated for this, and the project stays as it is.
+    pub(super) fn current_fills(
+        &self,
+        board: BoardId,
+        layers: &BTreeSet<Layer>,
+    ) -> BoardExportResult<BTreeMap<PlaneId, Vec<Path>>> {
+        let b = self.board(board).ok_or(Error::NotFound {
+            kind: EntityKind::Board,
+            uuid: board.0,
+        })?;
+        let on_layers = b.planes().values().filter(|p| layers.contains(&p.layer()));
+        let mut fills: BTreeMap<_, _> = on_layers
+            .map(|plane| (plane.id(), b.derived().fragments_of(plane.id()).to_vec()))
+            .collect();
+        let old = b.derived().dirty_plane_layers().intersection(layers);
+        let old: BTreeSet<_> = old.copied().collect();
+        if !old.is_empty()
+            && let Some(mut job) = self.plane_job(board, None)?
+        {
+            job.layers.retain(|layer| old.contains(layer));
+            let result = job.run();
+            result.check()?;
+            fills.extend(result.planes);
+        }
+        Ok(fills)
+    }
 }
 
 impl PlaneJob {

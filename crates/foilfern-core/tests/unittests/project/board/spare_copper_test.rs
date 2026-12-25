@@ -13,7 +13,7 @@ const BOTTOM: Layer = Layer::BOT_COPPER;
 
 /// Adds a GND segment. The lines run between the pads of R1 (0) and R2 (1)
 /// and the points of `at`, counted from 2.
-fn add(f: &mut Fixture, at: &[(f64, f64)], lines: &[(usize, usize)]) -> Vec<Uuid> {
+pub fn add(f: &mut Fixture, at: &[(f64, f64)], lines: &[(usize, usize)]) -> Vec<Uuid> {
     let at = at.iter().map(|(x, y)| pt(*x, *y));
     let bends: Vec<_> = at.map(|at| Junction::new(Uuid::new_random(), at)).collect();
     let mut ends = vec![f.pad_anchor(f.r1, 0), f.pad_anchor(f.r2, 0)];
@@ -38,7 +38,7 @@ fn segment(
     BoardNetSegment::with_elements(Uuid::new_random(), Some(f.gnd), pads, vias, bends, traces)
 }
 
-fn add_pour(f: &mut Fixture, layer: Layer, area: Path) {
+pub fn add_pour(f: &mut Fixture, layer: Layer, area: Path) {
     let mut pour = BoardPlane::new(Uuid::new_random(), layer, Some(f.gnd), area);
     pour.set_min_clearance_to_board(UnsignedLength::ZERO);
     pour.set_keep_islands(true);

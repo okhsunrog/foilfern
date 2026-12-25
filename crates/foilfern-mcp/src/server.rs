@@ -1949,7 +1949,7 @@ impl FoilfernMcp {
     }
 
     #[tool(
-        description = "Replace the project's saved board requirements as one undoable edit. Device regions, pad distances, trace paths, net routing rules and protected trace/via UUIDs are supported. Use expected_revision from board_requirements_get."
+        description = "Replace the project's saved board requirements as one undoable edit. Device regions, pad distances, trace paths, net routing rules, sense lines (Kelvin connections) and protected trace/via UUIDs are supported. Use expected_revision from board_requirements_get."
     )]
     async fn board_requirements_set(
         &self,

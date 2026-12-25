@@ -1687,6 +1687,7 @@ The edit is undoable and invalidates earlier candidates.
 | `pad_distance` | `from`, `to`, `max_distance_mm` for straight-line distance between physical pad centers. |
 | `trace_path` | `from`, `to` and optional `net`, `max_length_mm`, `max_layer_changes`, `layers`. Measures the shortest anchored trace path. |
 | `net_routing` | `net`, optional `layers`, `allow_vias`, `priority`. Hard layer sets intersect existing request limits and other saved sets. A hard `allow_vias: false` forbids vias on this net. Priority uses the builtin critical-net tier. |
+| `sense_line` | `from`, `to`, optional `taps` and `max_contact_mm` (1.5 by default). The line from `from` may touch other copper of its net only at the pad `to`. Since API 102. |
 | `protected_copper` | `object`, the UUID of an existing trace or via. A hard rule excludes it from suggested and authorized removals. Candidate checks compare its native properties and resolved geometry to the source. |
 
 Board, device and net names may be used to author a document. Pads accept
@@ -1704,6 +1705,23 @@ fails its requirement. A pending path still needs closure for board
 completion. Warning findings provide evidence and priority remains a
 search preference. Trace-path rules measure explicit traces without plane
 copper, via barrel length, or unanchored copper contacts.
+
+A `sense_line` is for Kelvin connections on the net of the power copper, such
+as the source return of a gate driver. DRC accepts a second contact there, and
+the router makes one if it is shorter. The line consists of all traces and vias
+from the pad `from` up to the pad `to`, and may serve the pads in `taps` on its
+way:
+
+```json
+{"id": "sense-w", "source": "Driver datasheet, layout", "severity": "hard",
+ "board": "default", "check": {"kind": "sense_line",
+  "from": "U1.17", "to": "Q5.4", "taps": ["R67.1"]}}
+```
+
+`measured.contacts` lists where the line touches a pour, trace, via or pad which
+is not part of it, more than `max_contact_mm` beyond the outline of the last
+pad. The limit leaves room for the pour around that pad. The rule is `pending`
+as long as the line does not lead to `to` and all `taps`.
 
 The builtin search, staged routing, joint repair and placement comparison
 inherit saved rules. Placement and path outcomes are measured on the

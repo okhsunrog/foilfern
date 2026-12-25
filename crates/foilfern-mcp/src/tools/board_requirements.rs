@@ -21,6 +21,10 @@ use crate::session::Session;
 use crate::tools::{board_edit, trace_path, write};
 use crate::units::PointMm;
 
+/// How far beyond its pad a sense line may touch other copper. A pour around
+/// the pad of a power transistor needs a little more than 1 mm.
+const SENSE_CONTACT_MM: f64 = 1.5;
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetArgs {
@@ -86,6 +90,18 @@ pub(super) enum CheckInput {
         allow_vias: Option<bool>,
         #[serde(default)]
         priority: bool,
+    },
+    /// A sense line (Kelvin connection) from a pad. It may touch other copper
+    /// of its net only at the pad `to`, whatever has a shorter way.
+    SenseLine {
+        from: trace_path::PadAddress,
+        to: trace_path::PadAddress,
+        /// Pads which the line may serve on its way, such as a divider.
+        #[serde(default)]
+        taps: Vec<trace_path::PadAddress>,
+        /// How far beyond the pad `to` the line may touch other copper, 1.5
+        /// by default.
+        max_contact_mm: Option<f64>,
     },
     /// Preserve the geometry and UUID of an existing trace or via.
     ProtectedCopper { object: String },
@@ -201,6 +217,23 @@ impl RuleInput {
                 allow_vias,
                 priority,
             },
+            CheckInput::SenseLine {
+                from,
+                to,
+                taps,
+                max_contact_mm,
+            } => Check::SenseLine {
+                from: pad(project, board_id, &from)?,
+                to: pad(project, board_id, &to)?,
+                taps: taps
+                    .iter()
+                    .map(|tap| pad(project, board_id, tap))
+                    .collect::<ToolResult<_>>()?,
+                max_contact: board_edit::positive(
+                    max_contact_mm.unwrap_or(SENSE_CONTACT_MM),
+                    "max_contact_mm",
+                )?,
+            },
             CheckInput::ProtectedCopper { object } => Check::ProtectedCopper {
                 object: required_uuid(&object, "trace or via")?,
             },
@@ -252,6 +285,14 @@ pub(super) fn requirement_json(rule: &Requirement) -> Value {
             priority,
         } => json!({
             "kind":"net_routing","net":net,"layers":layers,"allow_vias":allow_vias,"priority":priority
+        }),
+        Check::SenseLine {
+            from,
+            to,
+            taps,
+            max_contact,
+        } => json!({
+            "kind":"sense_line","from":from,"to":to,"taps":taps,"max_contact_mm":max_contact.to_mm()
         }),
         Check::ProtectedCopper { object } => json!({"kind":"protected_copper","object":object}),
     };
